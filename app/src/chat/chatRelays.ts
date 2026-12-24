@@ -6,6 +6,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { SimplePool } from "nostr-tools/pool";
+import { Relay } from "nostr-tools/relay";
 import { finalizeEvent, verifyEvent, type Event } from "nostr-tools/pure";
 import { getAccountDb } from "../account/accountDb";
 import type { ArkadeNetworkId } from "../config/network";
@@ -172,29 +173,24 @@ export async function resolveRecipientDmRelays(peerPubkey: string): Promise<stri
   }
   lookupsInFlight += 1;
   let chatRelays: string[] = [];
-  const pool = new SimplePool();
   const started = Date.now();
   try {
     chatRelays = await resolveChatRelaySet();
     const filter = { kinds: [10050], authors: [peer], limit: 1 };
-    let sawEose = false;
     const batches = await Promise.all(
       chatRelays.map(async (url) => {
         const remaining = LOOKUP_BUDGET_MS - (Date.now() - started);
-        if (remaining <= 0) return [] as Event[];
-        const result = await queryRelayUntilEose(
-          pool,
+        if (remaining <= 0) return { events: [] as Event[], eose: false };
+        return queryRelayUntilEose(
           url,
           filter,
           Math.min(LOOKUP_MAX_WAIT_MS, remaining),
         );
-        if (result.eose) sawEose = true;
-        return result.events;
       }),
     );
     let best: Event | null = null;
-    for (const events of batches) {
-      for (const ev of events) {
+    for (const batch of batches) {
+      for (const ev of batch.events) {
         if (ev.kind !== 10050) continue;
         if ((ev.pubkey || "").toLowerCase() !== peer) continue;
         if (!verifyEvent(ev)) continue;
@@ -202,64 +198,116 @@ export async function resolveRecipientDmRelays(peerPubkey: string): Promise<stri
       }
     }
     const relays = best ? parseRelayTags(best) : [];
-    // Cache a found list, or an empty list only after a real EOSE.
-    // querySync resolves [] on maxWait timeout, which must not hide a later list.
-    if (best || sawEose) {
-      writeCache(peer, relays, best?.created_at ?? 0);
+    // Cache a found list always. Cache an empty list only when every queried
+    // relay returned a real EOSE and no valid kind 10050 event was found.
+    // Connection failures, early closes, and timeouts must not hide a later list.
+    const allRelaysEose =
+      chatRelays.length > 0 && batches.every((batch) => batch.eose);
+    if (best) {
+      writeCache(peer, relays, best.created_at);
+    } else if (allRelaysEose) {
+      writeCache(peer, [], 0);
     }
     return relays;
   } catch {
     return cached?.relays ?? [];
   } finally {
-    pool.close(chatRelays);
     lookupsInFlight = Math.max(0, lookupsInFlight - 1);
   }
 }
 
-function queryRelayUntilEose(
-  pool: SimplePool,
+export async function queryRelayUntilEose(
   url: string,
   filter: { kinds: number[]; authors: string[]; limit: number },
   maxWait: number,
 ): Promise<{ events: Event[]; eose: boolean }> {
-  return new Promise((resolve) => {
-    const events: Event[] = [];
-    let settled = false;
-    let eose = false;
-    let closer: { close: (reason?: string) => void } | null = null;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        closer?.close("dm-relay-lookup");
-      } catch {
-        /* */
-      }
-      resolve({ events, eose });
-    };
-    const timer = setTimeout(finish, Math.max(1, maxWait));
+  const events: Event[] = [];
+  const waitMs = Math.max(1, maxWait);
+  const deadline = Date.now() + waitMs;
+  let relay: Relay | null = null;
+  const connectPromise = Relay.connect(url);
+  let connectTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
     try {
-      closer = pool.subscribeMany([url], filter, {
-        onevent: (ev) => {
-          events.push(ev);
-        },
-        oneose: () => {
-          eose = true;
-          finish();
-        },
-      });
-      if (settled) {
-        try {
-          closer.close("dm-relay-lookup");
-        } catch {
-          /* */
-        }
-      }
+      relay = await Promise.race([
+        connectPromise,
+        new Promise<never>((_, reject) => {
+          connectTimer = setTimeout(() => {
+            reject(new Error("relay connect timeout"));
+          }, waitMs);
+        }),
+      ]);
     } catch {
-      finish();
+      void connectPromise
+        .then((late) => {
+          try {
+            late.close();
+          } catch {
+            /* late connection after timeout or rejection */
+          }
+        })
+        .catch(() => {
+          /* connect failed */
+        });
+      return { events, eose: false };
+    } finally {
+      if (connectTimer) clearTimeout(connectTimer);
     }
-  });
+
+    const remaining = deadline - Date.now();
+    if (!relay || remaining <= 0) {
+      return { events, eose: false };
+    }
+
+    const eose = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      let sawRealEose = false;
+      let closedBeforeEose = false;
+      const finish = (value: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(false), remaining);
+      try {
+        relay!.subscribe([filter], {
+          onevent: (ev) => {
+            events.push(ev);
+          },
+          oneose: () => {
+            // Library eoseTimeout also calls oneose. Treat EOSE as real only
+            // when it arrives from a connected relay before close and timeout.
+            if (closedBeforeEose || Date.now() >= deadline) {
+              finish(false);
+              return;
+            }
+            sawRealEose = true;
+            finish(true);
+          },
+          onclose: () => {
+            if (!sawRealEose) closedBeforeEose = true;
+            finish(sawRealEose);
+          },
+          // Keep the library timeout past our deadline so a fake oneose
+          // cannot be mistaken for a relay EOSE.
+          eoseTimeout: waitMs + 30_000,
+        });
+      } catch {
+        finish(false);
+      }
+    });
+
+    return { events, eose };
+  } catch {
+    return { events, eose: false };
+  } finally {
+    try {
+      relay?.close();
+    } catch {
+      /* */
+    }
+  }
 }
 
 export async function resolveSendRelaySet(recipientPubkey: string): Promise<string[]> {

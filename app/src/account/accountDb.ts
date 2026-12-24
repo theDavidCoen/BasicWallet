@@ -241,15 +241,6 @@ function migrate(database: SQLite.SQLiteDatabase): void {
     /* already present */
   }
 
-  let addedPeerFormatColumn = false;
-  try {
-    database.execSync(
-      `ALTER TABLE chat_thread ADD COLUMN peer_format TEXT NOT NULL DEFAULT 'unknown'`,
-    );
-    addedPeerFormatColumn = true;
-  } catch {
-    /* already present */
-  }
   try {
     database.execSync(`ALTER TABLE chat_message ADD COLUMN file_name TEXT`);
   } catch {
@@ -301,23 +292,29 @@ function migrate(database: SQLite.SQLiteDatabase): void {
       seen_at INTEGER NOT NULL
     );
   `);
-  // Peer-format backfill is one-time for pre-M2 databases. It runs only when
-  // this migrate() call is the one that first adds peer_format, and only if
-  // the persistent marker is still absent. Later opens must not pin post-M2
-  // unknown threads that already have bitchat1 or plaintext messages.
+  // Peer-format backfill is one-time for pre-M2 databases. ALTER, UPDATE, and
+  // the marker write commit together. If the marker is still absent after a
+  // crash, the UPDATE runs again even when peer_format already exists. Later
+  // opens see the marker and never re-pin post-M2 unknown threads.
   const backfillMarker = "chat.peerFormat.backfill.v1";
-  let markerSet = false;
+  database.execSync("BEGIN IMMEDIATE");
   try {
-    const row = database.getFirstSync<{ value: string }>(
+    const markerRow = database.getFirstSync<{ value: string }>(
       `SELECT value FROM account_kv WHERE key = ?`,
       [backfillMarker],
     );
-    markerSet = typeof row?.value === "string" && row.value.length > 0;
-  } catch {
-    markerSet = false;
-  }
-  if (addedPeerFormatColumn && !markerSet) {
-    try {
+    const markerSet =
+      typeof markerRow?.value === "string" && markerRow.value.length > 0;
+    if (!markerSet) {
+      const columns = database.getAllSync<{ name: string }>(
+        `PRAGMA table_info(chat_thread)`,
+      );
+      const hasPeerFormat = columns.some((column) => column.name === "peer_format");
+      if (!hasPeerFormat) {
+        database.execSync(
+          `ALTER TABLE chat_thread ADD COLUMN peer_format TEXT NOT NULL DEFAULT 'unknown'`,
+        );
+      }
       database.execSync(`
         UPDATE chat_thread
         SET peer_format = 'basic_json'
@@ -326,19 +323,19 @@ function migrate(database: SQLite.SQLiteDatabase): void {
             SELECT 1 FROM chat_message WHERE chat_message.contact_id = chat_thread.contact_id
           );
       `);
-    } catch {
-      /* backfill best-effort on first column add */
-    }
-  }
-  if (!markerSet) {
-    try {
       database.runSync(
         `INSERT OR REPLACE INTO account_kv (key, value) VALUES (?, ?)`,
         [backfillMarker, "1"],
       );
-    } catch {
-      /* marker write best-effort */
     }
+    database.execSync("COMMIT");
+  } catch (error) {
+    try {
+      database.execSync("ROLLBACK");
+    } catch {
+      /* rollback after a failed peer-format migration step */
+    }
+    throw error;
   }
 }
 
