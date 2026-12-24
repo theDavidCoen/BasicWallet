@@ -11,6 +11,7 @@
   "bullet8": "O vínculo da passkey neste dispositivo é limpo — Continuar com passkey pede ao gerenciador de senhas escolher uma chave existente (nunca cria em silêncio)",
   "bullet9": "O mapa de índices de carteiras passkey (ativas + arquivadas) é mantido para rematerializar da mesma PRF",
   "bullet10": "Carteiras fora da árvore passkey serão removidas (restaure-as de um backup Nostr / home)",
+  "bullet11": "As chaves da mesh, os pins de peers próximos e as mensagens Bluetooth públicas neste dispositivo são apagados",
   "hint": "Isso não pode ser desfeito sem seed, passkey ou\npacote criptografado mais nsec e senha.",
   "typeLabel": "Digite Reset para confirmar",
   "placeholder": "Reset",

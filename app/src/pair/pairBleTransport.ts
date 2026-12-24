@@ -22,6 +22,16 @@ import {
   GATT_CHUNK_PAYLOAD_LARGE,
   lobbyHash8FromPub,
 } from "./pairProtocol";
+import {
+  acquirePairReason,
+  clearDevice1GattClient,
+  device1GattClientId,
+  hasOpenDevice1GattClient,
+  markDevice1GattDisconnected,
+  releasePairReason,
+  releasePairScanIfClientGone,
+  trackDevice1GattClient,
+} from "../mesh/meshRadioMutex";
 
 const PAIR_WINDOW_MS = 3 * 60 * 1000;
 const SCAN_TIMEOUT_MS = 90_000;
@@ -151,9 +161,21 @@ export async function runRequesterBleSession(input: {
   const ok = await ensureBlePermissions();
   if (!ok) throw new Error("Bluetooth permission required");
 
-  const gatt = nativeGatt();
-  await gatt.stopServer().catch(() => undefined);
-  await gatt.startServer(bytesToBase64(input.pubCompressed));
+  await acquirePairReason("pair-gatt-server");
+  let gatt: NativeGatt;
+  try {
+    gatt = nativeGatt();
+    await gatt.stopServer().catch(() => undefined);
+    await gatt.startServer(bytesToBase64(input.pubCompressed));
+  } catch (e) {
+    try {
+      await nativeGatt().stopServer();
+    } catch {
+      /* ok */
+    }
+    await releasePairReason("pair-gatt-server");
+    throw e instanceof Error ? e : new Error("Bluetooth GATT server failed to start");
+  }
 
   const emitter = new NativeEventEmitter(NativeModules.BasicPairGattServer);
   const parts = new Map<number, Uint8Array>();
@@ -212,7 +234,14 @@ export async function runRequesterBleSession(input: {
       clearTimeout(timeout);
       input.signal?.removeEventListener("abort", onAbort);
       for (const s of subs) s.remove();
-      if (stopServer) void gatt.stopServer().catch(() => undefined);
+      if (stopServer) {
+        void gatt
+          .stopServer()
+          .catch(() => undefined)
+          .finally(() => {
+            void releasePairReason("pair-gatt-server");
+          });
+      }
     }
   });
 }
@@ -220,13 +249,20 @@ export async function runRequesterBleSession(input: {
 /** Device 2: notify Device 1 after decrypt+apply (or failure). Stops the GATT server. */
 export async function sendRequesterAck(ok: boolean, message?: string): Promise<void> {
   if (Platform.OS !== "android") return;
-  const gatt = nativeGatt();
   try {
+    const gatt = nativeGatt();
     await gatt.sendAck(ok, message ?? null);
     // Brief pause so the central can receive the notification before we tear down.
     await new Promise((r) => setTimeout(r, 400));
-  } finally {
     await gatt.stopServer().catch(() => undefined);
+  } catch {
+    try {
+      await nativeGatt().stopServer();
+    } catch {
+      /* ok */
+    }
+  } finally {
+    await releasePairReason("pair-gatt-server");
   }
 }
 
@@ -241,10 +277,14 @@ export async function scanRequesterHello(input: {
   if (!ok) throw new Error("Bluetooth permission required");
   await waitForPoweredOn();
 
+  await acquirePairReason("pair-scan");
+
   const m = manager();
   input.onStatus?.("Scanning for nearby Basic…");
 
-  const device = await new Promise<Device>((resolve, reject) => {
+  let device: Device;
+  try {
+    device = await new Promise<Device>((resolve, reject) => {
     let settled = false;
     const timeout = setTimeout(() => {
       finish();
@@ -285,15 +325,28 @@ export async function scanRequesterHello(input: {
       }
       void sub;
     }
-  });
+    });
+  } catch (e) {
+    await releasePairScanIfClientGone();
+    throw e instanceof Error ? e : new Error("BLE scan failed");
+  }
 
   if (input.signal?.aborted) {
+    await releasePairScanIfClientGone();
     throw new Error("Pairing cancelled");
   }
 
   input.onStatus?.("Connecting…");
-  let connected = await device.connect({ autoConnect: false, timeout: 15_000 });
-  connected = await connected.discoverAllServicesAndCharacteristics();
+  let connected: Device;
+  try {
+    connected = await device.connect({ autoConnect: false, timeout: 15_000 });
+    trackDevice1GattClient(connected.id);
+    connected = await connected.discoverAllServicesAndCharacteristics();
+  } catch (e) {
+    await disconnectDevice1Client();
+    await releasePairScanIfClientGone();
+    throw e instanceof Error ? e : new Error("Bluetooth connect failed");
+  }
 
   let mtu = 23;
   try {
@@ -304,13 +357,22 @@ export async function scanRequesterHello(input: {
   }
 
   input.onStatus?.("Reading pairing code…");
-  const lobbyChar = await connected.readCharacteristicForService(
-    BASIC_PAIR_SERVICE_UUID,
-    BASIC_PAIR_LOBBY_UUID,
-  );
-  if (!lobbyChar.value) throw new Error("Nearby device sent an empty pairing key");
+  let lobbyChar;
+  try {
+    lobbyChar = await connected.readCharacteristicForService(
+      BASIC_PAIR_SERVICE_UUID,
+      BASIC_PAIR_LOBBY_UUID,
+    );
+    if (!lobbyChar.value) throw new Error("Nearby device sent an empty pairing key");
+  } catch (e) {
+    await disconnectDevice1Client();
+    await releasePairScanIfClientGone();
+    throw e instanceof Error ? e : new Error("Failed to read pairing key");
+  }
   const pubCompressed = base64ToBytes(lobbyChar.value);
   if (pubCompressed.length !== 33) {
+    await disconnectDevice1Client();
+    await releasePairScanIfClientGone();
     throw new Error("Invalid pairing key from nearby device");
   }
   const lobbyHash8 = lobbyHash8FromPub(pubCompressed);
@@ -358,6 +420,9 @@ export async function scanRequesterHello(input: {
     } catch {
       /* ok */
     }
+    markDevice1GattDisconnected();
+    clearDevice1GattClient();
+    await releasePairScanIfClientGone();
   };
 
   input.signal?.addEventListener("abort", () => {
@@ -432,6 +497,9 @@ export async function scanRequesterHello(input: {
     } catch {
       /* ok */
     }
+    markDevice1GattDisconnected();
+    clearDevice1GattClient();
+    await releasePairScanIfClientGone();
 
     if (!ack.ok) {
       throw new Error(ack.message || "The other phone failed to apply the login.");
@@ -452,6 +520,22 @@ export async function broadcastCipherReply(): Promise<void> {
   throw new Error("broadcastCipherReply removed — use GATT sendCipherAndWaitAck");
 }
 
+async function disconnectDevice1Client(): Promise<void> {
+  const id = device1GattClientId();
+  if (!id) {
+    markDevice1GattDisconnected();
+    clearDevice1GattClient();
+    return;
+  }
+  try {
+    await manager().cancelDeviceConnection(id);
+  } catch {
+    /* ok */
+  }
+  markDevice1GattDisconnected();
+  clearDevice1GattClient();
+}
+
 export async function cancelPairBle(): Promise<void> {
   try {
     manager().stopDeviceScan();
@@ -464,5 +548,18 @@ export async function cancelPairBle(): Promise<void> {
     } catch {
       /* ok if module missing during metro */
     }
+  }
+  try {
+    await releasePairReason("pair-gatt-server");
+  } catch {
+    /* never throw */
+  }
+  if (hasOpenDevice1GattClient()) {
+    await disconnectDevice1Client();
+  }
+  try {
+    await releasePairScanIfClientGone();
+  } catch {
+    /* never throw */
   }
 }

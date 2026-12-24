@@ -1,0 +1,146 @@
+/**
+ * Runtime BLE radio mutex between Basic pair and bitchat mesh.
+ * Acquire/release are idempotent and reason-set based.
+ */
+
+export type PairMutexReason = "pair-scan" | "pair-gatt-server";
+
+export type MeshRadioMutexHooks = {
+  pauseForPair: () => Promise<void>;
+  resumeAfterPair: () => Promise<void>;
+  isMeshEnabled: () => boolean;
+  isNativePresent: () => boolean;
+};
+
+const reasons = new Set<PairMutexReason>();
+let device1ClientId: string | null = null;
+let device1Connected = false;
+
+function loadNativeMesh():
+  | { pauseForPair?: () => Promise<boolean>; resumeAfterPair?: () => Promise<boolean> }
+  | null {
+  try {
+    // Lazy require keeps this module importable from node contract tests.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rn = require("react-native") as {
+      NativeModules?: { BasicBitchatMesh?: { pauseForPair?: () => Promise<boolean>; resumeAfterPair?: () => Promise<boolean> } };
+    };
+    return rn.NativeModules?.BasicBitchatMesh ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function nativePresent(): boolean {
+  return loadNativeMesh() != null;
+}
+
+async function defaultPause(): Promise<void> {
+  const mod = loadNativeMesh();
+  if (!mod?.pauseForPair) return;
+  await mod.pauseForPair();
+}
+
+async function defaultResume(): Promise<void> {
+  const mod = loadNativeMesh();
+  if (!mod?.resumeAfterPair) return;
+  try {
+    await mod.resumeAfterPair();
+  } catch {
+    /* resume never throws to pair callers */
+  }
+}
+
+let hooks: MeshRadioMutexHooks = {
+  pauseForPair: defaultPause,
+  resumeAfterPair: defaultResume,
+  isMeshEnabled: () => meshEnabledFlag,
+  isNativePresent: nativePresent,
+};
+
+let meshEnabledFlag = false;
+
+export function setMeshEnabledFlag(enabled: boolean): void {
+  meshEnabledFlag = enabled;
+}
+
+export function setMeshRadioMutexHooks(next: MeshRadioMutexHooks): void {
+  hooks = next;
+}
+
+export function resetMeshRadioMutexForTests(): void {
+  reasons.clear();
+  device1ClientId = null;
+  device1Connected = false;
+  meshEnabledFlag = false;
+  hooks = {
+    pauseForPair: defaultPause,
+    resumeAfterPair: defaultResume,
+    isMeshEnabled: () => meshEnabledFlag,
+    isNativePresent: nativePresent,
+  };
+}
+
+export function heldPairReasons(): PairMutexReason[] {
+  return [...reasons];
+}
+
+export function trackDevice1GattClient(deviceId: string): void {
+  device1ClientId = deviceId;
+  device1Connected = true;
+}
+
+export function markDevice1GattDisconnected(): void {
+  device1Connected = false;
+}
+
+export function clearDevice1GattClient(): void {
+  device1ClientId = null;
+  device1Connected = false;
+}
+
+export function hasOpenDevice1GattClient(): boolean {
+  return device1ClientId != null && device1Connected;
+}
+
+export function device1GattClientId(): string | null {
+  return device1ClientId;
+}
+
+export async function acquirePairReason(reason: PairMutexReason): Promise<void> {
+  if (reasons.has(reason)) return;
+  reasons.add(reason);
+  const meshOn = hooks.isMeshEnabled() && hooks.isNativePresent();
+  if (!meshOn) return;
+  try {
+    await hooks.pauseForPair();
+  } catch (e) {
+    reasons.delete(reason);
+    try {
+      await hooks.resumeAfterPair();
+    } catch {
+      /* ignore */
+    }
+    throw e instanceof Error ? e : new Error("Mesh pause failed");
+  }
+}
+
+export async function releasePairReason(reason: PairMutexReason): Promise<void> {
+  if (!reasons.has(reason)) return;
+  reasons.delete(reason);
+  if (reasons.size > 0) return;
+  if (reason === "pair-scan" && hasOpenDevice1GattClient()) {
+    reasons.add(reason);
+    return;
+  }
+  try {
+    await hooks.resumeAfterPair();
+  } catch {
+    /* never throw */
+  }
+}
+
+export async function releasePairScanIfClientGone(): Promise<void> {
+  if (hasOpenDevice1GattClient()) return;
+  await releasePairReason("pair-scan");
+}
