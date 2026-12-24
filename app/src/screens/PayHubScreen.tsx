@@ -48,6 +48,7 @@ import {
   getBottomBannerStackHeight,
   subscribeBottomBannerInset,
 } from "../navigation/bottomBannerInsetStore";
+import { MAIN_TAB_BAR_HEIGHT } from "../navigation/mainTabsStore";
 import { Button, EmptyStateCard, ScreenTitle } from "../components/ui";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
@@ -166,7 +167,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const navigation = useNavigation<RootNav>();
   const insets = useSafeAreaInsets();
   const { t, locale } = useI18n();
-  const identityReadMountedRef = useRef(true);
+  const mountedRef = useRef(true);
   const suggestionChips = suggestionChipsFor(locale);
   const [filter, setFilter] = useState<ChatFilter>("all");
   const [identityPresent, setIdentityPresent] = useState<boolean | null>(null);
@@ -187,11 +188,13 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const [showNotifOffBadge, setShowNotifOffBadge] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
 
-  // Banner card sits Math.max(insets.bottom, 12) + 8 above screen bottom (§6.4); pane bottom is tab bar top.
-  const bannerLiftInPane =
-    bannerStackHeight > 0 ? Math.max(insets.bottom, 12) + 8 - insets.bottom : 0;
+  const tabBarTopFromScreenBottom = MAIN_TAB_BAR_HEIGHT + insets.bottom;
+  const bannerCardBottomFromScreenBottom =
+    MAIN_TAB_BAR_HEIGHT + Math.max(insets.bottom, 12) + 8; // section 6.4, tab bar visible
   const bannerTopFromContentBottom =
-    bannerStackHeight > 0 ? bannerStackHeight + bannerLiftInPane : 0;
+    bannerStackHeight > 0
+      ? bannerCardBottomFromScreenBottom + bannerStackHeight - tabBarTopFromScreenBottom
+      : 0;
   const fabBottom =
     bannerTopFromContentBottom === 0
       ? FAB_GAP
@@ -208,16 +211,10 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
     });
   }, []);
 
-  useEffect(() => {
-    identityReadMountedRef.current = true;
-    return () => {
-      identityReadMountedRef.current = false;
-    };
-  }, []);
-
   const readIdentity = useCallback(() => {
-    void hasNostrIdentity().then((ok) => {
-      if (identityReadMountedRef.current) setIdentityPresent(ok);
+    void hasNostrIdentity().then((present) => {
+      if (!mountedRef.current) return;
+      setIdentityPresent(present);
     });
   }, []);
 
@@ -248,6 +245,10 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
       void refreshNotifChrome();
     }, [reload, readIdentity, refreshNotifChrome]),
   );
+
+  useEffect(() => () => {
+    mountedRef.current = false;
+  }, []);
 
   useEffect(() => subscribeChatStore(reload), [reload]);
 
