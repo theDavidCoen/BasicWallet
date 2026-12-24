@@ -5,7 +5,12 @@ import { execSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultMeshNickname } from "../src/mesh/meshNickname";
+import { defaultMeshNickname, nicknameByteLength } from "../src/mesh/meshNickname";
+import {
+  RETENTION_MAX_AGE_MS,
+  RETENTION_MAX_ROWS,
+  retainPublicMessages,
+} from "../src/mesh/meshRetention";
 import {
   acquirePairReason,
   clearDevice1GattClient,
@@ -95,13 +100,17 @@ const FORBIDDEN_PREFIXES = [
   "app/native/pair-gatt/",
 ];
 
-function changedFiles(): string[] {
-  let base = "feat/messenger-first";
+function resolveBaseRef(): string {
   try {
     execSync("git rev-parse --verify feat/messenger-first", { cwd: repoRoot, stdio: "ignore" });
+    return "feat/messenger-first";
   } catch {
-    base = "origin/feat/messenger-first";
+    return "origin/feat/messenger-first";
   }
+}
+
+function changedFiles(): string[] {
+  const base = resolveBaseRef();
   const mergeBase = execSync(`git merge-base HEAD ${base}`, { cwd: repoRoot }).toString().trim();
   const diff = execSync(`git diff --name-only ${mergeBase}`, { cwd: repoRoot })
     .toString()
@@ -182,6 +191,27 @@ async function runMutexContracts(): Promise<void> {
   await acquirePairReason("pair-gatt-server");
   await releasePairReason("pair-gatt-server");
   assert("cancelPairBle can release pair-scan when no Device 1 client exists", !hasOpenDevice1GattClient());
+
+  resetMeshRadioMutexForTests();
+  let starting = true;
+  let pausedAfterStart = false;
+  setMeshEnabledFlag(true);
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => {
+      pausedAfterStart = !starting;
+    },
+    resumeAfterPair: async () => undefined,
+    isMeshEnabled: () => true,
+    isNativePresent: () => true,
+    isMeshStarting: () => starting,
+  });
+  const pending = acquirePairReason("pair-scan");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert("pair pause waits while mesh enable is in flight", !pausedAfterStart && heldPairReasons().includes("pair-scan"));
+  starting = false;
+  await pending;
+  assert("pair pause runs after mesh start settles", pausedAfterStart);
+  await releasePairScanIfClientGone();
 }
 
 async function main() {
@@ -198,7 +228,7 @@ async function main() {
     "pair GATT service UUID remains ba51c001-0000-4000-8000-00805f9b34fb",
     pairGatt.includes("ba51c001-0000-4000-8000-00805f9b34fb"),
   );
-  const pairDiff = execSync("git diff --name-only feat/messenger-first -- app/native/pair-gatt", {
+  const pairDiff = execSync(`git diff --name-only ${resolveBaseRef()} -- app/native/pair-gatt`, {
     cwd: repoRoot,
   })
     .toString()
@@ -264,6 +294,7 @@ async function main() {
     "meshStatusPermission",
     "meshStatusBtOff",
     "meshStatusNativeMissing",
+    "meshStatusRadioError",
     "meshNicknameLabel",
     "meshNicknameSave",
     "meshRadarTitle",
@@ -276,6 +307,8 @@ async function main() {
     "meshSend",
     "meshSendTooLong",
     "meshSendNoReadyLink",
+    "meshSendFailed",
+    "meshNicknameTooLong",
     "meshPeerIdLabel",
     "meshFgsChannel",
     "meshFgsTitle",
@@ -337,16 +370,9 @@ async function main() {
       defaultMeshNickname("", "", "abcd1234") === "mesh-abcd",
   );
 
-  const RETENTION_MAX_ROWS = 500;
-  const RETENTION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-  function retainPublicMessages<T extends { timestamp_ms: number }>(rows: T[], nowMs: number): T[] {
-    const kept = rows
-      .filter((r) => nowMs - r.timestamp_ms <= RETENTION_MAX_AGE_MS)
-      .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-    if (kept.length <= RETENTION_MAX_ROWS) return kept;
-    return kept.slice(kept.length - RETENTION_MAX_ROWS);
-  }
-  assert("meshDb retention constants are 500 rows and 7 days", meshDb.includes("RETENTION_MAX_ROWS = 500") && meshDb.includes("7 * 24 * 60 * 60 * 1000"));
+  const retentionSrc = read("app/src/mesh/meshRetention.ts");
+  assert("meshDb retention constants are 500 rows and 7 days", retentionSrc.includes("RETENTION_MAX_ROWS = 500") && retentionSrc.includes("7 * 24 * 60 * 60 * 1000"));
+  assert("meshDb re-exports the production retention helper", meshDb.includes("meshRetention") && meshDb.includes("retainPublicMessages"));
   const now = 1_700_000_000_000;
   const rows = Array.from({ length: 520 }, (_, i) => ({ timestamp_ms: now - i * 1000 }));
   const retained = retainPublicMessages(rows, now);
@@ -389,15 +415,27 @@ async function main() {
 
   const moduleKt = read("app/native/bitchat-mesh/BitchatMeshModule.kt");
   assert(
-    "pauseForPair is a no-op when mesh is off or never started",
-    moduleKt.includes("if (!started || r == null || !r.running)"),
+    "pauseForPair waits while mesh start is in flight",
+    moduleKt.includes("while (starting &&") && moduleKt.includes("mesh start did not settle before pause"),
   );
+  assert("pauseForPair fails closed if mesh links remain up", moduleKt.includes("r.meshLinksStillUp()"));
+  assert("native start parses TOFU import and fails closed", moduleKt.includes("nativeTofuImport") && moduleKt.includes("TOFU_IMPORT"));
+  assert("Kotlin zeros start secrets in finally", moduleKt.includes("noise.fill(0)") && moduleKt.includes("finally"));
+  assert("relay completion decrements the native queue", radio.includes("nativeNoteRelaySent"));
+  assert("FGS restart is not sticky", read("app/native/bitchat-mesh/BitchatMeshForegroundService.kt").includes("START_NOT_STICKY"));
+  assert("nickname helper counts UTF-8 bytes", nicknameByteLength("mesh") === 4);
 
   const identity = read("app/src/mesh/meshIdentityStore.ts");
   const runtime = read("app/src/mesh/meshRuntime.ts");
+  const enableFn = runtime.slice(runtime.indexOf("async function enableMeshInternal"));
+  assert("runtime caches Nostr pubkey from unlock, not the 8s timer", runtime.includes("subscribeAppUnlocked") && !runtime.includes("maybeRefreshNostrPubkey"));
+  assert("runtime attaches radio listeners before native start", enableFn.indexOf("attachEvents()") < enableFn.indexOf("await mod.start("));
+  assert("runtime maps missing native only when the module is absent", runtime.includes('status = "nativeMissing"') && runtime.includes("if (!meshNativePresent())"));
   assert("JS SecureStore owns mesh identity slots", identity.includes("basic.mesh.noise.sk.v1"));
   assert("handoff zeroizes JS byte copies", identity.includes("noiseBytes.fill(0)"));
   assert("runtime does not keep mesh secrets in React state", !runtime.includes("useState") && runtime.includes("handoff.zeroize()"));
+  assert("runtime passes handoff hex directly into native start", runtime.includes("noiseSecretHex: handoff.noiseSecretHex") && runtime.includes("ed25519SeedHex: handoff.ed25519SeedHex"));
+  assert("handoff zeroize clears returned hex fields", identity.includes("handoff.noiseSecretHex = \"\""));
   assert("Kotlin does not generate mesh secrets", !moduleKt.includes("SecureRandom") && !moduleKt.includes("getRandom"));
 
   const pkg = JSON.parse(read("app/package.json")) as { version: string };

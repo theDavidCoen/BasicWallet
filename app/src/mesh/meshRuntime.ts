@@ -6,11 +6,12 @@
 import { AppState, PermissionsAndroid, Platform } from "react-native";
 import { readNostrProfile, readPublicIdentity } from "../nostr/identityStore";
 import { ensureBlePermissions } from "../pair/pairBleTransport";
+import { subscribeAppUnlocked } from "../security/appLockEvents";
 import { applyMeshRetention, openMeshDatabase } from "./meshDb";
 import { readMeshSecretsForHandoff } from "./meshIdentityStore";
 import { meshEventEmitter, meshNativeModule, meshNativePresent } from "./meshNative";
-import { defaultMeshNickname } from "./meshNickname";
-import { setMeshEnabledFlag } from "./meshRadioMutex";
+import { defaultMeshNickname, nicknameByteLength } from "./meshNickname";
+import { setMeshEnabledFlag, setMeshStartingFlag } from "./meshRadioMutex";
 import {
   insertPublicMessage,
   listPublicMessages,
@@ -39,7 +40,8 @@ export type MeshRuntimeStatus =
   | "paused"
   | "permission"
   | "btOff"
-  | "nativeMissing";
+  | "nativeMissing"
+  | "radioError";
 
 export type MeshFgsCopy = {
   channel: string;
@@ -51,9 +53,11 @@ export type MeshFgsCopy = {
 type Listener = () => void;
 
 const PEER_EXPIRY_MS = 60_000;
+const NICKNAME_MAX_BYTES = 255;
 
 let started = false;
 let enabled = false;
+let enabling = false;
 let status: MeshRuntimeStatus = "off";
 let nickname = "";
 let peers: MeshPeerRow[] = [];
@@ -70,6 +74,7 @@ let fgsCopy: MeshFgsCopy = {
 const listeners = new Set<Listener>();
 let eventSubs: Array<{ remove: () => void }> = [];
 let appStateSub: { remove: () => void } | null = null;
+let unlockSub: (() => void) | null = null;
 let maintainTimer: ReturnType<typeof setInterval> | null = null;
 
 function notify(): void {
@@ -131,6 +136,15 @@ async function cacheNostrPublicKey(): Promise<void> {
   }
 }
 
+async function applyCachedNpub(): Promise<void> {
+  if (!enabled || !cachedNostrPubHex) return;
+  try {
+    await meshNativeModule()?.setNpub?.(cachedNostrPubHex);
+  } catch {
+    /* ok */
+  }
+}
+
 async function provisionalNickname(): Promise<string> {
   const saved = await readMeshSetting("nickname");
   if (saved) return saved;
@@ -155,6 +169,24 @@ function expirePeers(nowMs: number): void {
   }
 }
 
+function mapStartFailure(err: unknown): MeshRuntimeStatus {
+  const msg = err instanceof Error ? err.message : String(err);
+  const code = String((err as { code?: string })?.code ?? msg);
+  if (code.includes("BT_OFF") || msg.includes("BT_OFF")) return "btOff";
+  if (code.includes("PERMISSION") || msg.includes("PERMISSION")) return "permission";
+  if (
+    code.includes("GATT_OPEN") ||
+    code.includes("SCAN") ||
+    code.includes("ADV") ||
+    code.includes("START_FAIL") ||
+    code.includes("TOFU_IMPORT")
+  ) {
+    return "radioError";
+  }
+  if (!meshNativePresent()) return "nativeMissing";
+  return "radioError";
+}
+
 function attachEvents(): void {
   detachEvents();
   const emitter = meshEventEmitter();
@@ -170,6 +202,8 @@ function attachEvents(): void {
       }) => {
         if (ev?.pausedForPair || ev?.radio === "paused") status = "paused";
         else if (ev?.radio === "active") status = "active";
+        else if (ev?.radio === "starting") status = "starting";
+        else if (ev?.radio === "off" && enabled) status = status === "starting" ? "starting" : status;
         if (typeof ev?.originateCapBytes === "number") originateCapBytes = ev.originateCapBytes;
         if (typeof ev?.readyLinkCount === "number") {
           readyLinkCount = ev.readyLinkCount;
@@ -243,6 +277,10 @@ function attachEvents(): void {
   eventSubs.push(
     emitter.addListener("BasicBitchatMesh_onRadioError", (ev: { code?: string }) => {
       if (ev?.code === "BT_OFF") status = "btOff";
+      else if (ev?.code === "PERMISSION") status = "permission";
+      else if (ev?.code === "GATT_OPEN" || ev?.code === "SCAN" || ev?.code === "ADV") {
+        status = "radioError";
+      }
       notify();
     }),
   );
@@ -265,7 +303,7 @@ function startMaintainTimer(): void {
     void tickMeshRetention();
     expirePeers(Date.now());
     void refreshNativeStatus();
-    void maybeRefreshNostrPubkey();
+    void applyCachedNpub();
   }, 8_000);
 }
 
@@ -275,17 +313,11 @@ function stopMaintainTimer(): void {
   maintainTimer = null;
 }
 
-async function maybeRefreshNostrPubkey(): Promise<void> {
-  if (!enabled) return;
-  const previous = cachedNostrPubHex;
-  await cacheNostrPublicKey();
-  if (cachedNostrPubHex && cachedNostrPubHex !== previous) {
-    try {
-      await meshNativeModule()?.setNpub?.(cachedNostrPubHex);
-    } catch {
-      /* ok */
-    }
-  }
+function ensureUnlockSubscription(): void {
+  if (unlockSub) return;
+  unlockSub = subscribeAppUnlocked(() => {
+    void cacheNostrPublicKey().then(() => applyCachedNpub());
+  });
 }
 
 async function refreshNativeStatus(): Promise<void> {
@@ -300,6 +332,7 @@ async function refreshNativeStatus(): Promise<void> {
     readyLinkCount = st.readyLinkCount ?? 0;
     if (st.pausedForPair) status = "paused";
     else if (st.radio === "active") status = "active";
+    else if (st.radio === "starting" && enabled) status = "starting";
     notify();
   } catch {
     /* ok */
@@ -309,16 +342,25 @@ async function refreshNativeStatus(): Promise<void> {
 export async function startMeshRuntime(): Promise<void> {
   if (started) return;
   started = true;
-  await openMeshDatabase();
-  enabled = await readMeshEnabled();
-  setMeshEnabledFlag(enabled);
-  messages = await listPublicMessages();
-  if (!enabled) {
+  ensureUnlockSubscription();
+  try {
+    await openMeshDatabase();
+    enabled = await readMeshEnabled();
+    setMeshEnabledFlag(enabled);
+    messages = await listPublicMessages();
+    if (!enabled) {
+      status = "off";
+      notify();
+      return;
+    }
+    await enableMeshInternal();
+  } catch {
+    enabled = false;
+    setMeshEnabledFlag(false);
+    setMeshStartingFlag(false);
     status = "off";
     notify();
-    return;
   }
-  await enableMeshInternal();
 }
 
 export async function stopMeshRuntime(): Promise<void> {
@@ -334,72 +376,89 @@ export async function stopMeshRuntime(): Promise<void> {
   detachEvents();
   started = false;
   enabled = false;
+  enabling = false;
   setMeshEnabledFlag(false);
+  setMeshStartingFlag(false);
   cachedNostrPubHex = null;
   status = "off";
   notify();
 }
 
 async function enableMeshInternal(): Promise<void> {
+  if (enabling) return;
+  if (status === "active" || status === "paused" || status === "starting") {
+    started = true;
+    return;
+  }
+  enabling = true;
+  started = true;
+  setMeshStartingFlag(true);
   status = "starting";
   notify();
-  if (!meshNativePresent()) {
-    status = "nativeMissing";
-    notify();
-    return;
-  }
-  const ble = await ensureBlePermissions();
-  const notif = await ensureNotifyPermission();
-  if (!ble || !notif) {
-    status = "permission";
-    notify();
-    return;
-  }
-  await cacheNostrPublicKey();
-  const pins = await listTofuPins();
-  const tofuPinsJson = JSON.stringify(
-    pins.map((p) => ({ peerIdHex: p.peer_id_hex, signingPubHex: p.signing_pub_hex })),
-  );
-  const handoff = await readMeshSecretsForHandoff();
-  const noiseSecretHex = handoff.noiseSecretHex;
-  const ed25519SeedHex = handoff.ed25519SeedHex;
-  const mod = meshNativeModule();
-  if (!mod) {
-    handoff.zeroize();
-    status = "nativeMissing";
-    notify();
-    return;
-  }
+  attachEvents();
   try {
-    const startedNative = await mod.start({
-      noiseSecretHex,
-      ed25519SeedHex,
-      nickname: await provisionalNickname(),
-      nostrPubHex: cachedNostrPubHex ?? "",
-      tofuPinsJson,
-      fgsChannel: fgsCopy.channel,
-      fgsTitle: fgsCopy.title,
-      fgsBody: fgsCopy.body,
-      fgsPausedPair: fgsCopy.pausedPair,
-    });
-    handoff.zeroize();
-    const peerIdHex = String(startedNative.peerIdHex ?? "0000");
-    nickname = await resolveNickname(peerIdHex);
-    await mod.setNickname(nickname);
-    attachEvents();
-    if (!appStateSub) {
-      appStateSub = AppState.addEventListener("change", () => {
-        /* background does not stop mesh */
-      });
+    if (!meshNativePresent()) {
+      status = "nativeMissing";
+      notify();
+      return;
     }
-    startMaintainTimer();
-    await refreshNativeStatus();
-    status = "active";
-    notify();
-  } catch {
-    handoff.zeroize();
-    status = "nativeMissing";
-    notify();
+    const ble = await ensureBlePermissions();
+    const notif = await ensureNotifyPermission();
+    if (!ble || !notif) {
+      status = "permission";
+      notify();
+      return;
+    }
+    await cacheNostrPublicKey();
+    const pins = await listTofuPins();
+    const tofuPinsJson = JSON.stringify(
+      pins.map((p) => ({ peerIdHex: p.peer_id_hex, signingPubHex: p.signing_pub_hex })),
+    );
+    const handoff = await readMeshSecretsForHandoff();
+    const mod = meshNativeModule();
+    if (!mod) {
+      handoff.zeroize();
+      status = "nativeMissing";
+      notify();
+      return;
+    }
+    try {
+      const startedNative = await mod.start({
+        noiseSecretHex: handoff.noiseSecretHex,
+        ed25519SeedHex: handoff.ed25519SeedHex,
+        nickname: await provisionalNickname(),
+        nostrPubHex: cachedNostrPubHex ?? "",
+        tofuPinsJson,
+        fgsChannel: fgsCopy.channel,
+        fgsTitle: fgsCopy.title,
+        fgsBody: fgsCopy.body,
+        fgsPausedPair: fgsCopy.pausedPair,
+      });
+      const peerIdHex = String(startedNative.peerIdHex ?? "0000");
+      nickname = await resolveNickname(peerIdHex);
+      await mod.setNickname(nickname);
+      if (!appStateSub) {
+        appStateSub = AppState.addEventListener("change", () => {
+          /* background does not stop mesh */
+        });
+      }
+      startMaintainTimer();
+      await refreshNativeStatus();
+      const live = getMeshRuntimeSnapshot().status;
+      if (live !== "active" && live !== "paused") {
+        const st = await mod.getStatus();
+        status = st.radio === "active" ? "active" : st.pausedForPair ? "paused" : "radioError";
+      }
+      notify();
+    } catch (e) {
+      status = mapStartFailure(e);
+      notify();
+    } finally {
+      handoff.zeroize();
+    }
+  } finally {
+    enabling = false;
+    setMeshStartingFlag(false);
   }
 }
 
@@ -407,18 +466,38 @@ export async function setMeshEnabled(next: boolean): Promise<void> {
   await writeMeshEnabled(next);
   enabled = next;
   setMeshEnabledFlag(next);
-  if (next) await enableMeshInternal();
-  else await stopMeshRuntime();
+  if (next) {
+    started = true;
+    await enableMeshInternal();
+  } else {
+    await stopMeshRuntime();
+  }
 }
 
-export async function saveMeshNickname(next: string): Promise<void> {
+export async function saveMeshNickname(next: string): Promise<"ok" | "NICKNAME_TOO_LONG" | "error"> {
   const trimmed = next.trim();
-  if (!trimmed) return;
+  if (!trimmed) return "ok";
+  if (nicknameByteLength(trimmed) > NICKNAME_MAX_BYTES) return "NICKNAME_TOO_LONG";
+  const previous = nickname;
+  const mod = meshNativeModule();
+  if (mod && enabled) {
+    try {
+      await mod.setNickname(trimmed);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const code = String((e as { code?: string })?.code ?? msg);
+      if (code.includes("NICKNAME_TOO_LONG") || msg.includes("NICKNAME_TOO_LONG")) {
+        nickname = previous;
+        notify();
+        return "NICKNAME_TOO_LONG";
+      }
+      return "error";
+    }
+  }
   nickname = trimmed;
   await writeMeshSetting("nickname", trimmed);
-  const mod = meshNativeModule();
-  if (mod && enabled) await mod.setNickname(trimmed);
   notify();
+  return "ok";
 }
 
 export async function sendMeshPublic(

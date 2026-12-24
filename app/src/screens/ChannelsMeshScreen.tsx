@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button, ScreenTitle, TextField } from "../components/ui";
+import { npubEncode } from "nostr-tools/nip19";
 import { useI18n } from "../i18n";
 import {
   getMeshRuntimeSnapshot,
@@ -21,6 +22,14 @@ import {
   type MeshRuntimeStatus,
 } from "../mesh/meshRuntime";
 import { fonts } from "../theme/typography";
+
+function displayNpub(npubHex: string): string {
+  try {
+    return npubEncode(npubHex);
+  } catch {
+    return npubHex;
+  }
+}
 
 function statusKey(status: MeshRuntimeStatus): string {
   switch (status) {
@@ -36,6 +45,8 @@ function statusKey(status: MeshRuntimeStatus): string {
       return "chat.meshStatusBtOff";
     case "nativeMissing":
       return "chat.meshStatusNativeMissing";
+    case "radioError":
+      return "chat.meshStatusRadioError";
     default:
       return "chat.meshStatusOff";
   }
@@ -84,8 +95,12 @@ export function ChannelsMeshScreen() {
   }
 
   async function onSaveNickname() {
-    await saveMeshNickname(nickDraft);
+    const result = await saveMeshNickname(nickDraft);
+    if (result === "NICKNAME_TOO_LONG") {
+      setSendError(t("chat.meshNicknameTooLong"));
+    }
     setSnap(getMeshRuntimeSnapshot());
+    setNickDraft(getMeshRuntimeSnapshot().nickname);
   }
 
   async function onSend() {
@@ -99,6 +114,10 @@ export function ChannelsMeshScreen() {
     }
     if (result === "FRAME_TOO_LARGE") {
       setSendError(t("chat.meshSendTooLong"));
+      return;
+    }
+    if (result === "error") {
+      setSendError(t("chat.meshSendFailed"));
       return;
     }
     if (result === "ok") setComposer("");
@@ -156,7 +175,7 @@ export function ChannelsMeshScreen() {
                 </Text>
                 {peer.npubHex ? (
                   <Text style={styles.peerMeta}>
-                    {t("chat.meshNpubLabel")} {peer.npubHex}
+                    {t("chat.meshNpubLabel")} {displayNpub(peer.npubHex)}
                   </Text>
                 ) : null}
               </View>

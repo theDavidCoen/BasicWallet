@@ -17,13 +17,16 @@ fn announce_sender_mismatch_drops() {
     let frame = peer_announce("bob", [0x33; 32], [0x44; 32], NOW);
     let mut packet = Packet::decode(&frame).unwrap();
     packet.sender_id[0] ^= 0xff;
-    let id = bitchat_mesh_jni::identity::MeshIdentity::from_secrets([0x33; 32], [0x44; 32]).unwrap();
+    let id =
+        bitchat_mesh_jni::identity::MeshIdentity::from_secrets([0x33; 32], [0x44; 32]).unwrap();
     bitchat_protocol::signing::sign_packet(&mut packet, &id.signer()).unwrap();
     let mismatched = packet
         .encode_with(bitchat_protocol::packet::PaddingPolicy::NoiseOnly)
         .unwrap();
     let actions = engine.ingest_frame(&mismatched, NOW, None);
-    assert!(actions.iter().any(|a| matches!(a, Action::Drop { reason } if reason.contains("mismatch"))));
+    assert!(actions
+        .iter()
+        .any(|a| matches!(a, Action::Drop { reason } if reason.contains("mismatch"))));
 }
 
 #[test]
@@ -48,7 +51,9 @@ fn clock_window_120s() {
     let mut engine = local_engine();
     let frame = peer_announce("bob", [0x33; 32], [0x44; 32], NOW);
     let late = engine.ingest_frame(&frame, NOW + 120_001, None);
-    assert!(late.iter().any(|a| matches!(a, Action::Drop { reason } if reason.contains("clock"))));
+    assert!(late
+        .iter()
+        .any(|a| matches!(a, Action::Drop { reason } if reason.contains("clock"))));
     let ok = engine.ingest_frame(&frame, NOW + 120_000, None);
     assert!(ok.iter().any(|a| matches!(a, Action::Peer { .. })));
 }
@@ -60,7 +65,9 @@ fn dedup_drops_second_copy() {
     let first = engine.ingest_frame(&frame, NOW, None);
     assert!(first.iter().any(|a| matches!(a, Action::Peer { .. })));
     let second = engine.ingest_frame(&frame, NOW, None);
-    assert!(second.iter().any(|a| matches!(a, Action::Drop { reason } if reason.contains("duplicate"))));
+    assert!(second
+        .iter()
+        .any(|a| matches!(a, Action::Drop { reason } if reason.contains("duplicate"))));
 }
 
 #[test]
@@ -69,7 +76,13 @@ fn verified_announce_shows_peer() {
     let frame = peer_announce("bob", [0x33; 32], [0x44; 32], NOW);
     let actions = engine.ingest_frame(&frame, NOW, None);
     match actions.iter().find(|a| matches!(a, Action::Peer { .. })) {
-        Some(Action::Peer { nickname, badge, npub_hex, verified01, .. }) => {
+        Some(Action::Peer {
+            nickname,
+            badge,
+            npub_hex,
+            verified01,
+            ..
+        }) => {
             assert_eq!(nickname, "bob");
             assert_eq!(badge, "bitchat");
             assert!(npub_hex.is_none());
@@ -89,7 +102,9 @@ fn public_message_requires_tofu_pin() {
     engine.ingest_frame(&ann, NOW, None);
     let msg = peer_public("hello", [0x33; 32], [0x44; 32], NOW + 1);
     let after = engine.ingest_frame(&msg, NOW + 1, None);
-    assert!(after.iter().any(|a| matches!(a, Action::Public { text, .. } if text == "hello")));
+    assert!(after
+        .iter()
+        .any(|a| matches!(a, Action::Public { text, .. } if text == "hello")));
 }
 
 #[test]
@@ -100,7 +115,8 @@ fn signature_verify_uses_wire_payload_bytes() {
     let decoded = Packet::decode(&frame).unwrap();
     assert!(decoded.wire_payload.as_ref().unwrap().compressed);
     let signer_pub = {
-        let id = bitchat_mesh_jni::identity::MeshIdentity::from_secrets([0x33; 32], [0x44; 32]).unwrap();
+        let id =
+            bitchat_mesh_jni::identity::MeshIdentity::from_secrets([0x33; 32], [0x44; 32]).unwrap();
         id.signing_public()
     };
     assert!(verify_packet(&decoded, &signer_pub));
@@ -125,6 +141,17 @@ fn public_message_empty_rejected() {
     let mut engine = local_engine();
     let err = engine.build_public_message("", NOW).unwrap_err();
     assert_eq!(err.code, "BAD_ARGS");
+}
+
+#[test]
+fn oversized_public_message_without_ready_link_is_no_ready_link() {
+    let mut engine = Engine::init([0x11; 32], [0x22; 32], "local", None).unwrap();
+    let huge = "x".repeat(128 * 1024 + 1);
+    let err = engine.build_public_message(&huge, NOW).unwrap_err();
+    assert_eq!(err.code, "NO_READY_LINK");
+    engine.set_link_mtu("a", 512).unwrap();
+    let err = engine.build_public_message(&huge, NOW).unwrap_err();
+    assert_eq!(err.code, "FRAME_TOO_LARGE");
 }
 
 #[test]

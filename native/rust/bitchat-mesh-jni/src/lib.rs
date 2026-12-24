@@ -6,16 +6,23 @@ pub mod engine;
 pub mod identity;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jbyteArray, jint, jstring};
 use jni::JNIEnv;
 use serde_json::{json, Value};
+use zeroize::Zeroize;
 
-use crate::engine::{b64_decode, b64_encode, Action, Engine, EngineError};
+use crate::engine::{b64_decode, b64_encode, Action, Engine, EngineError, MAX_FRAME_BYTES};
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+
+fn lock_engine() -> MutexGuard<'static, Option<Engine>> {
+    ENGINE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn err_json(code: &str, message: &str) -> String {
     json!({"ok": false, "code": code, "message": message}).to_string()
@@ -40,10 +47,7 @@ where
     F: FnOnce(&mut Engine) -> Result<Value, EngineError>,
 {
     guarded(|| {
-        let mut guard = match ENGINE.lock() {
-            Ok(g) => g,
-            Err(_) => return err_json("INTERNAL", "engine lock poisoned"),
-        };
+        let mut guard = lock_engine();
         let Some(engine) = guard.as_mut() else {
             return engine_err(EngineError::not_init());
         };
@@ -160,9 +164,15 @@ pub fn force_panic_json() -> String {
 }
 
 pub fn reset_engine_for_test() {
-    if let Ok(mut g) = ENGINE.lock() {
-        *g = None;
-    }
+    *lock_engine() = None;
+}
+
+fn zeroize_secret_vec(buf: &mut Vec<u8>) {
+    buf.zeroize();
+}
+
+fn zeroize_secret32(buf: &mut [u8; 32]) {
+    buf.zeroize();
 }
 
 #[no_mangle]
@@ -175,35 +185,66 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeInit(
     nostr_pub: JByteArray,
 ) -> jstring {
     let out = guarded(|| {
-        let noise = match jbytes(&mut env, noise_secret) {
+        let mut noise = match jbytes(&mut env, noise_secret) {
             Ok(v) => v,
             Err(e) => return engine_err(e),
         };
-        let seed = match jbytes(&mut env, ed25519_seed) {
+        let mut seed = match jbytes(&mut env, ed25519_seed) {
             Ok(v) => v,
-            Err(e) => return engine_err(e),
+            Err(e) => {
+                zeroize_secret_vec(&mut noise);
+                return engine_err(e);
+            }
         };
         let nick = match jstring_to_rust(&mut env, nickname) {
             Ok(v) => v,
-            Err(e) => return engine_err(e),
+            Err(e) => {
+                zeroize_secret_vec(&mut noise);
+                zeroize_secret_vec(&mut seed);
+                return engine_err(e);
+            }
         };
         let nostr = match jbytes(&mut env, nostr_pub) {
             Ok(v) => v,
-            Err(e) => return engine_err(e),
+            Err(e) => {
+                zeroize_secret_vec(&mut noise);
+                zeroize_secret_vec(&mut seed);
+                return engine_err(e);
+            }
         };
-        let noise32 = match bytes32(&noise, "noise secret") {
+        let mut noise32 = match bytes32(&noise, "noise secret") {
             Ok(v) => v,
-            Err(e) => return engine_err(e),
+            Err(e) => {
+                zeroize_secret_vec(&mut noise);
+                zeroize_secret_vec(&mut seed);
+                return engine_err(e);
+            }
         };
-        let seed32 = match bytes32(&seed, "ed25519 seed") {
+        let mut seed32 = match bytes32(&seed, "ed25519 seed") {
             Ok(v) => v,
-            Err(e) => return engine_err(e),
+            Err(e) => {
+                zeroize_secret_vec(&mut noise);
+                zeroize_secret_vec(&mut seed);
+                zeroize_secret32(&mut noise32);
+                return engine_err(e);
+            }
         };
         let nostr_opt = match optional_nostr(&nostr) {
             Ok(v) => v,
-            Err(e) => return engine_err(e),
+            Err(e) => {
+                zeroize_secret_vec(&mut noise);
+                zeroize_secret_vec(&mut seed);
+                zeroize_secret32(&mut noise32);
+                zeroize_secret32(&mut seed32);
+                return engine_err(e);
+            }
         };
-        match Engine::init(noise32, seed32, &nick, nostr_opt) {
+        let init = Engine::init(noise32, seed32, &nick, nostr_opt);
+        zeroize_secret_vec(&mut noise);
+        zeroize_secret_vec(&mut seed);
+        zeroize_secret32(&mut noise32);
+        zeroize_secret32(&mut seed32);
+        match init {
             Ok(engine) => {
                 let body = json!({
                     "ok": true,
@@ -211,12 +252,8 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeInit(
                     "noisePubHex": engine.noise_pub_hex(),
                     "signingPubHex": engine.signing_pub_hex(),
                 });
-                if let Ok(mut g) = ENGINE.lock() {
-                    *g = Some(engine);
-                    body.to_string()
-                } else {
-                    err_json("INTERNAL", "engine lock poisoned")
-                }
+                *lock_engine() = Some(engine);
+                body.to_string()
             }
             Err(e) => engine_err(e),
         }
@@ -258,12 +295,9 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeShutdown(
     _class: JClass,
 ) -> jstring {
     let out = guarded(|| {
-        if let Ok(mut g) = ENGINE.lock() {
-            *g = None;
-            json!({"ok": true}).to_string()
-        } else {
-            err_json("INTERNAL", "engine lock poisoned")
-        }
+        // Recover a poisoned mutex so secrets still drop after a caught panic.
+        *lock_engine() = None;
+        json!({"ok": true}).to_string()
     });
     to_jstring(&mut env, out)
 }
@@ -392,11 +426,31 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeIngestFrame
     from_peer_hint: JString,
 ) -> jstring {
     let out = with_engine(|engine| {
+        let len = env
+            .get_array_length(&frame)
+            .map_err(|_| EngineError::bad_args("invalid byte array"))?;
+        if len < 0 || (len as usize) > MAX_FRAME_BYTES {
+            return Ok(actions_json(vec![Action::Drop {
+                reason: "frame exceeds 512 bytes".into(),
+            }]));
+        }
         let bytes = jbytes(&mut env, frame)?;
         let hint = jstring_to_rust(&mut env, from_peer_hint).ok();
         let hint_ref = hint.as_deref().filter(|s| !s.is_empty());
         let actions = engine.ingest_frame(&bytes, now_ms_j.max(0) as u64, hint_ref);
         Ok(actions_json(actions))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeNoteRelaySent(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine(|engine| {
+        engine.note_relay_sent();
+        Ok(json!({"ok": true}))
     });
     to_jstring(&mut env, out)
 }
@@ -420,7 +474,11 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativePeerSnapsho
     _class: JClass,
 ) -> jstring {
     let out = with_engine(|engine| {
-        let peers: Vec<Value> = engine.peer_snapshot().into_iter().map(action_json).collect();
+        let peers: Vec<Value> = engine
+            .peer_snapshot()
+            .into_iter()
+            .map(action_json)
+            .collect();
         Ok(json!({"ok": true, "peers": peers}))
     });
     to_jstring(&mut env, out)

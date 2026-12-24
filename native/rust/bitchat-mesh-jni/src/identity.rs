@@ -23,18 +23,25 @@ pub struct MeshIdentity {
 
 impl MeshIdentity {
     /// Build identity from 32-byte Noise secret and 32-byte Ed25519 seed.
-    pub fn from_secrets(noise_secret: [u8; 32], ed25519_seed: [u8; 32]) -> EngineResult<Self> {
+    pub fn from_secrets(
+        mut noise_secret: [u8; 32],
+        mut ed25519_seed: [u8; 32],
+    ) -> EngineResult<Self> {
         let noise_public = x25519_public(&noise_secret);
         let signer = MeshSigner::from_seed(&ed25519_seed);
         let signing_public = signer.public_key();
         let peer_id = peer_id_bytes(&noise_public);
-        Ok(Self {
+        let identity = Self {
             noise_secret,
             noise_public,
             ed25519_seed,
             signing_public,
             peer_id,
-        })
+        };
+        // `[u8; 32]` is Copy, so the caller-facing parameters still hold secrets.
+        noise_secret.zeroize();
+        ed25519_seed.zeroize();
+        Ok(identity)
     }
 
     pub fn noise_public(&self) -> [u8; 32] {

@@ -12,7 +12,10 @@ import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
@@ -23,7 +26,8 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
 
   private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "bitchat-mesh") }
   private var radio: BitchatMeshRadio? = null
-  private var started = false
+  @Volatile private var started = false
+  @Volatile private var starting = false
   private var peerId: ByteArray = ByteArray(8)
   private var fgsChannel = "Basic mesh"
   private var fgsTitle = "Basic mesh"
@@ -56,8 +60,20 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
     return map
   }
 
+  private fun parseJson(raw: String): JSONObject? {
+    return try {
+      JSONObject(raw)
+    } catch (_: Exception) {
+      null
+    }
+  }
+
   private fun parseOrReject(raw: String, promise: Promise): JSONObject? {
-    val obj = JSONObject(raw)
+    val obj = parseJson(raw)
+    if (obj == null) {
+      promise.reject("INTERNAL", "native JSON parse failed")
+      return null
+    }
     if (!obj.optBoolean("ok")) {
       promise.reject(obj.optString("code", "INTERNAL"), obj.optString("message", "native error"))
       return null
@@ -76,21 +92,69 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
     return out
   }
 
+  private fun radioState(): String {
+    val r = radio
+    return when {
+      r == null || !r.running -> "off"
+      r.paused -> "paused"
+      r.radioLive() -> "active"
+      else -> "starting"
+    }
+  }
+
   private fun emitStatusNow() {
     val map = Arguments.createMap()
     val r = radio
-    map.putString(
-      "radio",
-      when {
-        r == null || !r.running -> "off"
-        r.paused -> "paused"
-        else -> "active"
-      },
-    )
+    map.putString("radio", radioState())
     map.putBoolean("fgs", BitchatMeshForegroundService.running)
     map.putBoolean("pausedForPair", r?.paused == true)
     map.putInt("peerCount", r?.linkCount() ?: 0)
     emit("BasicBitchatMesh_onStatus", map)
+  }
+
+  private fun emitRadioError(code: String, message: String) {
+    val map = Arguments.createMap()
+    map.putString("code", code)
+    map.putString("message", message)
+    emit("BasicBitchatMesh_onRadioError", map)
+  }
+
+  private fun <T> onMesh(work: () -> T): T {
+    if (Thread.currentThread().name == "bitchat-mesh") return work()
+    val done = CountDownLatch(1)
+    val box = AtomicReference<T>()
+    val err = AtomicReference<Exception>()
+    executor.execute {
+      try {
+        box.set(work())
+      } catch (e: Exception) {
+        err.set(e)
+      } finally {
+        done.countDown()
+      }
+    }
+    if (!done.await(8, TimeUnit.SECONDS)) {
+      throw IllegalStateException("mesh executor timed out")
+    }
+    err.get()?.let { throw it }
+    @Suppress("UNCHECKED_CAST")
+    return box.get() as T
+  }
+
+  private fun ensureRadio(): BitchatMeshRadio {
+    val existing = radio
+    if (existing != null) return existing
+    val created =
+      BitchatMeshRadio(
+        reactContext,
+        executor,
+        emitStatus = { emitStatusNow() },
+        emitPeer = { emit("BasicBitchatMesh_onPeer", jsonToMap(it)) },
+        emitPublic = { emit("BasicBitchatMesh_onPublicMessage", jsonToMap(it)) },
+        emitError = { code, msg -> emitRadioError(code, msg) },
+      )
+    radio = created
+    return created
   }
 
   @ReactMethod
@@ -101,135 +165,202 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun start(opts: ReadableMap, promise: Promise) {
-    executor.execute {
+    starting = true
+    Thread({
+      var noise = ByteArray(0)
+      var seed = ByteArray(0)
+      var nostr = ByteArray(0)
       try {
-        val noise = hexToBytes(opts.getString("noiseSecretHex") ?: "")
-        val seed = hexToBytes(opts.getString("ed25519SeedHex") ?: "")
+        noise = hexToBytes(opts.getString("noiseSecretHex") ?: "")
+        seed = hexToBytes(opts.getString("ed25519SeedHex") ?: "")
         val nickname = opts.getString("nickname") ?: "mesh"
         val nostrHex = opts.getString("nostrPubHex") ?: ""
-        val nostr = if (nostrHex.isEmpty()) ByteArray(0) else hexToBytes(nostrHex)
+        nostr = if (nostrHex.isEmpty()) ByteArray(0) else hexToBytes(nostrHex)
         fgsChannel = opts.getString("fgsChannel") ?: fgsChannel
         fgsTitle = opts.getString("fgsTitle") ?: fgsTitle
         fgsBody = opts.getString("fgsBody") ?: fgsBody
         fgsPaused = opts.getString("fgsPausedPair") ?: fgsPaused
-        val initRaw = BitchatMeshNative.nativeInit(noise, seed, nickname, nostr)
-        noise.fill(0)
-        seed.fill(0)
-        val init = parseOrReject(initRaw, promise) ?: return@execute
+        val init =
+          onMesh {
+            val initRaw = BitchatMeshNative.nativeInit(noise, seed, nickname, nostr)
+            noise.fill(0)
+            seed.fill(0)
+            nostr.fill(0)
+            val parsed = parseJson(initRaw)
+            if (parsed == null || !parsed.optBoolean("ok")) {
+              return@onMesh parsed
+                ?: JSONObject().put("ok", false).put("code", "INTERNAL").put("message", "native init parse failed")
+            }
+            val pins = opts.getString("tofuPinsJson")
+            if (!pins.isNullOrEmpty()) {
+              val tofu = parseJson(BitchatMeshNative.nativeTofuImport(pins))
+              if (tofu == null || !tofu.optBoolean("ok")) {
+                BitchatMeshNative.nativeShutdown()
+                return@onMesh tofu
+                  ?: JSONObject().put("ok", false).put("code", "TOFU_IMPORT").put("message", "TOFU import failed")
+              }
+            }
+            parsed
+          }
+        if (!init.optBoolean("ok")) {
+          promise.reject(init.optString("code", "START_FAIL"), init.optString("message", "native start failed"))
+          return@Thread
+        }
         peerId = hexToBytes(init.getString("peerIdHex"))
-        val pins = opts.getString("tofuPinsJson")
-        if (!pins.isNullOrEmpty()) {
-          BitchatMeshNative.nativeTofuImport(pins)
+        val startErr =
+          onMesh {
+            try {
+              ensureRadio().start(peerId)
+            } catch (_: SecurityException) {
+              "PERMISSION"
+            }
+          }
+        if (startErr != null) {
+          onMesh {
+            radio?.stop()
+            BitchatMeshNative.nativeShutdown()
+          }
+          promise.reject(startErr, "mesh radio failed to start")
+          return@Thread
+        }
+        val readyDeadline = System.currentTimeMillis() + 5_000L
+        while (radio?.radioLive() != true && System.currentTimeMillis() < readyDeadline) {
+          try {
+            Thread.sleep(40)
+          } catch (_: InterruptedException) {
+          }
+        }
+        if (radio?.radioLive() != true) {
+          onMesh {
+            radio?.stop()
+            BitchatMeshNative.nativeShutdown()
+            stopForeground()
+          }
+          promise.reject("GATT_OPEN", "mesh radio did not become ready")
+          return@Thread
         }
         startForeground()
-        if (radio == null) {
-          radio =
-            BitchatMeshRadio(
-              reactContext,
-              emitStatus = { emitStatusNow() },
-              emitPeer = { emit("BasicBitchatMesh_onPeer", jsonToMap(it)) },
-              emitPublic = { emit("BasicBitchatMesh_onPublicMessage", jsonToMap(it)) },
-              emitError = { code, msg ->
-                val map = Arguments.createMap()
-                map.putString("code", code)
-                map.putString("message", msg)
-                emit("BasicBitchatMesh_onRadioError", map)
-              },
-            )
-        }
-        radio?.start(peerId)
         started = true
         emitStatusNow()
         promise.resolve(jsonToMap(init))
+      } catch (e: SecurityException) {
+        promise.reject("PERMISSION", e.message, e)
       } catch (e: Exception) {
         promise.reject("START_FAIL", e.message, e)
+      } finally {
+        noise.fill(0)
+        seed.fill(0)
+        nostr.fill(0)
+        starting = false
       }
-    }
+    }, "bitchat-mesh-start").start()
   }
 
   @ReactMethod
   fun stop(promise: Promise) {
-    executor.execute {
+    Thread({
       try {
         radio?.stop()
-        BitchatMeshNative.nativeShutdown()
-        stopForeground()
-        started = false
-        emitStatusNow()
+        onMesh {
+          BitchatMeshNative.nativeShutdown()
+          stopForeground()
+          started = false
+          emitStatusNow()
+        }
         promise.resolve(true)
       } catch (e: Exception) {
         promise.reject("STOP_FAIL", e.message, e)
       }
-    }
+    }, "bitchat-mesh-stop").start()
   }
 
   @ReactMethod
   fun setNickname(nickname: String, promise: Promise) {
     executor.execute {
-      val obj = parseOrReject(BitchatMeshNative.nativeSetNickname(nickname), promise) ?: return@execute
-      radio?.announceNow()
-      promise.resolve(jsonToMap(obj))
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeSetNickname(nickname), promise) ?: return@execute
+        radio?.announceNow()
+        promise.resolve(jsonToMap(obj))
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
     }
   }
 
   @ReactMethod
   fun sendPublic(text: String, promise: Promise) {
     executor.execute {
-      val built = JSONObject(BitchatMeshNative.nativeBuildPublicMessage(text))
-      if (!built.optBoolean("ok")) {
-        promise.reject(built.optString("code", "INTERNAL"), built.optString("message", "send failed"))
-        return@execute
+      try {
+        val built = parseJson(BitchatMeshNative.nativeBuildPublicMessage(text))
+        if (built == null || !built.optBoolean("ok")) {
+          promise.reject(
+            built?.optString("code", "INTERNAL") ?: "INTERNAL",
+            built?.optString("message", "send failed") ?: "native send parse failed",
+          )
+          return@execute
+        }
+        val frame = Base64.decode(built.getString("frameB64"), Base64.DEFAULT)
+        val sent = radio?.sendFrame(frame)
+        if (sent == null || !sent.optBoolean("ok")) {
+          promise.reject(sent?.optString("code") ?: "NO_READY_LINK", sent?.optString("message") ?: "send failed")
+          return@execute
+        }
+        promise.resolve(true)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
       }
-      val frame = Base64.decode(built.getString("frameB64"), Base64.DEFAULT)
-      val sent = radio?.sendFrame(frame)
-      if (sent == null || !sent.optBoolean("ok")) {
-        promise.reject(sent?.optString("code") ?: "NO_READY_LINK", sent?.optString("message") ?: "send failed")
-        return@execute
-      }
-      promise.resolve(true)
     }
   }
 
   @ReactMethod
   fun getStatus(promise: Promise) {
     executor.execute {
-      val map = Arguments.createMap()
-      val r = radio
-      map.putString(
-        "radio",
-        when {
-          r == null || !r.running -> "off"
-          r.paused -> "paused"
-          else -> "active"
-        },
-      )
-      map.putBoolean("fgs", BitchatMeshForegroundService.running)
-      map.putBoolean("pausedForPair", r?.paused == true)
-      map.putInt("peerCount", r?.linkCount() ?: 0)
-      map.putBoolean("started", started)
-      val cap = JSONObject(BitchatMeshNative.nativeOriginateCap())
-      if (cap.optBoolean("ok")) {
-        map.putInt("originateCapBytes", cap.optInt("originateCapBytes"))
-        map.putInt("readyLinkCount", cap.optInt("readyLinkCount"))
+      try {
+        val map = Arguments.createMap()
+        val r = radio
+        map.putString("radio", radioState())
+        map.putBoolean("fgs", BitchatMeshForegroundService.running)
+        map.putBoolean("pausedForPair", r?.paused == true)
+        map.putInt("peerCount", r?.linkCount() ?: 0)
+        map.putBoolean("started", started)
+        map.putBoolean("starting", starting)
+        val cap = parseJson(BitchatMeshNative.nativeOriginateCap())
+        if (cap != null && cap.optBoolean("ok")) {
+          map.putInt("originateCapBytes", cap.optInt("originateCapBytes"))
+          map.putInt("readyLinkCount", cap.optInt("readyLinkCount"))
+        }
+        promise.resolve(map)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
       }
-      promise.resolve(map)
     }
   }
 
   @ReactMethod
   fun pauseForPair(promise: Promise) {
-    executor.execute {
+    Thread({
       try {
+        val waitUntil = System.currentTimeMillis() + BitchatMeshUuids.PAUSE_BOUND_MS
+        while (starting && System.currentTimeMillis() < waitUntil) {
+          try {
+            Thread.sleep(40)
+          } catch (_: InterruptedException) {
+          }
+        }
+        if (starting) {
+          promise.reject("PAUSE_FAIL", "mesh start did not settle before pause")
+          return@Thread
+        }
         val r = radio
         if (!started || r == null || !r.running) {
           promise.resolve(true)
-          return@execute
+          return@Thread
         }
         BitchatMeshForegroundService.pausedForPair = true
         startForeground()
         val ok = r.pauseForPair()
         emitStatusNow()
-        if (!ok) {
+        if (!ok || r.meshLinksStillUp()) {
           promise.reject("PAUSE_FAIL", "mesh radio did not pause within 10 seconds")
         } else {
           promise.resolve(true)
@@ -237,39 +368,54 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
       } catch (e: Exception) {
         promise.reject("PAUSE_FAIL", e.message, e)
       }
-    }
+    }, "bitchat-mesh-pause").start()
   }
 
   @ReactMethod
   fun resumeAfterPair(promise: Promise) {
-    executor.execute {
+    Thread({
       try {
         BitchatMeshForegroundService.pausedForPair = false
         if (started) startForeground()
-        radio?.resumeAfterPair(peerId)
+        val r = radio
+        val ok = if (started && r != null) r.resumeAfterPair(peerId) else true
         emitStatusNow()
-        promise.resolve(true)
-      } catch (_: Exception) {
-        promise.resolve(true)
+        if (!ok) {
+          promise.reject("RESUME_FAIL", "mesh radio did not resume after pairing")
+        } else {
+          promise.resolve(true)
+        }
+      } catch (e: Exception) {
+        promise.reject("RESUME_FAIL", e.message, e)
       }
-    }
+    }, "bitchat-mesh-resume").start()
   }
 
   @ReactMethod
   fun setNpub(nostrPubHex: String, promise: Promise) {
     executor.execute {
-      val bytes = if (nostrPubHex.isEmpty()) ByteArray(0) else hexToBytes(nostrPubHex)
-      val obj = parseOrReject(BitchatMeshNative.nativeSetNpub(bytes), promise) ?: return@execute
-      bytes.fill(0)
-      promise.resolve(jsonToMap(obj))
+      var bytes = ByteArray(0)
+      try {
+        bytes = if (nostrPubHex.isEmpty()) ByteArray(0) else hexToBytes(nostrPubHex)
+        val obj = parseOrReject(BitchatMeshNative.nativeSetNpub(bytes), promise) ?: return@execute
+        promise.resolve(jsonToMap(obj))
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      } finally {
+        bytes.fill(0)
+      }
     }
   }
 
   @ReactMethod
   fun setChannelsVisible(visible: Boolean, promise: Promise) {
     executor.execute {
-      radio?.setChannelsVisible(visible)
-      promise.resolve(true)
+      try {
+        radio?.setChannelsVisible(visible)
+        promise.resolve(true)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
     }
   }
 

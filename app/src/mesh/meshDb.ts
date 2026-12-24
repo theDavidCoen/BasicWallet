@@ -4,11 +4,15 @@
  */
 
 import { ensureMeshDbKey, requireMeshDbKeyHex } from "./meshDbKey";
+import {
+  RETENTION_MAX_AGE_MS,
+  RETENTION_MAX_ROWS,
+  retainPublicMessages,
+} from "./meshRetention";
 
 export const MESH_DB_NAME = "basic-mesh.db";
 
-export const RETENTION_MAX_ROWS = 500;
-export const RETENTION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export { RETENTION_MAX_AGE_MS, RETENTION_MAX_ROWS, retainPublicMessages };
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS mesh_meta (
@@ -145,16 +149,4 @@ export function applyMeshRetention(db: MeshSqliteDb, nowMs: number): void {
       [extra],
     );
   }
-}
-
-/** Pure retention helper for contract tests. */
-export function retainPublicMessages<T extends { timestamp_ms: number }>(
-  rows: T[],
-  nowMs: number,
-): T[] {
-  const kept = rows
-    .filter((r) => nowMs - r.timestamp_ms <= RETENTION_MAX_AGE_MS)
-    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  if (kept.length <= RETENTION_MAX_ROWS) return kept;
-  return kept.slice(kept.length - RETENTION_MAX_ROWS);
 }

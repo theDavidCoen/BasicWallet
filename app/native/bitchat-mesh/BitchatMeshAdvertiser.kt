@@ -78,8 +78,15 @@ class BitchatMeshAdvertiser(
   private val callback =
     object : AdvertiseCallback() {
       override fun onStartFailure(errorCode: Int) {
-        advertising = false
-        onError(errorCode)
+        try {
+          advertising = false
+          onError(errorCode)
+        } catch (_: Exception) {
+        }
+      }
+
+      override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+        advertising = true
       }
     }
 }

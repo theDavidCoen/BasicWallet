@@ -29,6 +29,7 @@ object BitchatMeshNative {
   @JvmStatic external fun nativeOriginateCap(): String
   @JvmStatic external fun nativeIngestFrame(frameBytes: ByteArray, nowMs: Long, fromPeerHint: String): String
   @JvmStatic external fun nativeTick(nowMs: Long): String
+  @JvmStatic external fun nativeNoteRelaySent(): String
   @JvmStatic external fun nativePeerSnapshot(): String
   @JvmStatic external fun nativeTofuImport(jsonPins: String): String
   @JvmStatic external fun nativeTofuExport(): String

@@ -70,7 +70,9 @@ export function HomeTabsScreen() {
       body: t("chat.meshFgsBody"),
       pausedPair: t("chat.meshFgsPausedPair"),
     });
-    void startMeshRuntime();
+    void startMeshRuntime().catch(() => {
+      /* Home stays usable if mesh DB or runtime start fails */
+    });
   }, [t]);
 
   useFocusEffect(

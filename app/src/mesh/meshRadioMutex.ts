@@ -10,6 +10,7 @@ export type MeshRadioMutexHooks = {
   resumeAfterPair: () => Promise<void>;
   isMeshEnabled: () => boolean;
   isNativePresent: () => boolean;
+  isMeshStarting?: () => boolean;
 };
 
 const reasons = new Set<PairMutexReason>();
@@ -56,12 +57,28 @@ let hooks: MeshRadioMutexHooks = {
   resumeAfterPair: defaultResume,
   isMeshEnabled: () => meshEnabledFlag,
   isNativePresent: nativePresent,
+  isMeshStarting: () => meshStartingFlag,
 };
 
 let meshEnabledFlag = false;
+let meshStartingFlag = false;
 
 export function setMeshEnabledFlag(enabled: boolean): void {
   meshEnabledFlag = enabled;
+}
+
+export function setMeshStartingFlag(starting: boolean): void {
+  meshStartingFlag = starting;
+}
+
+export async function waitForMeshStartSettled(timeoutMs = 15_000): Promise<void> {
+  const startedAt = Date.now();
+  while ((hooks.isMeshStarting?.() ?? meshStartingFlag) && Date.now() - startedAt < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  if (hooks.isMeshStarting?.() ?? meshStartingFlag) {
+    throw new Error("Mesh start did not settle before pair pause");
+  }
 }
 
 export function setMeshRadioMutexHooks(next: MeshRadioMutexHooks): void {
@@ -73,11 +90,13 @@ export function resetMeshRadioMutexForTests(): void {
   device1ClientId = null;
   device1Connected = false;
   meshEnabledFlag = false;
+  meshStartingFlag = false;
   hooks = {
     pauseForPair: defaultPause,
     resumeAfterPair: defaultResume,
     isMeshEnabled: () => meshEnabledFlag,
     isNativePresent: nativePresent,
+    isMeshStarting: () => meshStartingFlag,
   };
 }
 
@@ -113,6 +132,7 @@ export async function acquirePairReason(reason: PairMutexReason): Promise<void> 
   const meshOn = hooks.isMeshEnabled() && hooks.isNativePresent();
   if (!meshOn) return;
   try {
+    await waitForMeshStartSettled();
     await hooks.pauseForPair();
   } catch (e) {
     reasons.delete(reason);

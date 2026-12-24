@@ -52,7 +52,8 @@ class BitchatMeshForegroundService : Service() {
       startForeground(NOTIFICATION_ID, notification)
     }
     running = true
-    return START_STICKY
+    // Do not resurrect the notification after a process kill without a post-unlock runtime start.
+    return START_NOT_STICKY
   }
 
   override fun onDestroy() {

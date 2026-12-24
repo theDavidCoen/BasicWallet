@@ -17,11 +17,13 @@ import android.util.Base64
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class BitchatMeshRadio(
   private val context: Context,
+  private val executor: Executor,
   private val emitStatus: () -> Unit,
   private val emitPeer: (JSONObject) -> Unit,
   private val emitPublic: (JSONObject) -> Unit,
@@ -29,7 +31,9 @@ class BitchatMeshRadio(
 ) {
   private val main = Handler(Looper.getMainLooper())
   private val links = ConcurrentHashMap<String, MeshLink>()
+  private val pendingMtu = ConcurrentHashMap<String, Int>()
   private val pendingConnects = AtomicInteger(0)
+  private val reservedSlots = AtomicInteger(0)
   private var scanner: BitchatMeshScanner? = null
   private var advertiser: BitchatMeshAdvertiser? = null
   private var gattServer: BitchatMeshGattServer? = null
@@ -40,6 +44,7 @@ class BitchatMeshRadio(
   @Volatile var serverClosedByPause = false
     private set
   private var tickPosted = false
+  private var lastPeerId: ByteArray = ByteArray(8)
 
   private data class MeshLink(
     val id: String,
@@ -50,53 +55,105 @@ class BitchatMeshRadio(
     var mtu: Int = 23,
     var ready: Boolean = false,
     var fallbackPosted: Boolean = false,
+    var hintPeerId: ByteArray? = null,
+    var connectSettled: Boolean = false,
+    var closing: Boolean = false,
   )
+
+  private fun post(work: () -> Unit) {
+    executor.execute {
+      try {
+        work()
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private fun onMesh(work: () -> Unit) {
+    if (Thread.currentThread().name == "bitchat-mesh") {
+      work()
+      return
+    }
+    val done = CountDownLatch(1)
+    executor.execute {
+      try {
+        work()
+      } catch (_: Exception) {
+      } finally {
+        done.countDown()
+      }
+    }
+    try {
+      done.await(2, TimeUnit.SECONDS)
+    } catch (_: InterruptedException) {
+    }
+  }
 
   private fun adapter(): BluetoothAdapter? =
     (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
+  private fun bluetoothManager(): BluetoothManager? =
+    context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+
   @SuppressLint("MissingPermission")
-  fun start(peerId: ByteArray) {
+  fun start(peerId: ByteArray): String? {
     val ad = adapter()
     if (ad == null || !ad.isEnabled) {
       emitError("BT_OFF", "Bluetooth is off")
-      return
+      return "BT_OFF"
     }
+    lastPeerId = peerId.copyOf()
     paused = false
     running = true
-    openServerAndRadio(peerId)
+    val opened = openServerAndRadio(peerId)
+    if (opened != null) {
+      running = false
+      return opened
+    }
     scheduleTick()
     emitStatus()
+    return null
   }
 
   @SuppressLint("MissingPermission")
-  private fun openServerAndRadio(peerId: ByteArray) {
-    val ad = adapter() ?: return
+  private fun openServerAndRadio(peerId: ByteArray): String? {
+    adapter() ?: return "BT_OFF"
     if (gattServer == null || gattServer?.isOpen() != true) {
       val server =
         BitchatMeshGattServer(
           context,
-          onBytes = { device, bytes -> ingest(bytes, "p:${device.address}") },
-          onMtu = { device, mtu -> onLinkMtu("p:${device.address}", mtu) },
-          onConnected = { device -> onPeripheralConnected(device) },
-          onDisconnected = { device -> dropLink("p:${device.address}") },
+          onBytes = { device, bytes ->
+            if (bytes.size > BitchatMeshUuids.MAX_FRAME_BYTES) return@BitchatMeshGattServer
+            val copy = bytes.copyOf()
+            post { ingest(copy, "p:${device.address}") }
+          },
+          onMtu = { device, mtu -> post { onPeripheralMtu(device, mtu) } },
+          onConnected = { device -> post { onPeripheralConnected(device) } },
+          onDisconnected = { device -> post { dropLink("p:${device.address}") } },
           onServiceReady = {
-            if (running && !paused) startAdvertiseAndScan(peerId)
+            post {
+              if (running && !paused && gattServer?.serviceReady == true) {
+                startAdvertiseAndScan(peerId)
+              }
+            }
           },
         )
       gattServer = server
       if (!server.open()) {
         emitError("GATT_OPEN", "Could not open mesh GATT server")
-        return
+        return "GATT_OPEN"
       }
     } else if (gattServer?.serviceReady == true) {
       startAdvertiseAndScan(peerId)
     }
     advertiser?.setPeerId(peerId)
+    return null
   }
 
   @SuppressLint("MissingPermission")
   private fun startAdvertiseAndScan(peerId: ByteArray) {
+    if (!running || paused) return
+    if (gattServer?.isOpen() != true || gattServer?.serviceReady != true) return
     val ad = adapter() ?: return
     if (advertiser == null) {
       advertiser = BitchatMeshAdvertiser(ad) { code -> emitError("ADV", "advertise failed $code") }
@@ -107,12 +164,20 @@ class BitchatMeshRadio(
       scanner =
         BitchatMeshScanner(
           ad,
-          onDevice = { device, hint -> maybeConnect(device, hint) },
+          onDevice = { device, hint -> post { maybeConnect(device, hint) } },
           onError = { code -> emitError("SCAN", "scan failed $code") },
         )
     }
     scanner?.start()
   }
+
+  fun radioLive(): Boolean =
+    running &&
+      !paused &&
+      gattServer?.isOpen() == true &&
+      gattServer?.serviceReady == true &&
+      scanner?.isScanning() == true &&
+      advertiser?.isAdvertising() == true
 
   fun setChannelsVisible(visible: Boolean) {
     advertiser?.setLowLatency(visible)
@@ -120,37 +185,56 @@ class BitchatMeshRadio(
 
   @SuppressLint("MissingPermission")
   fun stop() {
-    running = false
-    paused = false
-    scanner?.stop()
-    advertiser?.stop()
-    disconnectAll(forceServerClose = true)
-    gattServer?.close()
-    gattServer = null
-    scanner = null
-    advertiser = null
-    serverClosedByPause = false
-    emitStatus()
+    onMesh {
+      running = false
+      paused = false
+      scanner?.stop()
+      advertiser?.stop()
+      beginDisconnectAll()
+    }
+    val waitUntil = System.currentTimeMillis() + BitchatMeshUuids.LINK_DISCONNECT_WAIT_MS
+    while (System.currentTimeMillis() < waitUntil && meshLinksStillUp()) {
+      sleepQuiet(40)
+    }
+    onMesh {
+      if (meshLinksStillUp()) forceCloseRemainingLinks()
+      gattServer?.close()
+      gattServer = null
+      scanner = null
+      advertiser = null
+      serverClosedByPause = false
+      pendingMtu.clear()
+      for (id in links.keys.toList()) {
+        dropLink(id)
+      }
+      reservedSlots.set(0)
+      emitStatus()
+    }
   }
 
   fun pauseForPair(): Boolean {
     if (!running) return true
-    paused = true
-    scanner?.stop()
-    advertiser?.stop()
     val deadline = System.currentTimeMillis() + BitchatMeshUuids.PAUSE_BOUND_MS
-    disconnectAll(forceServerClose = false)
-    while (System.currentTimeMillis() < deadline && meshLinksStillUp()) {
-      try {
-        Thread.sleep(50)
-      } catch (_: InterruptedException) {
-        break
-      }
+    onMesh {
+      paused = true
+      scanner?.stop()
+      advertiser?.stop()
+      beginDisconnectAll()
+    }
+    val forceAt = System.currentTimeMillis() + BitchatMeshUuids.LINK_DISCONNECT_WAIT_MS
+    while (System.currentTimeMillis() < forceAt && meshLinksStillUp()) {
+      sweepVerifiedDownLinks()
+      sleepQuiet(40)
     }
     if (meshLinksStillUp()) {
-      gattServer?.close()
-      serverClosedByPause = true
-      links.clear()
+      onMesh { forceCloseRemainingLinks() }
+    }
+    if (meshLinksStillUp() && hasPeripheralLink()) {
+      onMesh { closeServerForPause() }
+    }
+    while (System.currentTimeMillis() < deadline && meshLinksStillUp()) {
+      sweepVerifiedDownLinks()
+      sleepQuiet(40)
     }
     val ok =
       !meshLinksStillUp() &&
@@ -160,35 +244,99 @@ class BitchatMeshRadio(
     return ok
   }
 
-  fun resumeAfterPair(peerId: ByteArray) {
-    if (!running) return
-    paused = false
-    if (serverClosedByPause || gattServer?.isOpen() != true) {
-      serverClosedByPause = false
-      openServerAndRadio(peerId)
-      val readyDeadline = System.currentTimeMillis() + 5_000L
-      while (gattServer?.serviceReady != true && System.currentTimeMillis() < readyDeadline) {
-        try {
-          Thread.sleep(40)
-        } catch (_: InterruptedException) {
-          break
-        }
+  fun resumeAfterPair(peerId: ByteArray): Boolean {
+    if (!running) return true
+    lastPeerId = peerId.copyOf()
+    var opened: String? = null
+    onMesh {
+      paused = false
+      if (serverClosedByPause || gattServer?.isOpen() != true) {
+        serverClosedByPause = false
+        opened = openServerAndRadio(peerId)
       }
-    } else {
-      startAdvertiseAndScan(peerId)
     }
-    emitStatus()
+    if (opened != null) {
+      onMesh {
+        paused = true
+        emitStatus()
+      }
+      return false
+    }
+    val readyDeadline = System.currentTimeMillis() + 5_000L
+    while (gattServer?.serviceReady != true && System.currentTimeMillis() < readyDeadline) {
+      sleepQuiet(40)
+    }
+    if (gattServer?.serviceReady != true) {
+      emitError("GATT_OPEN", "mesh GATT server did not become ready")
+      onMesh {
+        paused = true
+        emitStatus()
+      }
+      return false
+    }
+    onMesh {
+      startAdvertiseAndScan(peerId)
+      emitStatus()
+    }
+    val liveDeadline = System.currentTimeMillis() + 2_000L
+    while (!radioLive() && System.currentTimeMillis() < liveDeadline) {
+      sleepQuiet(40)
+    }
+    if (!radioLive()) {
+      emitError("GATT_OPEN", "mesh radio did not resume")
+      onMesh {
+        paused = true
+        scanner?.stop()
+        advertiser?.stop()
+        emitStatus()
+      }
+      return false
+    }
+    return true
   }
 
-  private fun meshLinksStillUp(): Boolean {
-    if (links.isNotEmpty()) return true
-    return gattServer?.connectedDevices()?.isNotEmpty() == true
+  fun meshLinksStillUp(): Boolean {
+    sweepVerifiedDownLinks()
+    if (links.values.any { linkStillConnected(it) }) return true
+    val leftovers = gattServer?.connectedDevices().orEmpty()
+    for (device in leftovers) {
+      if (deviceStillConnected(device)) return true
+      gattServer?.forgetDisconnected(device)
+    }
+    return false
   }
+
+  @SuppressLint("MissingPermission")
+  private fun linkStillConnected(link: MeshLink): Boolean = deviceStillConnected(link.device)
+
+  @SuppressLint("MissingPermission")
+  private fun deviceStillConnected(device: BluetoothDevice): Boolean {
+    val mgr = bluetoothManager() ?: return true
+    return try {
+      mgr.getConnectionState(device, BluetoothProfile.GATT) == BluetoothProfile.STATE_CONNECTED
+    } catch (_: Exception) {
+      true
+    }
+  }
+
+  private fun sweepVerifiedDownLinks() {
+    val down =
+      links.values
+        .filter { link -> link.closing && !linkStillConnected(link) }
+        .map { it.id }
+    if (down.isEmpty()) return
+    onMesh {
+      for (id in down) dropLink(id)
+    }
+  }
+
+  private fun hasPeripheralLink(): Boolean = links.values.any { !it.central }
 
   fun linkCount(): Int = links.size
 
   fun sendFrame(frame: ByteArray): JSONObject {
-    val capJson = JSONObject(BitchatMeshNative.nativeOriginateCap())
+    val capJson = parseNative(BitchatMeshNative.nativeOriginateCap())
+      ?: return JSONObject().put("ok", false).put("code", "INTERNAL").put("message", "native cap parse failed")
     if (!capJson.optBoolean("ok")) return capJson
     if (capJson.optInt("readyLinkCount") == 0) {
       return JSONObject().put("ok", false).put("code", "NO_READY_LINK").put("message", "no TX-ready mesh link")
@@ -196,21 +344,23 @@ class BitchatMeshRadio(
     var sent = 0
     for (link in links.values) {
       if (!link.ready) continue
-      val fit = JSONObject(BitchatMeshNative.nativeAssertTxFits(frame, link.id))
+      val fit = parseNative(BitchatMeshNative.nativeAssertTxFits(frame, link.id)) ?: continue
       if (!fit.optBoolean("ok")) continue
       if (writeOrNotify(link, frame)) sent += 1
     }
-    return if (sent > 0) JSONObject().put("ok", true) else JSONObject(BitchatMeshNative.nativeOriginateCap()).let {
+    return if (sent > 0) {
+      JSONObject().put("ok", true)
+    } else {
       JSONObject().put("ok", false).put("code", "NO_READY_LINK").put("message", "no TX-ready mesh link")
     }
   }
 
   fun announceNow() {
-    val built = JSONObject(BitchatMeshNative.nativeBuildAnnounce())
+    val built = parseNative(BitchatMeshNative.nativeBuildAnnounce()) ?: return
     if (!built.optBoolean("ok")) return
     val frame = Base64.decode(built.getString("frameB64"), Base64.DEFAULT)
     sendFrame(frame)
-    val sonar = JSONObject(BitchatMeshNative.nativeBuildSonarAnnounce())
+    val sonar = parseNative(BitchatMeshNative.nativeBuildSonarAnnounce()) ?: return
     if (sonar.optBoolean("ok")) {
       sendFrame(Base64.decode(sonar.getString("frameB64"), Base64.DEFAULT))
     }
@@ -225,13 +375,20 @@ class BitchatMeshRadio(
           tickPosted = false
           return
         }
-        if (!paused) {
-          val tick = JSONObject(BitchatMeshNative.nativeTick(System.currentTimeMillis()))
-          val actions = tick.optJSONArray("actions")
-          if (actions != null) {
-            for (i in 0 until actions.length()) {
-              val a = actions.getJSONObject(i)
-              if (a.optString("type") == "announceHint") announceNow()
+        post {
+          if (!paused) {
+            if (gattServer?.isOpen() != true || gattServer?.serviceReady != true) {
+              openServerAndRadio(lastPeerId)
+            } else if (scanner?.isScanning() != true || advertiser?.isAdvertising() != true) {
+              startAdvertiseAndScan(lastPeerId)
+            }
+            val tick = parseNative(BitchatMeshNative.nativeTick(System.currentTimeMillis()))
+            val actions = tick?.optJSONArray("actions")
+            if (actions != null) {
+              for (i in 0 until actions.length()) {
+                val a = actions.getJSONObject(i)
+                if (a.optString("type") == "announceHint") announceNow()
+              }
             }
           }
         }
@@ -243,25 +400,78 @@ class BitchatMeshRadio(
   @SuppressLint("MissingPermission")
   private fun maybeConnect(device: BluetoothDevice, hint: ByteArray?) {
     if (!running || paused) return
-    if (links.size >= BitchatMeshUuids.MAX_LINKS) return
-    if (pendingConnects.get() >= BitchatMeshUuids.MAX_PENDING_CONNECTS) return
-    val id = "c:${device.address}"
-    if (links.containsKey(id) || links.containsKey("p:${device.address}")) return
+    if (hint != null && hint.size == 8) {
+      val match = links.values.firstOrNull { existing -> existing.hintPeerId?.contentEquals(hint) == true }
+      if (match != null) {
+        // Pre-announce dual-link collapse: the 8-byte scan hint already matches a live link.
+        return
+      }
+    }
+    if (links.containsKey("c:${device.address}") || links.containsKey("p:${device.address}")) return
+    if (!reserveSlot()) return
+    if (pendingConnects.get() >= BitchatMeshUuids.MAX_PENDING_CONNECTS) {
+      releaseSlot()
+      return
+    }
     pendingConnects.incrementAndGet()
-    val link = MeshLink(id = id, device = device, central = true)
+    val id = "c:${device.address}"
+    val link = MeshLink(id = id, device = device, central = true, hintPeerId = hint?.copyOf())
     links[id] = link
-    device.connectGatt(context, false, gattCallback(link), BluetoothDevice.TRANSPORT_LE)
+    val gatt = device.connectGatt(context, false, gattCallback(link), BluetoothDevice.TRANSPORT_LE)
+    if (gatt == null) {
+      settleConnect(link)
+      links.remove(id)
+      releaseSlot()
+      try {
+        BitchatMeshNative.nativeClearLink(id)
+      } catch (_: Exception) {
+      }
+      return
+    }
+    link.gatt = gatt
   }
 
   private fun onPeripheralConnected(device: BluetoothDevice) {
-    if (links.size >= BitchatMeshUuids.MAX_LINKS) {
+    if (!running || paused) {
       gattServer?.cancelConnection(device)
       return
     }
     val id = "p:${device.address}"
+    if (links.containsKey(id) || links.containsKey("c:${device.address}")) {
+      gattServer?.cancelConnection(device)
+      return
+    }
+    if (!reserveSlot()) {
+      gattServer?.cancelConnection(device)
+      return
+    }
+    val hintMatch =
+      links.values.firstOrNull { existing ->
+        existing.central && existing.device.address == device.address
+      }
+    if (hintMatch != null) {
+      gattServer?.cancelConnection(device)
+      releaseSlot()
+      return
+    }
     val link = MeshLink(id = id, device = device, central = false)
+    pendingMtu.remove(device.address)?.let { link.mtu = it }
     links[id] = link
-    scheduleMtuFallback(link)
+    if (link.mtu > 23) {
+      applyMtu(link, link.mtu)
+    } else {
+      scheduleMtuFallback(link)
+    }
+  }
+
+  private fun onPeripheralMtu(device: BluetoothDevice, mtu: Int) {
+    val id = "p:${device.address}"
+    val link = links[id]
+    if (link == null) {
+      pendingMtu[device.address] = if (mtu >= 23) mtu else 23
+      return
+    }
+    applyMtu(link, if (mtu >= 23) mtu else 23)
   }
 
   private fun onLinkMtu(linkId: String, mtu: Int) {
@@ -272,7 +482,10 @@ class BitchatMeshRadio(
   private fun applyMtu(link: MeshLink, mtu: Int) {
     link.mtu = mtu
     link.ready = true
-    BitchatMeshNative.nativeSetLinkMtu(link.id, mtu)
+    try {
+      BitchatMeshNative.nativeSetLinkMtu(link.id, mtu)
+    } catch (_: Exception) {
+    }
     if (link.central) subscribeCentral(link)
     emitStatus()
     if (running && !paused) announceNow()
@@ -282,16 +495,19 @@ class BitchatMeshRadio(
   private fun subscribeCentral(link: MeshLink) {
     val gatt = link.gatt ?: return
     val ch = link.characteristic ?: return
-    gatt.setCharacteristicNotification(ch, true)
-    val cccd = ch.getDescriptor(BitchatMeshUuids.CCCD) ?: return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-    } else {
-      @Suppress("DEPRECATION")
-      run {
-        cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-        gatt.writeDescriptor(cccd)
+    try {
+      gatt.setCharacteristicNotification(ch, true)
+      val cccd = ch.getDescriptor(BitchatMeshUuids.CCCD) ?: return
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+      } else {
+        @Suppress("DEPRECATION")
+        run {
+          cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+          gatt.writeDescriptor(cccd)
+        }
       }
+    } catch (_: Exception) {
     }
   }
 
@@ -299,15 +515,22 @@ class BitchatMeshRadio(
     if (link.fallbackPosted) return
     link.fallbackPosted = true
     main.postDelayed({
-      if (!link.ready && links.containsKey(link.id)) {
-        applyMtu(link, 23)
+      post {
+        if (!link.ready && links.containsKey(link.id)) {
+          applyMtu(link, 23)
+        }
       }
     }, BitchatMeshUuids.MTU_FALLBACK_MS)
   }
 
   private fun dropLink(linkId: String) {
     val link = links.remove(linkId) ?: return
-    BitchatMeshNative.nativeClearLink(linkId)
+    releaseSlot()
+    settleConnect(link)
+    try {
+      BitchatMeshNative.nativeClearLink(linkId)
+    } catch (_: Exception) {
+    }
     try {
       link.gatt?.close()
     } catch (_: Exception) {
@@ -316,9 +539,9 @@ class BitchatMeshRadio(
   }
 
   @SuppressLint("MissingPermission")
-  private fun disconnectAll(forceServerClose: Boolean) {
-    val snapshot = links.values.toList()
-    for (link in snapshot) {
+  private fun beginDisconnectAll() {
+    for (link in links.values) {
+      link.closing = true
       if (link.central) {
         try {
           link.gatt?.disconnect()
@@ -328,16 +551,12 @@ class BitchatMeshRadio(
         gattServer?.cancelConnection(link.device)
       }
     }
-    for (link in snapshot) {
-      val waitUntil = System.currentTimeMillis() + BitchatMeshUuids.LINK_DISCONNECT_WAIT_MS
-      while (System.currentTimeMillis() < waitUntil && links.containsKey(link.id)) {
-        try {
-          Thread.sleep(40)
-        } catch (_: InterruptedException) {
-          break
-        }
-      }
-      if (!links.containsKey(link.id)) continue
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun forceCloseRemainingLinks() {
+    for (link in links.values.toList()) {
+      if (!linkStillConnected(link) && !links.containsKey(link.id)) continue
       if (link.central) {
         try {
           link.gatt?.close()
@@ -346,48 +565,60 @@ class BitchatMeshRadio(
       } else {
         gattServer?.cancelConnection(link.device)
       }
-      BitchatMeshNative.nativeClearLink(link.id)
-      links.remove(link.id)
+      if (!linkStillConnected(link)) {
+        dropLink(link.id)
+      }
     }
-    if (forceServerClose) {
-      gattServer?.close()
+  }
+
+  private fun closeServerForPause() {
+    gattServer?.close()
+    serverClosedByPause = true
+    for (link in links.values.filter { !it.central }) {
+      link.closing = true
     }
   }
 
   @SuppressLint("MissingPermission")
   private fun writeOrNotify(link: MeshLink, frame: ByteArray): Boolean {
-    return if (link.central) {
-      val gatt = link.gatt ?: return false
-      val ch = link.characteristic ?: return false
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        val writeType =
-          if (ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
-            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-          } else {
-            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-          }
-        gatt.writeCharacteristic(ch, frame, writeType) == BluetoothGatt.GATT_SUCCESS
-      } else {
-        @Suppress("DEPRECATION")
-        run {
-          ch.writeType =
+    return try {
+      if (link.central) {
+        val gatt = link.gatt ?: return false
+        val ch = link.characteristic ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          val writeType =
             if (ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
               BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             } else {
               BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             }
-          ch.value = frame
-          gatt.writeCharacteristic(ch)
+          gatt.writeCharacteristic(ch, frame, writeType) == BluetoothGatt.GATT_SUCCESS
+        } else {
+          @Suppress("DEPRECATION")
+          run {
+            ch.writeType =
+              if (ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+              } else {
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+              }
+            ch.value = frame
+            gatt.writeCharacteristic(ch)
+          }
         }
+      } else {
+        gattServer?.notify(link.device, frame) == true
       }
-    } else {
-      gattServer?.notify(link.device, frame) == true
+    } catch (_: Exception) {
+      false
     }
   }
 
   private fun ingest(bytes: ByteArray, hint: String) {
     if (paused) return
-    val json = JSONObject(BitchatMeshNative.nativeIngestFrame(bytes, System.currentTimeMillis(), hint))
+    if (bytes.size > BitchatMeshUuids.MAX_FRAME_BYTES) return
+    val json = parseNative(BitchatMeshNative.nativeIngestFrame(bytes, System.currentTimeMillis(), hint))
+      ?: return
     if (!json.optBoolean("ok")) return
     val actions = json.optJSONArray("actions") ?: return
     for (i in 0 until actions.length()) {
@@ -396,8 +627,16 @@ class BitchatMeshRadio(
         "peer" -> emitPeer(a)
         "public" -> emitPublic(a)
         "relay" -> {
-          val frame = Base64.decode(a.getString("frameB64"), Base64.DEFAULT)
-          sendFrame(frame)
+          try {
+            val frame = Base64.decode(a.getString("frameB64"), Base64.DEFAULT)
+            sendFrame(frame)
+          } catch (_: Exception) {
+          } finally {
+            try {
+              BitchatMeshNative.nativeNoteRelaySent()
+            } catch (_: Exception) {
+            }
+          }
         }
       }
     }
@@ -407,33 +646,46 @@ class BitchatMeshRadio(
     object : BluetoothGattCallback() {
       @SuppressLint("MissingPermission")
       override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-        pendingConnects.updateAndGet { n -> if (n > 0) n - 1 else 0 }
-        if (newState == BluetoothProfile.STATE_CONNECTED) {
-          link.gatt = gatt
-          gatt.discoverServices()
-        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-          dropLink(link.id)
+        post {
+          try {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+              settleConnect(link)
+              link.gatt = gatt
+              gatt.discoverServices()
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+              settleConnect(link)
+              dropLink(link.id)
+            }
+          } catch (_: Exception) {
+          }
         }
       }
 
       @SuppressLint("MissingPermission")
       override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-        val ch =
-          gatt.getService(BitchatMeshUuids.SERVICE)?.getCharacteristic(BitchatMeshUuids.CHARACTERISTIC)
-        if (ch == null) {
-          gatt.disconnect()
-          return
+        post {
+          try {
+            val ch =
+              gatt.getService(BitchatMeshUuids.SERVICE)?.getCharacteristic(BitchatMeshUuids.CHARACTERISTIC)
+            if (ch == null) {
+              gatt.disconnect()
+              return@post
+            }
+            link.characteristic = ch
+            val requested = gatt.requestMtu(BitchatMeshUuids.MTU_REQUEST)
+            if (!requested) {
+              applyMtu(link, if (link.mtu >= 23) link.mtu else 23)
+            }
+            scheduleMtuFallback(link)
+          } catch (_: Exception) {
+          }
         }
-        link.characteristic = ch
-        val requested = gatt.requestMtu(BitchatMeshUuids.MTU_REQUEST)
-        if (!requested) {
-          applyMtu(link, if (link.mtu >= 23) link.mtu else 23)
-        }
-        scheduleMtuFallback(link)
       }
 
       override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-        if (status == BluetoothGatt.GATT_SUCCESS) applyMtu(link, mtu) else applyMtu(link, 23)
+        post {
+          if (status == BluetoothGatt.GATT_SUCCESS) onLinkMtu(link.id, mtu) else onLinkMtu(link.id, 23)
+        }
       }
 
       override fun onCharacteristicChanged(
@@ -441,7 +693,9 @@ class BitchatMeshRadio(
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray,
       ) {
-        ingest(value, link.id)
+        if (value.size > BitchatMeshUuids.MAX_FRAME_BYTES) return
+        val copy = value.copyOf()
+        post { ingest(copy, link.id) }
       }
 
       @Deprecated("Deprecated in Java")
@@ -450,7 +704,42 @@ class BitchatMeshRadio(
         characteristic: BluetoothGattCharacteristic,
       ) {
         val value = characteristic.value ?: return
-        ingest(value, link.id)
+        if (value.size > BitchatMeshUuids.MAX_FRAME_BYTES) return
+        val copy = value.copyOf()
+        post { ingest(copy, link.id) }
       }
     }
+
+  private fun reserveSlot(): Boolean {
+    while (true) {
+      val current = reservedSlots.get()
+      if (current >= BitchatMeshUuids.MAX_LINKS) return false
+      if (reservedSlots.compareAndSet(current, current + 1)) return true
+    }
+  }
+
+  private fun releaseSlot() {
+    reservedSlots.updateAndGet { n -> if (n > 0) n - 1 else 0 }
+  }
+
+  private fun settleConnect(link: MeshLink) {
+    if (!link.central || link.connectSettled) return
+    link.connectSettled = true
+    pendingConnects.updateAndGet { n -> if (n > 0) n - 1 else 0 }
+  }
+
+  private fun parseNative(raw: String): JSONObject? {
+    return try {
+      JSONObject(raw)
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun sleepQuiet(ms: Long) {
+    try {
+      Thread.sleep(ms)
+    } catch (_: InterruptedException) {
+    }
+  }
 }

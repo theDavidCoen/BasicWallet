@@ -26,6 +26,8 @@ pub const HELD_53_TTL_MS: u64 = 30_000;
 pub const RELAY_QUEUE_CAP: usize = 64;
 pub const RATE_PER_SEC: u32 = 20;
 pub const RATE_BURST: u32 = 40;
+pub const RATE_MAP_CAP: usize = 256;
+pub const RATE_IDLE_MS: u64 = 60_000;
 pub const MAX_FRAME_BYTES: usize = 512;
 pub const NICKNAME_MAX_BYTES: usize = 255;
 
@@ -72,7 +74,9 @@ pub type EngineResult<T> = Result<T, EngineError>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Drop { reason: String },
+    Drop {
+        reason: String,
+    },
     Peer {
         peer_id_hex: String,
         nickname: String,
@@ -89,7 +93,10 @@ pub enum Action {
         timestamp_ms: u64,
         message_key: String,
     },
-    Relay { frame_b64: String, ttl: u8 },
+    Relay {
+        frame_b64: String,
+        ttl: u8,
+    },
     Held53,
     AnnounceHint,
 }
@@ -200,13 +207,8 @@ impl Engine {
             return Err(EngineError::bad_args("empty link id"));
         }
         let mtu = mtu.max(23);
-        self.links.insert(
-            link_id.to_string(),
-            LinkState {
-                mtu,
-                ready: true,
-            },
-        );
+        self.links
+            .insert(link_id.to_string(), LinkState { mtu, ready: true });
         Ok(link_cap(mtu))
     }
 
@@ -270,13 +272,22 @@ impl Engine {
         if text.is_empty() {
             return Err(EngineError::bad_args("empty public message"));
         }
+        let (_, ready) = self.originate_cap();
+        if ready == 0 {
+            return Err(EngineError::no_ready_link());
+        }
         if text.len() > 128 * 1024 {
             return Err(EngineError::frame_too_large());
         }
         self.originate_signed(msg_type::MESSAGE, text.as_bytes().to_vec(), now_ms)
     }
 
-    fn originate_signed(&mut self, type_: u8, payload: Vec<u8>, now_ms: u64) -> EngineResult<Vec<u8>> {
+    fn originate_signed(
+        &mut self,
+        type_: u8,
+        payload: Vec<u8>,
+        now_ms: u64,
+    ) -> EngineResult<Vec<u8>> {
         let (cap, ready) = self.originate_cap();
         if ready == 0 {
             return Err(EngineError::no_ready_link());
@@ -293,7 +304,12 @@ impl Engine {
         Ok(frame)
     }
 
-    pub fn ingest_frame(&mut self, frame: &[u8], now_ms: u64, _from_peer_hint: Option<&str>) -> Vec<Action> {
+    pub fn ingest_frame(
+        &mut self,
+        frame: &[u8],
+        now_ms: u64,
+        _from_peer_hint: Option<&str>,
+    ) -> Vec<Action> {
         self.ingest_inner(frame, now_ms, false)
     }
 
@@ -538,10 +554,28 @@ impl Engine {
                 reason: "sonar version".into(),
             }];
         }
+        if SonarAnnounce::decode(&packet.payload).is_err() {
+            return vec![Action::Drop {
+                reason: "sonar decode failed".into(),
+            }];
+        }
         if !self.peers.contains_key(&packet.sender_id) {
             self.expire_held(now_ms);
+            if let Some(existing) = self
+                .held_53
+                .iter_mut()
+                .find(|h| h.sender == packet.sender_id)
+            {
+                existing.packet = packet.clone();
+                existing.received_ms = now_ms;
+                return vec![Action::Held53];
+            }
+            // Drop the new packet when the hold queue is full so a flood cannot
+            // evict a previously held valid 0x53 for a peer that later announces.
             if self.held_53.len() >= HELD_53_MAX {
-                self.held_53.remove(0);
+                return vec![Action::Drop {
+                    reason: "held 0x53 queue full".into(),
+                }];
             }
             self.held_53.push(Held53 {
                 sender: packet.sender_id,
@@ -631,7 +665,12 @@ impl Engine {
         }]
     }
 
-    fn maybe_relay(&mut self, packet: &Packet, received: &[u8], actions: &[Action]) -> Option<Action> {
+    fn maybe_relay(
+        &mut self,
+        packet: &Packet,
+        received: &[u8],
+        actions: &[Action],
+    ) -> Option<Action> {
         if packet.ttl == 0 {
             return None;
         }
@@ -641,7 +680,9 @@ impl Engine {
         if actions.iter().any(|a| matches!(a, Action::Drop { .. })) {
             // Still relay unknown types that produced no drop. Drops of unsigned
             // or impersonation must not relay.
-            let only_held = actions.iter().all(|a| matches!(a, Action::Held53 | Action::Drop { .. }));
+            let only_held = actions
+                .iter()
+                .all(|a| matches!(a, Action::Held53 | Action::Drop { .. }));
             if actions.iter().any(|a| matches!(a, Action::Drop { .. })) && !only_held {
                 return None;
             }
@@ -652,9 +693,9 @@ impl Engine {
             }
         }
         let eligible = match packet.type_ {
-            msg_type::ANNOUNCE | msg_type::MESSAGE | msg_type::SONAR_ANNOUNCE => {
-                actions.iter().any(|a| matches!(a, Action::Peer { .. } | Action::Public { .. }))
-            }
+            msg_type::ANNOUNCE | msg_type::MESSAGE | msg_type::SONAR_ANNOUNCE => actions
+                .iter()
+                .any(|a| matches!(a, Action::Peer { .. } | Action::Public { .. })),
             msg_type::FRAGMENT => true,
             t if is_m4_plus(t) => false,
             _ => true, // unknown types decoded at frame level
@@ -674,12 +715,12 @@ impl Engine {
 
     fn encode_relay(&mut self, packet: &Packet, received: &[u8]) -> Option<Action> {
         if self.relay_queued >= RELAY_QUEUE_CAP {
-            self.relay_queued = RELAY_QUEUE_CAP.saturating_sub(1);
+            return None;
         }
         let mut relayed = packet.clone();
         relayed.ttl = packet.ttl.saturating_sub(1);
         let frame = encode_relay_frame(&relayed, received).ok()?;
-        self.relay_queued = self.relay_queued.saturating_add(1).min(RELAY_QUEUE_CAP);
+        self.relay_queued = self.relay_queued.saturating_add(1);
         Some(Action::Relay {
             frame_b64: b64_encode(&frame),
             ttl: relayed.ttl,
@@ -690,14 +731,25 @@ impl Engine {
         self.relay_queued = self.relay_queued.saturating_sub(1);
     }
 
+    pub fn relay_outstanding(&self) -> usize {
+        self.relay_queued
+    }
+
+    pub fn rate_map_len(&self) -> usize {
+        self.rate.len()
+    }
+
+    pub fn held_53_len(&self) -> usize {
+        self.held_53.len()
+    }
+
     pub fn tick(&mut self, now_ms: u64) -> Vec<Action> {
         self.reassembler.sweep(now_ms);
         self.expire_held(now_ms);
         self.expire_dedup(now_ms);
+        self.expire_rate(now_ms);
         self.peers
             .retain(|_, p| now_ms.saturating_sub(p.last_announce_ms) <= PEER_EXPIRY_MS);
-        // Relay queue is a bound, not a durable buffer. Decay so a later burst can proceed.
-        self.relay_queued = self.relay_queued.saturating_sub(8);
         let mut actions = Vec::new();
         let (_, ready) = self.originate_cap();
         if ready > 0 && now_ms.saturating_sub(self.last_announce_hint_ms) >= ANNOUNCE_PERIOD_MS {
@@ -749,7 +801,10 @@ impl Engine {
         if self.dedup.len() >= DEDUP_CACHE_SIZE {
             self.dedup.pop_front();
         }
-        self.dedup.push_back(DedupEntry { key, seen_ms: now_ms });
+        self.dedup.push_back(DedupEntry {
+            key,
+            seen_ms: now_ms,
+        });
         false
     }
 
@@ -768,7 +823,23 @@ impl Engine {
             .retain(|h| now_ms.saturating_sub(h.received_ms) <= HELD_53_TTL_MS);
     }
 
+    fn expire_rate(&mut self, now_ms: u64) {
+        self.rate
+            .retain(|_, state| now_ms.saturating_sub(state.last_ms) <= RATE_IDLE_MS);
+    }
+
     fn allow_rate(&mut self, sender: [u8; 8], now_ms: u64) -> bool {
+        self.expire_rate(now_ms);
+        if !self.rate.contains_key(&sender) && self.rate.len() >= RATE_MAP_CAP {
+            if let Some(oldest) = self
+                .rate
+                .iter()
+                .min_by_key(|(_, state)| state.last_ms)
+                .map(|(id, _)| *id)
+            {
+                self.rate.remove(&oldest);
+            }
+        }
         let state = self.rate.entry(sender).or_insert(RateState {
             tokens: RATE_BURST as f64,
             last_ms: now_ms,
@@ -917,8 +988,16 @@ pub fn b64_decode(s: &str) -> EngineResult<Vec<u8>> {
         let pad = (bytes[i + 2] == b'=') as usize + (bytes[i + 3] == b'=') as usize;
         let n = ((val(bytes[i])? as u32) << 18)
             | ((val(bytes[i + 1])? as u32) << 12)
-            | ((if bytes[i + 2] == b'=' { 0 } else { val(bytes[i + 2])? as u32 }) << 6)
-            | (if bytes[i + 3] == b'=' { 0 } else { val(bytes[i + 3])? as u32 });
+            | ((if bytes[i + 2] == b'=' {
+                0
+            } else {
+                val(bytes[i + 2])? as u32
+            }) << 6)
+            | (if bytes[i + 3] == b'=' {
+                0
+            } else {
+                val(bytes[i + 3])? as u32
+            });
         out.push(((n >> 16) & 0xff) as u8);
         if pad < 2 {
             out.push(((n >> 8) & 0xff) as u8);
@@ -948,7 +1027,11 @@ pub fn encode_foreign_signed(
     encode_on_air(&packet)
 }
 
-pub fn foreign_announce_payload(nickname: &str, noise_secret: [u8; 32], ed25519_seed: [u8; 32]) -> EngineResult<Vec<u8>> {
+pub fn foreign_announce_payload(
+    nickname: &str,
+    noise_secret: [u8; 32],
+    ed25519_seed: [u8; 32],
+) -> EngineResult<Vec<u8>> {
     let id = MeshIdentity::from_secrets(noise_secret, ed25519_seed)?;
     Announce::new(
         nickname.to_string(),

@@ -62,14 +62,20 @@ class BitchatMeshGattServer(
   @SuppressLint("MissingPermission")
   fun close() {
     serviceReady = false
-    subscribed.clear()
-    connected.clear()
     try {
       server?.close()
     } catch (_: Exception) {
     }
     server = null
     characteristic = null
+    subscribed.clear()
+    // Keep the connected set until disconnect callbacks or a verified
+    // BluetoothManager state says the link is down. Clearing here hid live links.
+  }
+
+  fun forgetDisconnected(device: BluetoothDevice) {
+    connected.remove(device)
+    subscribed.remove(device)
   }
 
   fun isOpen(): Boolean = server != null
@@ -89,40 +95,53 @@ class BitchatMeshGattServer(
     val srv = server ?: return false
     val ch = characteristic ?: return false
     if (!subscribed.contains(device)) return false
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      srv.notifyCharacteristicChanged(device, ch, false, payload) == BluetoothGatt.GATT_SUCCESS
-    } else {
-      @Suppress("DEPRECATION")
-      run {
-        ch.value = payload
-        srv.notifyCharacteristicChanged(device, ch, false)
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        srv.notifyCharacteristicChanged(device, ch, false, payload) == BluetoothGatt.GATT_SUCCESS
+      } else {
+        @Suppress("DEPRECATION")
+        run {
+          ch.value = payload
+          srv.notifyCharacteristicChanged(device, ch, false)
+        }
       }
+    } catch (_: Exception) {
+      false
     }
   }
 
   private val callback =
     object : BluetoothGattServerCallback() {
       override fun onServiceAdded(status: Int, service: BluetoothGattService) {
-        if (status == BluetoothGatt.GATT_SUCCESS && service.uuid == BitchatMeshUuids.SERVICE) {
-          serviceReady = true
-          onServiceReady()
+        try {
+          if (status == BluetoothGatt.GATT_SUCCESS && service.uuid == BitchatMeshUuids.SERVICE) {
+            serviceReady = true
+            onServiceReady()
+          }
+        } catch (_: Exception) {
         }
       }
 
       @SuppressLint("MissingPermission")
       override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-        if (newState == BluetoothProfile.STATE_CONNECTED) {
-          connected.add(device)
-          onConnected(device)
-        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-          connected.remove(device)
-          subscribed.remove(device)
-          onDisconnected(device)
+        try {
+          if (newState == BluetoothProfile.STATE_CONNECTED) {
+            connected.add(device)
+            onConnected(device)
+          } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+            connected.remove(device)
+            subscribed.remove(device)
+            onDisconnected(device)
+          }
+        } catch (_: Exception) {
         }
       }
 
       override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-        onMtu(device, mtu)
+        try {
+          onMtu(device, mtu)
+        } catch (_: Exception) {
+        }
       }
 
       @SuppressLint("MissingPermission")
@@ -132,7 +151,10 @@ class BitchatMeshGattServer(
         offset: Int,
         characteristic: BluetoothGattCharacteristic,
       ) {
-        server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, ByteArray(0))
+        try {
+          server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, ByteArray(0))
+        } catch (_: Exception) {
+        }
       }
 
       @SuppressLint("MissingPermission")
@@ -145,16 +167,26 @@ class BitchatMeshGattServer(
         offset: Int,
         value: ByteArray?,
       ) {
-        if (characteristic.uuid != BitchatMeshUuids.CHARACTERISTIC || value == null) {
-          if (responseNeeded) {
-            server?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+        try {
+          if (characteristic.uuid != BitchatMeshUuids.CHARACTERISTIC || value == null) {
+            if (responseNeeded) {
+              server?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+            }
+            return
           }
-          return
+          if (value.size > BitchatMeshUuids.MAX_FRAME_BYTES) {
+            if (responseNeeded) {
+              server?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+            }
+            return
+          }
+          val copy = value.copyOf()
+          if (responseNeeded) {
+            server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+          }
+          onBytes(device, copy)
+        } catch (_: Exception) {
         }
-        if (responseNeeded) {
-          server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
-        }
-        onBytes(device, value)
       }
 
       @SuppressLint("MissingPermission")
@@ -167,19 +199,22 @@ class BitchatMeshGattServer(
         offset: Int,
         value: ByteArray?,
       ) {
-        if (descriptor.uuid == BitchatMeshUuids.CCCD && value != null) {
-          descriptor.value = value
-          val enable =
-            value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ||
-              value.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
-          if (enable) subscribed.add(device) else subscribed.remove(device)
-          if (responseNeeded) {
-            server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+        try {
+          if (descriptor.uuid == BitchatMeshUuids.CCCD && value != null) {
+            descriptor.value = value
+            val enable =
+              value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ||
+                value.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
+            if (enable) subscribed.add(device) else subscribed.remove(device)
+            if (responseNeeded) {
+              server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+            }
+            return
           }
-          return
-        }
-        if (responseNeeded) {
-          server?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+          if (responseNeeded) {
+            server?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+          }
+        } catch (_: Exception) {
         }
       }
     }

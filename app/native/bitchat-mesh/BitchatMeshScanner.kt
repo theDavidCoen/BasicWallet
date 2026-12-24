@@ -50,15 +50,21 @@ class BitchatMeshScanner(
   private val callback =
     object : ScanCallback() {
       override fun onScanResult(callbackType: Int, result: ScanResult) {
-        val device = result.device ?: return
-        val data = result.scanRecord?.getServiceData(ParcelUuid(BitchatMeshUuids.SERVICE))
-        val hint = if (data != null && data.size >= 8) data.copyOf(8) else null
-        onDevice(device, hint)
+        try {
+          val device = result.device ?: return
+          val data = result.scanRecord?.getServiceData(ParcelUuid(BitchatMeshUuids.SERVICE))
+          val hint = if (data != null && data.size >= 8) data.copyOf(8) else null
+          onDevice(device, hint)
+        } catch (_: Exception) {
+        }
       }
 
       override fun onScanFailed(errorCode: Int) {
         scanning = false
-        onError(errorCode)
+        try {
+          onError(errorCode)
+        } catch (_: Exception) {
+        }
       }
     }
 }

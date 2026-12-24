@@ -58,7 +58,7 @@ export async function readMeshSecretsForHandoff(): Promise<MeshSecretHandoff> {
   // Convert to bytes first, then rebuild hex for the RN bridge. Native copies bytes.
   noiseSecretHex = bytesToHex(noiseBytes);
   ed25519SeedHex = bytesToHex(seedBytes);
-  return {
+  const handoff: MeshSecretHandoff = {
     noiseSecretHex,
     ed25519SeedHex,
     noiseBytes,
@@ -66,10 +66,11 @@ export async function readMeshSecretsForHandoff(): Promise<MeshSecretHandoff> {
     zeroize: () => {
       noiseBytes.fill(0);
       seedBytes.fill(0);
-      noiseSecretHex = "";
-      ed25519SeedHex = "";
+      handoff.noiseSecretHex = "";
+      handoff.ed25519SeedHex = "";
     },
   };
+  return handoff;
 }
 
 export async function deleteMeshIdentitySecrets(): Promise<void> {
