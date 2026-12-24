@@ -14,6 +14,7 @@ import {
   View,
 } from "react-native";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { BackupPassphraseSheet } from "../components/BackupPassphraseSheet";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button, Caption, ScreenTitle } from "../components/ui";
@@ -227,6 +228,7 @@ export function PairBluetoothScreen() {
       setStatus(t("pair.statusDone"));
       setPending(null);
       Alert.alert(t("pair.pairedTitle"), t("pair.pairedBody"));
+      requestMainTab("wallet");
       navigation.navigate("Home");
     } catch (e) {
       if (ac.signal.aborted) return;

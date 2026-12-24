@@ -15,6 +15,7 @@ import {
   View,
 } from "react-native";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button } from "../components/ui";
 import { useI18n } from "../i18n";
@@ -67,6 +68,7 @@ export function ArchivedWalletsScreen() {
               try {
                 await restoreArchivedPasskeyWallet(entry.index);
                 await reload();
+                requestMainTab("wallet");
                 navigation.navigate("Home");
               } catch (e) {
                 Alert.alert(

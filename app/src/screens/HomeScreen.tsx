@@ -1,17 +1,13 @@
 import { useNavigation, useFocusEffect } from "@react-navigation/native";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  BackHandler,
   Linking,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
-  ToastAndroid,
   View,
   type LayoutChangeEvent,
 } from "react-native";
-import Svg, { Path } from "react-native-svg";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import {
   cancelAnimation,
@@ -50,10 +46,6 @@ import { formatSatsAmount, formatSatsLabel } from "../wallet/formatSats";
 import { colors } from "../theme/colors";
 import { useFiatMode } from "../fiat/FiatModeProvider";
 import { formatBrlDisplay, stripFiatModeLabelSuffix } from "../fiat/depixAssets";
-import {
-  listUnreadChatThreads,
-  subscribeChatStore,
-} from "../chat/chatStore";
 import { useI18n } from "../i18n";
 import { HomeTourOverlay } from "../components/HomeTourOverlay";
 import {
@@ -62,6 +54,7 @@ import {
   isHomeTourPendingSync,
   markHomeTourDone,
   setHomeTourUiOpen,
+  subscribeHomeTourPending,
 } from "../home/homeTour";
 import {
   noteHomeScreenRender,
@@ -93,7 +86,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
  * Real Home chrome stays mounted under Spotlight D (`pointerEvents="none"`).
  * Soft* hints stay off for the whole tour; WalletProvider freezes ASP/chat.
  */
-export function HomeScreen() {
+export function HomeScreen({ walletTabActive = false }: { walletTabActive?: boolean }) {
   const navigation = useNavigation<RootNav>();
   const { t } = useI18n();
   const {
@@ -150,14 +143,11 @@ export function HomeScreen() {
   >({});
   /** Home primary unit: sats or one of the enabled display fiats. */
   const [balanceUnit, setBalanceUnit] = useState<"sats" | DisplayCurrencyCode>("sats");
-  const [chatUnreadTotal, setChatUnreadTotal] = useState(0);
-  /**
-   * Spotlight D tour — open immediately when Ready/pair armed the sync latch
-   * (no AsyncStorage wait that leaves POS/QR free). tourBlocking gates gestures
-   * until we know the tour is not pending.
-   */
-  const [tourOpen, setTourOpen] = useState(() => isHomeTourPendingSync());
-  const [tourBlocking, setTourBlocking] = useState(() => isHomeTourPendingSync());
+  const coldPendingCheckedRef = useRef(false);
+  const [tourOpen, setTourOpen] = useState(() => walletTabActive && isHomeTourPendingSync());
+  const [tourBlocking, setTourBlocking] = useState(
+    () => walletTabActive && (isHomeTourPendingSync() || !coldPendingCheckedRef.current),
+  );
   const tourLocksHome = tourOpen || tourBlocking;
   const tourOpenRef = useRef(tourOpen);
   tourOpenRef.current = tourOpen;
@@ -251,37 +241,26 @@ export function HomeScreen() {
     }
   }, [network.id, network.arkServerUrl]);
 
-  const refreshChatUnread = useCallback(() => {
-    // Skip while tour open — Home setState under AbsoluteFill steals JS from taps.
-    if (tourOpenRef.current) return;
-    try {
-      const total = listUnreadChatThreads().reduce(
-        (sum, t) => sum + t.unreadCount,
-        0,
-      );
-      setChatUnreadTotal(total);
-    } catch {
-      setChatUnreadTotal(0);
+  useLayoutEffect(() => {
+    if (walletTabActive) {
+      if (isHomeTourPendingSync()) {
+        setTourOpen(true);
+        setTourBlocking(true);
+        setHomeTourUiOpen(true);
+      } else if (!coldPendingCheckedRef.current) {
+        setTourBlocking(true);
+      }
+    } else {
+      setTourOpen(false);
+      setTourBlocking(false);
+      setHomeTourUiOpen(false);
     }
-  }, []);
+  }, [walletTabActive]);
 
   useEffect(() => {
-    refreshChatUnread();
-    return subscribeChatStore(refreshChatUnread);
-  }, [refreshChatUnread]);
-
-  useFocusEffect(
-    useCallback(() => {
-      refreshChatUnread();
-    }, [refreshChatUnread]),
-  );
-
-  // Sync latch → Modal on first paint. Storage confirm only for cold paths.
-  useEffect(() => {
+    if (!walletTabActive) return;
     if (isHomeTourPendingSync()) {
-      setTourOpen(true);
-      setTourBlocking(true);
-      setHomeTourUiOpen(true);
+      coldPendingCheckedRef.current = true;
       return;
     }
     let cancelled = false;
@@ -293,19 +272,35 @@ export function HomeScreen() {
         setTourBlocking(true);
         setHomeTourUiOpen(true);
       } else {
+        coldPendingCheckedRef.current = true;
         setTourBlocking(false);
-        setHomeTourUiOpen(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [walletTabActive]);
 
-  // Keep UI-open latch in sync (banners subscribe).
   useEffect(() => {
-    setHomeTourUiOpen(tourOpen);
-  }, [tourOpen]);
+    setHomeTourUiOpen(tourOpen && walletTabActive);
+  }, [tourOpen, walletTabActive]);
+
+  useEffect(() => {
+    if (!walletTabActive) return;
+    return subscribeHomeTourPending(() => {
+      if (walletTabActive && isHomeTourPendingSync()) {
+        setTourOpen(true);
+        setTourBlocking(true);
+        setHomeTourUiOpen(true);
+      }
+    });
+  }, [walletTabActive]);
+
+  useEffect(() => {
+    return () => {
+      setHomeTourUiOpen(false);
+    };
+  }, []);
 
   // FPS probe off during tour — rAF loop itself contended on Samsung; rely on
   // HomeTourPerf paintDtMs from taps instead.
@@ -313,15 +308,23 @@ export function HomeScreen() {
     stopTourJsFpsProbe();
   }, [tourOpen]);
 
-  // QA: About long-press Version → requestForceHomeTourForQa → reopen overlay.
+  const applyQaForceTour = useCallback(() => {
+    if (!walletTabActive) return;
+    if (!consumeForceHomeTourForQa()) return;
+    setTourOpen(true);
+    setTourBlocking(true);
+    setHomeTourUiOpen(true);
+  }, [walletTabActive]);
+
   useFocusEffect(
     useCallback(() => {
-      if (!consumeForceHomeTourForQa()) return;
-      setTourOpen(true);
-      setTourBlocking(true);
-      setHomeTourUiOpen(true);
-    }, []),
+      applyQaForceTour();
+    }, [applyQaForceTour]),
   );
+
+  useEffect(() => {
+    if (walletTabActive) applyQaForceTour();
+  }, [walletTabActive, applyQaForceTour]);
 
   const dismissTour = useCallback(() => {
     console.log("[HomeTourRates] dismissTour");
@@ -551,27 +554,6 @@ export function HomeScreen() {
         if (timer) clearInterval(timer);
       };
     }, [network.id, network.arkServerUrl]),
-  );
-
-  /** Android root: first back shows toast; second within 2s exits. Sheets own back when open. */
-  useFocusEffect(
-    useCallback(() => {
-      let lastBackAt = 0;
-      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-        if (navigation.canGoBack()) return false;
-        const now = Date.now();
-        if (now - lastBackAt < 2_000) {
-          lastBackAt = 0;
-          return false;
-        }
-        lastBackAt = now;
-        if (Platform.OS === "android") {
-          ToastAndroid.show(t("home.tapAgainToExit"), ToastAndroid.SHORT);
-        }
-        return true;
-      });
-      return () => sub.remove();
-    }, [navigation, t]),
   );
 
   const rateFooter = useMemo(() => {
@@ -910,6 +892,7 @@ export function HomeScreen() {
         />
         <ScreenChrome
           logoScale={1}
+          embedInTabShell
           avatar={
             <WalletAvatar
               label={avatarLabel}
@@ -1089,47 +1072,6 @@ export function HomeScreen() {
                 </Button>
               </View>
 
-              {/* Inside center cluster so it sits under Receive/Send (not below flex:1). */}
-              <Pressable
-                style={styles.chatPayEntry}
-                onPress={() => navigation.navigate("PayHub")}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  chatUnreadTotal > 0
-                    ? t("home.chatAndPayA11yUnread", { count: chatUnreadTotal })
-                    : t("home.chatAndPayA11y")
-                }
-              >
-                <View style={styles.chatPayTitleRow}>
-                  <Svg
-                    width={26}
-                    height={24}
-                    viewBox="0 0 26 24"
-                    accessibilityElementsHidden
-                    importantForAccessibility="no"
-                  >
-                    {/* Rounder speech bubble (mock: thin white stroke, bottom-left tail). */}
-                    <Path
-                      d="M13 2c6.075 0 11 3.806 11 8.5S19.075 19 13 19c-1.35 0-2.63-.19-3.78-.53L4.5 21.5l1.35-3.55C3.5 16.5 2 14.65 2 10.5 2 5.806 6.925 2 13 2Z"
-                      fill="none"
-                      stroke={colors.fg}
-                      strokeWidth={1.45}
-                      strokeLinejoin="round"
-                    />
-                  </Svg>
-                  <Text style={styles.ghostLabel}>{t("home.chatAndPay")}</Text>
-                  {chatUnreadTotal > 0 ? (
-                    <View style={styles.chatPayBadge} pointerEvents="none">
-                      <Text style={styles.chatPayBadgeText}>
-                        {chatUnreadTotal > 99 ? "99+" : String(chatUnreadTotal)}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-                <Text style={styles.chatPayHint} numberOfLines={2}>
-                  {t("home.chatAndPayHint")}
-                </Text>
-              </Pressable>
                 </>
               );
               // Tour: no pullResync GestureDetector / PullResyncIndicator (Reanimated).
@@ -1398,43 +1340,6 @@ const styles = StyleSheet.create({
     fontFamily: "JetBrainsMono_400Regular",
     fontSize: 16,
     color: colors.fg,
-  },
-  /** Under Receive/Send (inside center cluster): icon + ghostLabel + caption; no card. */
-  chatPayEntry: {
-    alignSelf: "center",
-    alignItems: "center",
-    marginTop: 20,
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    minWidth: 160,
-  },
-  chatPayTitleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-  },
-  chatPayBadge: {
-    minWidth: 22,
-    height: 22,
-    borderRadius: 11,
-    paddingHorizontal: 6,
-    backgroundColor: colors.fg,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  chatPayBadgeText: {
-    fontFamily: "JetBrainsMono_700Bold",
-    fontSize: 11,
-    color: colors.bg,
-    lineHeight: 14,
-  },
-  chatPayHint: {
-    fontFamily: "JetBrainsMono_400Regular",
-    fontSize: 11,
-    color: colors.hint,
-    textAlign: "center",
-    marginTop: 4,
   },
   histHit: {
     alignItems: "center",

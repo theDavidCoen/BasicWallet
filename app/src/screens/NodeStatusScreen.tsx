@@ -5,6 +5,7 @@
 
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { NodeStatusSheetContent } from "./NodeStatusSheetContent";
 
@@ -17,7 +18,10 @@ export function NodeStatusScreen() {
     <ScreenChrome logoScale={0.77}>
       <NodeStatusSheetContent
         payload={payload}
-        onDone={() => navigation.navigate("Home")}
+        onDone={() => {
+          requestMainTab("wallet");
+          navigation.navigate("Home");
+        }}
       />
     </ScreenChrome>
   );

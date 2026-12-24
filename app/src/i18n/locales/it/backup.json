@@ -112,5 +112,5 @@
   "successBody": "%{label} è attivo.\nConserva nsec e passphrase in un posto sicuro.",
   "successLabelNostr": "Backup Nostr",
   "successLabelHome": "Backup home server",
-  "openingHome": "Apertura Home…"
+  "openingHome": "Apertura delle chat…"
 }

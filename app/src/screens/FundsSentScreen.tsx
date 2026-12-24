@@ -1,6 +1,7 @@
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import { StyleSheet, Text, View } from "react-native";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { Button } from "../components/ui";
 import { colors } from "../theme/colors";
 
@@ -39,7 +40,10 @@ export function FundsSentScreen() {
       <Button
         variant="secondary"
         style={{ alignSelf: "stretch" }}
-        onPress={() => navigation.navigate("Home")}
+        onPress={() => {
+          requestMainTab("wallet");
+          navigation.navigate("Home");
+        }}
       >
         Done
       </Button>

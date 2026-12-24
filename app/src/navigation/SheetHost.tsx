@@ -32,6 +32,7 @@ import {
 import { sideOffX, snapTranslate } from "../components/sheet/sheetMotion";
 import { FundsNoticeOverlay } from "../components/FundsNoticeOverlay";
 import type { RootNav } from "./types";
+import { requestMainTab } from "./mainTabsStore";
 import type { NodeStatusPayload } from "./connectFlow";
 import {
   isConnectWalletStep,
@@ -780,6 +781,7 @@ export function SheetHost({ children }: { children: ReactNode }) {
 
   const goHomeThen = useCallback(
     (fn: () => void) => {
+      requestMainTab("wallet");
       const route = navigation.getState()?.routes?.slice(-1)[0]?.name;
       if (route === "AddWallet" || route === "Send") {
         navigation.navigate("Home");

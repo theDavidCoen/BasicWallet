@@ -2,6 +2,7 @@ import { useNavigation, useRoute, type RouteProp } from "@react-navigation/nativ
 import { findRecentReceiveActivityId } from "../account/activityStore";
 import { getNetworkConfig } from "../config/network";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { useWallet } from "../wallet/WalletProvider";
 import { FundsReceivedView } from "./FundsReceivedView";
 
@@ -31,7 +32,10 @@ export function FundsReceivedScreen() {
         }
         navigation.navigate("Activity");
       }}
-      onDone={() => navigation.navigate("Home")}
+      onDone={() => {
+        requestMainTab("wallet");
+        navigation.navigate("Home");
+      }}
     />
   );
 }

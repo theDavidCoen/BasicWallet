@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { getNetworkConfig } from "../config/network";
 import {
@@ -408,6 +409,7 @@ export function UnilateralExitHubScreen() {
               {
                 text: t("exit.ok"),
                 onPress: () => {
+                  requestMainTab("wallet");
                   navigation.navigate("Home");
                 },
               },
@@ -530,7 +532,10 @@ export function UnilateralExitHubScreen() {
 
             <Button
               variant="secondary"
-              onPress={() => navigation.navigate("Home")}
+              onPress={() => {
+                requestMainTab("wallet");
+                navigation.navigate("Home");
+              }}
             >
               {t("exit.home")}
             </Button>

@@ -3,11 +3,10 @@
  */
 
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
-import { startTransition, useCallback, useState } from "react";
+import { startTransition, useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -15,6 +14,8 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Circle, Path } from "react-native-svg";
 import type { RootNav } from "../navigation/types";
 import { ScreenChrome } from "../components/ScreenChrome";
 import {
@@ -43,9 +44,54 @@ import {
   writeChatHubNotifPrompt,
   writePushNotificationPrefs,
 } from "../notifications";
-import { Button, Caption, EmptyStateCard, ScreenTitle } from "../components/ui";
+import {
+  getBottomBannerStackHeight,
+  subscribeBottomBannerInset,
+} from "../navigation/bottomBannerInsetStore";
+import { MAIN_TAB_BAR_HEIGHT } from "../navigation/mainTabsStore";
+import { Button, EmptyStateCard, ScreenTitle } from "../components/ui";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
+
+const FAB_SIZE = 56;
+const FAB_GAP = 16;
+
+type ChatFilter = "all" | "direct" | "groups" | "mesh";
+
+function NostrIdentity({ size = 22 }: { size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" accessibilityElementsHidden>
+      <Circle cx={12} cy={12} r={9} stroke={colors.fg} strokeWidth={1.5} fill="none" />
+      <Path
+        d="M8 10c1.2-1.5 2.6-2 4-2s2.8.5 4 2M9 14c.8 1 1.8 1.5 3 1.5s2.2-.5 3-1.5"
+        stroke={colors.fg}
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        fill="none"
+      />
+    </Svg>
+  );
+}
+
+function Settings({ size = 22 }: { size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" accessibilityElementsHidden>
+      <Path
+        d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"
+        stroke={colors.fg}
+        strokeWidth={1.5}
+        fill="none"
+      />
+      <Path
+        d="M19.2 12a7.4 7.4 0 0 0-.1-1l2-1.4-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L14.6 4h-5.2L8 5.2a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.4a7.4 7.4 0 0 0 0 2l-2 1.4 2 3.4 2.4-1c.5.4 1.1.7 1.7 1L9.4 20h5.2l.3-2.2c.6-.3 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.4c.1-.3.1-.7.1-1Z"
+        stroke={colors.fg}
+        strokeWidth={1.2}
+        strokeLinejoin="round"
+        fill="none"
+      />
+    </Svg>
+  );
+}
 
 function formatDay(ms: number | null): string {
   if (!ms) return "";
@@ -110,10 +156,23 @@ function ThreadRow({
   );
 }
 
-export function PayHubScreen() {
+const FILTER_LABEL_KEYS: Record<ChatFilter, string> = {
+  all: "chat.filterAll",
+  direct: "chat.filterDirect",
+  groups: "chat.filterGroups",
+  mesh: "chat.filterMesh",
+};
+
+export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolean }) {
   const navigation = useNavigation<RootNav>();
+  const insets = useSafeAreaInsets();
   const { t, locale } = useI18n();
   const suggestionChips = suggestionChipsFor(locale);
+  const [filter, setFilter] = useState<ChatFilter>("all");
+  const [identityPresent, setIdentityPresent] = useState<boolean | null>(null);
+  const [bannerStackHeight, setBannerStackHeight] = useState(() =>
+    getBottomBannerStackHeight(),
+  );
   const [threads, setThreads] = useState<ChatThread[]>(() =>
     listChatThreads({ archived: false }),
   );
@@ -128,6 +187,11 @@ export function PayHubScreen() {
   const [showNotifOffBadge, setShowNotifOffBadge] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
 
+  const tabBarTopFromScreenBottom = MAIN_TAB_BAR_HEIGHT + insets.bottom;
+  const fabBottom = tabBarTopFromScreenBottom + bannerStackHeight + FAB_GAP;
+  const listBottomPadding =
+    tabBarTopFromScreenBottom + bannerStackHeight + FAB_SIZE + FAB_GAP * 2;
+
   const reload = useCallback(() => {
     startTransition(() => {
       setThreads(listChatThreads({ archived: false }));
@@ -138,11 +202,20 @@ export function PayHubScreen() {
     });
   }, []);
 
+  const readIdentity = useCallback(() => {
+    let cancelled = false;
+    void hasNostrIdentity().then((ok) => {
+      if (!cancelled) setIdentityPresent(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const refreshNotifChrome = useCallback(async () => {
     const prefs = await readPushNotificationPrefs();
     const prompt = await readChatHubNotifPrompt();
     if (prefs.enabled) {
-      // Already on: never prompt again; hide OFF badge.
       if (!prompt.answered) {
         await writeChatHubNotifPrompt("enable");
       }
@@ -162,10 +235,25 @@ export function PayHubScreen() {
   useFocusEffect(
     useCallback(() => {
       reload();
+      readIdentity();
       void refreshNotifChrome();
-      return subscribeChatStore(reload);
-    }, [reload, refreshNotifChrome]),
+    }, [reload, readIdentity, refreshNotifChrome]),
   );
+
+  useEffect(() => subscribeChatStore(reload), [reload]);
+
+  useEffect(() => {
+    if (!chatTabActive) return;
+    reload();
+    return readIdentity();
+  }, [chatTabActive, reload, readIdentity]);
+
+  useEffect(() => {
+    setBannerStackHeight(getBottomBannerStackHeight());
+    return subscribeBottomBannerInset(() => {
+      setBannerStackHeight(getBottomBannerStackHeight());
+    });
+  }, []);
 
   const onNotifPromptEnable = useCallback(async () => {
     if (notifBusy) return;
@@ -227,19 +315,25 @@ export function PayHubScreen() {
     }
   }, [notifBusy]);
 
+  const onNewChatPress = useCallback(() => {
+    startTransition(() => {
+      navigation.navigate("Contacts", { selectForChat: true });
+    });
+  }, [navigation]);
+
   const rows: Row[] = threads
-    .map((t) => {
-      const c = getContact(t.contactId);
+    .map((th) => {
+      const c = getContact(th.contactId);
       if (!c || isCursorBotContact(c)) return null;
-      return { thread: t, contact: c };
+      return { thread: th, contact: c };
     })
     .filter((r): r is Row => r != null);
 
   const archivedRows: Row[] = archivedThreads
-    .map((t) => {
-      const c = getContact(t.contactId);
+    .map((th) => {
+      const c = getContact(th.contactId);
       if (!c || isCursorBotContact(c)) return null;
-      return { thread: t, contact: c };
+      return { thread: th, contact: c };
     })
     .filter((r): r is Row => r != null);
 
@@ -264,6 +358,17 @@ export function PayHubScreen() {
   const askTitle = t("chat.askCursor");
   const aiCaption = t("chat.aiConcierge");
 
+  const showBotSection = filter === "all" && botContact;
+  const filterComingSoon = filter === "groups" || filter === "mesh";
+  const showThreadList = identityPresent !== false && !filterComingSoon;
+
+  const nostrTransportLabel =
+    identityPresent === true
+      ? t("chat.transportNostrActive")
+      : identityPresent === false
+        ? t("chat.transportNostrInactive")
+        : t("chat.transportNostrInactive");
+
   const notifOffBadge = showNotifOffBadge ? (
     <Pressable
       onPress={() => navigation.navigate("Notifications")}
@@ -276,192 +381,309 @@ export function PayHubScreen() {
     </Pressable>
   ) : null;
 
-  return (
-    <ScreenChrome logoScale={0.77} headerRight={notifOffBadge}>
-      <ScreenTitle>{t("chat.hubTitle")}</ScreenTitle>
-      <Caption>{t("chat.hubCaption")}</Caption>
-
-      <Modal
-        visible={showNotifPrompt}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          /* must answer Enable or Not now — no dismiss-without-choice */
-        }}
+  const headerRight = (
+    <View style={styles.headerActions}>
+      <Pressable
+        onPress={() => navigation.navigate("NostrIdentity")}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={t("chat.identityA11y")}
+        style={styles.headerIconBtn}
       >
-        <View style={styles.promptBackdrop}>
-          <View style={styles.promptCard}>
-            <Text style={styles.promptKicker}>{t("settings.notifications")}</Text>
-            <Text style={styles.promptTitle}>{t("chat.notifPromptTitle")}</Text>
-            <Text style={styles.promptBody}>{t("chat.notifPromptBody")}</Text>
-            <View style={styles.promptActions}>
-              <Pressable
-                style={styles.promptDenyBtn}
-                disabled={notifBusy}
-                onPress={() => void onNotifPromptDeny()}
-                accessibilityRole="button"
-                accessibilityLabel={t("chat.notifPromptDeny")}
-              >
-                <Text style={styles.promptDenyText}>
-                  {t("chat.notifPromptDeny")}
-                </Text>
-              </Pressable>
-              <Pressable
-                style={styles.promptEnableBtn}
-                disabled={notifBusy}
-                onPress={() => void onNotifPromptEnable()}
-                accessibilityRole="button"
-                accessibilityLabel={t("chat.notifPromptEnable")}
-              >
-                {notifBusy ? (
-                  <ActivityIndicator color="#000" />
-                ) : (
-                  <Text style={styles.promptEnableText}>
-                    {t("chat.notifPromptEnable")}
-                  </Text>
-                )}
-              </Pressable>
-            </View>
+        <NostrIdentity />
+      </Pressable>
+      <Pressable
+        onPress={() => navigation.navigate("Settings")}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={t("chat.settingsA11y")}
+        style={styles.headerIconBtn}
+      >
+        <Settings />
+      </Pressable>
+      {notifOffBadge}
+    </View>
+  );
+
+  return (
+    <View style={styles.shell}>
+      <ScreenChrome logoScale={0.77} embedInTabShell headerRight={headerRight}>
+        <ScreenTitle>{t("chat.tabTitle")}</ScreenTitle>
+
+        <View style={styles.transportRow}>
+          <View style={styles.transportPill}>
+            <Text style={[styles.transportText, identityPresent && styles.transportOn]}>
+              {nostrTransportLabel}
+            </Text>
+          </View>
+          <View style={styles.transportPill}>
+            <Text style={styles.transportTextMuted}>{t("chat.transportMeshInactive")}</Text>
           </View>
         </View>
-      </Modal>
 
-      <ScrollView
-        style={styles.list}
-        contentContainerStyle={styles.listContent}
-        showsVerticalScrollIndicator={false}
-      >
-        {botContact ? (
-          <View style={styles.botSection}>
+        {showNotifPrompt ? (
+          <View style={styles.inlineNotifBanner}>
+            <View style={styles.inlineNotifBody}>
+              <Text style={styles.promptKicker}>{t("settings.notifications")}</Text>
+              <Text style={styles.promptTitle}>{t("chat.notifPromptTitle")}</Text>
+              <Text style={styles.promptBody}>{t("chat.notifPromptBody")}</Text>
+              <View style={styles.promptActions}>
+                <Pressable
+                  style={styles.promptDenyBtn}
+                  disabled={notifBusy}
+                  onPress={() => void onNotifPromptDeny()}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("chat.notifPromptDeny")}
+                >
+                  <Text style={styles.promptDenyText}>{t("chat.notifPromptDeny")}</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.promptEnableBtn}
+                  disabled={notifBusy}
+                  onPress={() => void onNotifPromptEnable()}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("chat.notifPromptEnable")}
+                >
+                  {notifBusy ? (
+                    <ActivityIndicator color="#000" />
+                  ) : (
+                    <Text style={styles.promptEnableText}>{t("chat.notifPromptEnable")}</Text>
+                  )}
+                </Pressable>
+              </View>
+            </View>
             <Pressable
-              style={styles.botRow}
-              onPress={() => openThread(CURSOR_BOT_CONTACT_ID)}
+              onPress={() => void onNotifPromptDeny()}
+              hitSlop={8}
               accessibilityRole="button"
-              accessibilityLabel={`${askTitle}. ${aiCaption}`}
+              accessibilityLabel={t("chat.notifBannerDismissA11y")}
+              style={styles.inlineNotifClose}
             >
-              <View style={styles.botAvatar}>
-                <Text style={styles.botAvatarText}>AI</Text>
-              </View>
-              <View style={styles.rowMeta}>
-                <Text style={styles.botTitle}>
-                  {askTitle}
-                </Text>
-                <Text style={styles.botCaption}>
-                  {aiCaption}
-                  {botUnread > 0 ? t("chat.unreadDot", { count: botUnread }) : ""}
-                </Text>
-              </View>
-              <View style={styles.rowRight}>
-                <Text style={styles.rowDate}>
-                  {formatDay(botThread?.lastMessageAt ?? null)}
-                </Text>
-                {botUnread > 0 ? (
-                  <View style={styles.botBadge}>
-                    <Text style={styles.badgeText}>
-                      {botUnread > 9 ? "9+" : String(botUnread)}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
+              <Text style={styles.inlineNotifCloseText}>×</Text>
             </Pressable>
+          </View>
+        ) : null}
 
+        {identityPresent === false ? (
+          <View
+            style={[styles.noIdentityBody, { paddingBottom: listBottomPadding }]}
+          >
+            <EmptyStateCard variant="muted" style={styles.emptyCard}>
+              <Text style={styles.emptyTitle}>{t("chat.noIdentityHubTitle")}</Text>
+              <Text style={styles.emptyBody}>{t("chat.noIdentityHubBody")}</Text>
+              <View style={styles.noIdentityActions}>
+                <Button
+                  variant="primary"
+                  onPress={() => navigation.navigate("GenerateIdentityWarning")}
+                  accessibilityLabel={t("chat.noIdentityGenerateA11y")}
+                >
+                  {t("chat.noIdentityGenerate")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  onPress={() => navigation.navigate("ImportNsecWarning")}
+                  accessibilityLabel={t("chat.noIdentityImportA11y")}
+                >
+                  {t("chat.noIdentityImport")}
+                </Button>
+              </View>
+            </EmptyStateCard>
+          </View>
+        ) : (
+          <>
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipRow}
+              contentContainerStyle={styles.filterChipRow}
+              style={styles.filterChipScroll}
             >
-              {suggestionChips.map((chip) => (
-                <Pressable
-                  key={chip}
-                  style={styles.chip}
-                  onPress={() => openBotWithChip(chip)}
-                  accessibilityRole="button"
-                  accessibilityLabel={chip}
-                >
-                  <Text style={styles.chipText} numberOfLines={2}>
-                    {chip}
-                  </Text>
-                </Pressable>
-              ))}
+              {(["all", "direct", "groups", "mesh"] as const).map((id) => {
+                const selected = filter === id;
+                return (
+                  <Pressable
+                    key={id}
+                    onPress={() => setFilter(id)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={t(FILTER_LABEL_KEYS[id])}
+                    style={[styles.filterChip, selected && styles.filterChipSelected]}
+                  >
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        selected && styles.filterChipTextSelected,
+                      ]}
+                    >
+                      {t(FILTER_LABEL_KEYS[id])}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </ScrollView>
-          </View>
-        ) : null}
 
-        {rows.length === 0 ? (
-          <EmptyStateCard
-            variant="muted"
-            style={styles.emptyCard}
-          >
-            <Text style={styles.emptyTitle}>
-              {botContact ? t("chat.noContactChatsYet") : t("chat.noChatsYet")}
-            </Text>
-            <Text style={styles.emptyBody}>
-              {botContact ? t("chat.emptyWithBot") : t("chat.emptyWithoutBot")}
-            </Text>
-          </EmptyStateCard>
-        ) : (
-          rows.map((row) => (
-            <ThreadRow
-              key={row.thread.contactId}
-              row={row}
-              onOpen={() => openThread(row.thread.contactId)}
-              onLongPress={() => {
-                setChatThreadArchived(row.thread.contactId, true);
-              }}
-            />
-          ))
+            <ScrollView
+              style={styles.list}
+              contentContainerStyle={[
+                styles.listContent,
+                { paddingBottom: listBottomPadding },
+              ]}
+              showsVerticalScrollIndicator={false}
+            >
+              {filterComingSoon ? (
+                <EmptyStateCard variant="muted" style={styles.emptyCard}>
+                  <Text style={styles.emptyTitle}>{t("chat.filterComingSoonTitle")}</Text>
+                  <Text style={styles.emptyBody}>{t("chat.filterComingSoonBody")}</Text>
+                </EmptyStateCard>
+              ) : (
+                <>
+                  {showBotSection ? (
+                    <View style={styles.botSection}>
+                      <Pressable
+                        style={styles.botRow}
+                        onPress={() => openThread(CURSOR_BOT_CONTACT_ID)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${askTitle}. ${aiCaption}`}
+                      >
+                        <View style={styles.botAvatar}>
+                          <Text style={styles.botAvatarText}>AI</Text>
+                        </View>
+                        <View style={styles.rowMeta}>
+                          <Text style={styles.botTitle}>{askTitle}</Text>
+                          <Text style={styles.botCaption}>
+                            {aiCaption}
+                            {botUnread > 0 ? t("chat.unreadDot", { count: botUnread }) : ""}
+                          </Text>
+                        </View>
+                        <View style={styles.rowRight}>
+                          <Text style={styles.rowDate}>
+                            {formatDay(botThread?.lastMessageAt ?? null)}
+                          </Text>
+                          {botUnread > 0 ? (
+                            <View style={styles.botBadge}>
+                              <Text style={styles.badgeText}>
+                                {botUnread > 9 ? "9+" : String(botUnread)}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                      </Pressable>
+
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.chipRow}
+                      >
+                        {suggestionChips.map((chip) => (
+                          <Pressable
+                            key={chip}
+                            style={styles.chip}
+                            onPress={() => openBotWithChip(chip)}
+                            accessibilityRole="button"
+                            accessibilityLabel={chip}
+                          >
+                            <Text style={styles.chipText} numberOfLines={2}>
+                              {chip}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </ScrollView>
+                    </View>
+                  ) : null}
+
+                  {showThreadList && rows.length === 0 ? (
+                    <EmptyStateCard variant="muted" style={styles.emptyCard}>
+                      <Text style={styles.emptyTitle}>
+                        {showBotSection ? t("chat.noContactChatsYet") : t("chat.noChatsYet")}
+                      </Text>
+                      <Text style={styles.emptyBody}>
+                        {showBotSection ? t("chat.emptyWithBot") : t("chat.emptyWithoutBot")}
+                      </Text>
+                    </EmptyStateCard>
+                  ) : showThreadList ? (
+                    rows.map((row) => (
+                      <ThreadRow
+                        key={row.thread.contactId}
+                        row={row}
+                        onOpen={() => openThread(row.thread.contactId)}
+                        onLongPress={() => {
+                          setChatThreadArchived(row.thread.contactId, true);
+                        }}
+                      />
+                    ))
+                  ) : null}
+
+                  {showThreadList && archivedCount > 0 ? (
+                    <Pressable
+                      style={styles.archivedToggle}
+                      onPress={() => setShowArchived((v) => !v)}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        showArchived ? t("chat.hideArchived") : t("chat.showArchived")
+                      }
+                    >
+                      <Text style={styles.archivedToggleText}>
+                        {showArchived ? "▾" : "▸"}{" "}
+                        {t("chat.archivedToggle", { count: archivedCount })}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+
+                  {showThreadList && showArchived
+                    ? archivedRows.map((row) => (
+                        <ThreadRow
+                          key={`a-${row.thread.contactId}`}
+                          row={row}
+                          onOpen={() => openThread(row.thread.contactId)}
+                          onLongPress={() => {
+                            setChatThreadArchived(row.thread.contactId, false);
+                          }}
+                        />
+                      ))
+                    : null}
+
+                  {showThreadList && contactCount > 0 && rows.length === 0 ? (
+                    <Text style={styles.hint}>
+                      {contactCount === 1
+                        ? t("chat.contactsAvailable", { count: contactCount })
+                        : t("chat.contactsAvailablePlural", { count: contactCount })}
+                    </Text>
+                  ) : null}
+                </>
+              )}
+            </ScrollView>
+          </>
         )}
+      </ScreenChrome>
 
-        {archivedCount > 0 ? (
-          <Pressable
-            style={styles.archivedToggle}
-            onPress={() => setShowArchived((v) => !v)}
-            accessibilityRole="button"
-            accessibilityLabel={
-              showArchived ? t("chat.hideArchived") : t("chat.showArchived")
-            }
-          >
-            <Text style={styles.archivedToggleText}>
-              {showArchived ? "▾" : "▸"}{" "}
-              {t("chat.archivedToggle", { count: archivedCount })}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        {showArchived
-          ? archivedRows.map((row) => (
-              <ThreadRow
-                key={`a-${row.thread.contactId}`}
-                row={row}
-                onOpen={() => openThread(row.thread.contactId)}
-                onLongPress={() => {
-                  setChatThreadArchived(row.thread.contactId, false);
-                }}
-              />
-            ))
-          : null}
-
-        {contactCount > 0 && rows.length === 0 ? (
-          <Text style={styles.hint}>
-            {contactCount === 1
-              ? t("chat.contactsAvailable", { count: contactCount })
-              : t("chat.contactsAvailablePlural", { count: contactCount })}
-          </Text>
-        ) : null}
-      </ScrollView>
-
-      <Button
-        variant="secondary"
-        onPress={() => navigation.navigate("Contacts", { selectForChat: true })}
-        accessibilityLabel={t("chat.openContacts")}
-      >
-        {t("chat.openContacts")}
-      </Button>
-    </ScreenChrome>
+      {identityPresent !== false && !filterComingSoon ? (
+        <Pressable
+          onPress={onNewChatPress}
+          accessibilityRole="button"
+          accessibilityLabel={t("chat.newChatFabA11y")}
+          style={[
+            styles.fab,
+            { bottom: fabBottom },
+          ]}
+        >
+          <Text style={styles.fabLabel}>+</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  shell: { flex: 1 },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 8,
+    flexWrap: "wrap",
+  },
+  headerIconBtn: {
+    padding: 4,
+  },
   notifOffHit: {
     paddingVertical: 4,
     paddingHorizontal: 6,
@@ -474,6 +696,118 @@ const styles = StyleSheet.create({
     fontFamily: "JetBrainsMono_700Bold",
     fontSize: 10,
     color: colors.caption,
+  },
+  transportRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  transportPill: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: colors.card,
+  },
+  transportText: {
+    fontFamily: fonts.regular,
+    fontSize: 11,
+    color: colors.caption,
+  },
+  transportTextMuted: {
+    fontFamily: fonts.regular,
+    fontSize: 11,
+    color: colors.hint,
+  },
+  transportOn: {
+    color: colors.fg,
+    fontFamily: fonts.bold,
+  },
+  filterChipScroll: {
+    flexGrow: 0,
+    marginBottom: 8,
+  },
+  filterChipRow: {
+    gap: 8,
+    paddingRight: 4,
+  },
+  filterChip: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: colors.card,
+  },
+  filterChipSelected: {
+    borderColor: colors.fg,
+    backgroundColor: colors.fg,
+  },
+  filterChipText: {
+    fontFamily: fonts.regular,
+    fontSize: 11,
+    color: colors.caption,
+  },
+  filterChipTextSelected: {
+    fontFamily: fonts.bold,
+    color: colors.bg,
+  },
+  inlineNotifBanner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.card,
+    padding: 14,
+    marginBottom: 12,
+  },
+  inlineNotifBody: {
+    flex: 1,
+    minWidth: 0,
+  },
+  inlineNotifClose: {
+    padding: 4,
+    marginTop: -2,
+  },
+  inlineNotifCloseText: {
+    fontFamily: fonts.bold,
+    fontSize: 20,
+    lineHeight: 22,
+    color: colors.caption,
+  },
+  noIdentityBody: {
+    flex: 1,
+  },
+  noIdentityActions: {
+    marginTop: 16,
+    gap: 10,
+  },
+  fab: {
+    position: "absolute",
+    right: 28,
+    width: FAB_SIZE,
+    height: FAB_SIZE,
+    borderRadius: FAB_SIZE / 2,
+    backgroundColor: colors.fg,
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 4,
+    shadowColor: "#000",
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  fabLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 28,
+    lineHeight: 30,
+    color: colors.bg,
+    marginTop: -2,
   },
   promptBackdrop: {
     flex: 1,
@@ -538,7 +872,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: "#000",
   },
-  list: { flex: 1, marginTop: 16 },
+  list: { flex: 1, marginTop: 8 },
   listContent: { paddingBottom: 16 },
   botSection: {
     marginBottom: 18,

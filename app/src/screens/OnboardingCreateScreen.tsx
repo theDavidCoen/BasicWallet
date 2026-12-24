@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
 import * as Passkeys from "react-native-passkeys";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { BasicLogo } from "../components/BasicLogo";
 import { Button, Caption } from "../components/ui";
 import { InteractiveBottomSheet } from "../components/sheet/InteractiveBottomSheet";
@@ -120,6 +121,7 @@ export function OnboardingCreateScreen() {
         // Await arm so Home mounts with pending latch already set.
         await armHomeTourIfNeeded();
         if (cancelled || ac.signal.aborted) return;
+        requestMainTab("chat");
         navigation.reset({ index: 0, routes: [{ name: "Home" }] });
       } catch (e) {
         if (cancelled || ac.signal.aborted) return;

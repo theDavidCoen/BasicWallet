@@ -1,5 +1,5 @@
 {
-  "tagline": "Seu app de pagamentos.\nSem seed phrase no setup.\nPasskey do SO + backups multi-cloud.",
+  "tagline": "Chats privados e carteira Bitcoin.\nSem seed phrase no setup.\nPasskey do SO + backups multi-cloud.",
   "continue": "Continuar",
   "continueWithoutPasskey": "Continuar sem passkey",
   "pair": "emparelhar",
@@ -58,5 +58,5 @@
   "passkeyOpenFailedTitle": "Não foi possível abrir a carteira",
   "readyTitle": "VOCÊ ESTÁ PRONTO",
   "readyCaption": "A carteira está pronta para uso.",
-  "readyOpening": "Abrindo a carteira…"
+  "readyOpening": "Abrindo os chats…"
 }

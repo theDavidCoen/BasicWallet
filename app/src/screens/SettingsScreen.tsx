@@ -13,6 +13,7 @@ import {
   SettingsRow,
 } from "../components/ui";
 import { useI18n } from "../i18n";
+import { requestMainTab } from "../navigation/mainTabsStore";
 
 type NavTarget =
   | "Language"
@@ -23,7 +24,6 @@ type NavTarget =
   | "NostrIdentity"
   | "ArchivedWallets"
   | "Contacts"
-  | "PayHub"
   | "ResetApp"
   | "Logs"
   | "Privacy"
@@ -39,6 +39,7 @@ type Row = {
   stub?: boolean;
   danger?: boolean;
   on?: NavTarget;
+  action?: "chatTab";
 };
 
 type Block =
@@ -63,7 +64,7 @@ const BLOCKS: Block[] = [
 
   { kind: "section", titleKey: "settings.sectionNostr" },
   { kind: "row", row: { labelKey: "settings.nostrIdentity", on: "NostrIdentity" } },
-  { kind: "row", row: { labelKey: "settings.chatAndPay", on: "PayHub" } },
+  { kind: "row", row: { labelKey: "settings.chatAndPay", action: "chatTab" } },
   { kind: "row", row: { labelKey: "settings.contacts", on: "Contacts" } },
 
   { kind: "section", titleKey: "settings.sectionAdvanced" },
@@ -97,6 +98,13 @@ export function SettingsScreen() {
           }
           const { row } = block;
           const label = t(row.labelKey);
+          const rowOnPress =
+            row.action === "chatTab"
+              ? () => {
+                  requestMainTab("chat");
+                  navigation.navigate("Home");
+                }
+              : undefined;
           return (
             <SettingsRow
               key={row.labelKey}
@@ -105,11 +113,12 @@ export function SettingsScreen() {
               stub={row.stub}
               stubLabel={t("common.soon")}
               onPress={
-                row.on
+                rowOnPress ??
+                (row.on
                   ? () => {
                       navigation.navigate(row.on!);
                     }
-                  : undefined
+                  : undefined)
               }
             />
           );

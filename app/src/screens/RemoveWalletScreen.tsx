@@ -2,6 +2,7 @@ import { useNavigation, useRoute, type RouteProp } from "@react-navigation/nativ
 import { useState } from "react";
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button, Caption, ScreenTitle } from "../components/ui";
 import { getNetworkConfig } from "../config/network";
@@ -43,6 +44,7 @@ export function RemoveWalletScreen() {
         return;
       }
       await removeWalletById(wallet!.id);
+      requestMainTab("wallet");
       navigation.reset({
         index: 0,
         routes: [{ name: "Home" }],

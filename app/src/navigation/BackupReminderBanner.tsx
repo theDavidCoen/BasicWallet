@@ -15,6 +15,8 @@ import { fonts } from "../theme/typography";
 import { radii } from "../theme/radii";
 import { useWallet } from "../wallet/WalletProvider";
 import { useSheets } from "./SheetHost";
+import { MAIN_TAB_BAR_HEIGHT } from "./mainTabsStore";
+import { setBottomBannerHeight } from "./bottomBannerInsetStore";
 
 type BannerKind = "no-backup" | "passphrase" | null;
 
@@ -109,13 +111,27 @@ export function BackupReminderBanner({
     !hasWallet ||
     routeName !== "Home";
 
+  useEffect(() => {
+    if (hidden) setBottomBannerHeight("backup", 0);
+    return () => setBottomBannerHeight("backup", 0);
+  }, [hidden]);
+
+  const tabBarVisible = routeName === "Home" && !homeTourOpen;
+  const bannerBottomPadding = tabBarVisible
+    ? MAIN_TAB_BAR_HEIGHT + Math.max(insets.bottom, 12) + 8
+    : Math.max(insets.bottom, 12) + 8;
+
   return (
     <>
       {!hidden ? (
         <View
           pointerEvents="box-none"
-          style={[styles.overlay, { paddingBottom: Math.max(insets.bottom, 12) + 8 }]}
+          style={[styles.overlay, { paddingBottom: bannerBottomPadding }]}
         >
+          <View
+            pointerEvents="box-none"
+            onLayout={(e) => setBottomBannerHeight("backup", e.nativeEvent.layout.height)}
+          >
           {bannerKind === "passphrase" ? (
             <Pressable
               style={styles.dialog}
@@ -147,6 +163,7 @@ export function BackupReminderBanner({
               </Text>
             </Pressable>
           )}
+          </View>
         </View>
       ) : null}
 

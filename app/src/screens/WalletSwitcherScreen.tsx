@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import { ScreenChrome } from "../components/ScreenChrome";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { useWallet } from "../wallet/WalletProvider";
 import { colors } from "../theme/colors";
 
@@ -33,6 +34,7 @@ export function WalletSwitcherScreen() {
     setBusyId(id);
     try {
       await selectWallet(id);
+      requestMainTab("wallet");
       navigation.navigate("Home");
     } catch (e) {
       console.warn("[basic] selectWallet failed", e);

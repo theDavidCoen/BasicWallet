@@ -15,6 +15,7 @@ import {
 } from "react-native";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import * as Clipboard from "expo-clipboard";
 import { RestArkProvider } from "@arkade-os/sdk";
 import { ScreenChrome } from "../components/ScreenChrome";
@@ -255,6 +256,7 @@ export function AboutScreen() {
           onLongPress={() => {
             void (async () => {
               await requestForceHomeTourForQa();
+              requestMainTab("wallet");
               navigation.navigate("Home");
             })();
           }}
