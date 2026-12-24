@@ -14,7 +14,6 @@ import {
   Text,
   View,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 import type { RootNav } from "../navigation/types";
 import { ScreenChrome } from "../components/ScreenChrome";
@@ -48,7 +47,6 @@ import {
   getBottomBannerStackHeight,
   subscribeBottomBannerInset,
 } from "../navigation/bottomBannerInsetStore";
-import { MAIN_TAB_BAR_HEIGHT } from "../navigation/mainTabsStore";
 import { Button, EmptyStateCard, ScreenTitle } from "../components/ui";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
@@ -165,7 +163,6 @@ const FILTER_LABEL_KEYS: Record<ChatFilter, string> = {
 
 export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolean }) {
   const navigation = useNavigation<RootNav>();
-  const insets = useSafeAreaInsets();
   const { t, locale } = useI18n();
   const suggestionChips = suggestionChipsFor(locale);
   const [filter, setFilter] = useState<ChatFilter>("all");
@@ -187,10 +184,8 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const [showNotifOffBadge, setShowNotifOffBadge] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
 
-  const tabBarTopFromScreenBottom = MAIN_TAB_BAR_HEIGHT + insets.bottom;
-  const fabBottom = tabBarTopFromScreenBottom + bannerStackHeight + FAB_GAP;
-  const listBottomPadding =
-    tabBarTopFromScreenBottom + bannerStackHeight + FAB_SIZE + FAB_GAP * 2;
+  const fabBottom = bannerStackHeight > 0 ? bannerStackHeight + FAB_GAP : FAB_GAP;
+  const listBottomPadding = fabBottom + FAB_SIZE + FAB_GAP;
 
   const reload = useCallback(() => {
     startTransition(() => {
@@ -203,13 +198,9 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   }, []);
 
   const readIdentity = useCallback(() => {
-    let cancelled = false;
     void hasNostrIdentity().then((ok) => {
-      if (!cancelled) setIdentityPresent(ok);
+      setIdentityPresent(ok);
     });
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   const refreshNotifChrome = useCallback(async () => {
@@ -235,7 +226,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   useFocusEffect(
     useCallback(() => {
       reload();
-      readIdentity();
+      void readIdentity();
       void refreshNotifChrome();
     }, [reload, readIdentity, refreshNotifChrome]),
   );
@@ -245,7 +236,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   useEffect(() => {
     if (!chatTabActive) return;
     reload();
-    return readIdentity();
+    void readIdentity();
   }, [chatTabActive, reload, readIdentity]);
 
   useEffect(() => {
@@ -315,11 +306,16 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
     }
   }, [notifBusy]);
 
-  const onNewChatPress = useCallback(() => {
+  const onNewChatPress = useCallback(async () => {
+    const present = identityPresent === true ? true : await hasNostrIdentity();
     startTransition(() => {
-      navigation.navigate("Contacts", { selectForChat: true });
+      if (present) {
+        navigation.navigate("Contacts", { selectForChat: true });
+      } else {
+        navigation.navigate("NostrIdentity");
+      }
     });
-  }, [navigation]);
+  }, [identityPresent, navigation]);
 
   const rows: Row[] = threads
     .map((th) => {
@@ -360,14 +356,15 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
 
   const showBotSection = filter === "all" && botContact;
   const filterComingSoon = filter === "groups" || filter === "mesh";
-  const showThreadList = identityPresent !== false && !filterComingSoon;
+  const showThreadList = identityPresent === true && !filterComingSoon;
+  const identityLoading = identityPresent === null;
 
   const nostrTransportLabel =
     identityPresent === true
-      ? t("chat.transportNostrActive")
+      ? t("chat.transportNostrReady")
       : identityPresent === false
-        ? t("chat.transportNostrInactive")
-        : t("chat.transportNostrInactive");
+        ? t("chat.transportNostrNoIdentity")
+        : "";
 
   const notifOffBadge = showNotifOffBadge ? (
     <Pressable
@@ -456,7 +453,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
               onPress={() => void onNotifPromptDeny()}
               hitSlop={8}
               accessibilityRole="button"
-              accessibilityLabel={t("chat.notifBannerDismissA11y")}
+              accessibilityLabel={t("chat.notifPromptDismissA11y")}
               style={styles.inlineNotifClose}
             >
               <Text style={styles.inlineNotifCloseText}>×</Text>
@@ -469,27 +466,27 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
             style={[styles.noIdentityBody, { paddingBottom: listBottomPadding }]}
           >
             <EmptyStateCard variant="muted" style={styles.emptyCard}>
-              <Text style={styles.emptyTitle}>{t("chat.noIdentityHubTitle")}</Text>
-              <Text style={styles.emptyBody}>{t("chat.noIdentityHubBody")}</Text>
+              <Text style={styles.emptyTitle}>{t("chat.noIdentityTitle")}</Text>
+              <Text style={styles.emptyBody}>{t("chat.noIdentityBody")}</Text>
               <View style={styles.noIdentityActions}>
                 <Button
                   variant="primary"
-                  onPress={() => navigation.navigate("GenerateIdentityWarning")}
-                  accessibilityLabel={t("chat.noIdentityGenerateA11y")}
+                  onPress={() => navigation.navigate("NostrIdentity")}
+                  accessibilityLabel={t("chat.noIdentitySetup")}
                 >
-                  {t("chat.noIdentityGenerate")}
+                  {t("chat.noIdentitySetup")}
                 </Button>
                 <Button
                   variant="secondary"
                   onPress={() => navigation.navigate("ImportNsecWarning")}
-                  accessibilityLabel={t("chat.noIdentityImportA11y")}
+                  accessibilityLabel={t("chat.noIdentityImport")}
                 >
                   {t("chat.noIdentityImport")}
                 </Button>
               </View>
             </EmptyStateCard>
           </View>
-        ) : (
+        ) : identityLoading ? null : (
           <>
             <ScrollView
               horizontal
@@ -531,8 +528,20 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
             >
               {filterComingSoon ? (
                 <EmptyStateCard variant="muted" style={styles.emptyCard}>
-                  <Text style={styles.emptyTitle}>{t("chat.filterComingSoonTitle")}</Text>
-                  <Text style={styles.emptyBody}>{t("chat.filterComingSoonBody")}</Text>
+                  <Text style={styles.emptyTitle}>
+                    {t(
+                      filter === "groups"
+                        ? "chat.filterGroupsEmptyTitle"
+                        : "chat.filterMeshEmptyTitle",
+                    )}
+                  </Text>
+                  <Text style={styles.emptyBody}>
+                    {t(
+                      filter === "groups"
+                        ? "chat.filterGroupsEmptyBody"
+                        : "chat.filterMeshEmptyBody",
+                    )}
+                  </Text>
                 </EmptyStateCard>
               ) : (
                 <>
@@ -655,19 +664,14 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
         )}
       </ScreenChrome>
 
-      {identityPresent !== false && !filterComingSoon ? (
-        <Pressable
-          onPress={onNewChatPress}
-          accessibilityRole="button"
-          accessibilityLabel={t("chat.newChatFabA11y")}
-          style={[
-            styles.fab,
-            { bottom: fabBottom },
-          ]}
-        >
-          <Text style={styles.fabLabel}>+</Text>
-        </Pressable>
-      ) : null}
+      <Pressable
+        onPress={() => void onNewChatPress()}
+        accessibilityRole="button"
+        accessibilityLabel={t("chat.newChatA11y")}
+        style={[styles.fab, { bottom: fabBottom }]}
+      >
+        <Text style={styles.fabLabel}>+</Text>
+      </Pressable>
     </View>
   );
 }
@@ -789,7 +793,7 @@ const styles = StyleSheet.create({
   },
   fab: {
     position: "absolute",
-    right: 28,
+    right: 16,
     width: FAB_SIZE,
     height: FAB_SIZE,
     borderRadius: FAB_SIZE / 2,

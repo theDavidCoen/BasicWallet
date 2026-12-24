@@ -66,12 +66,9 @@ export function MainTabBar() {
 
   return (
     <View
-      style={[
-        styles.outer,
-        { paddingBottom: insets.bottom, borderTopColor: colors.border, backgroundColor: colors.bg },
-      ]}
+      style={[styles.outer, { paddingBottom: insets.bottom, backgroundColor: colors.bg }]}
     >
-      <View style={[styles.row, { height: MAIN_TAB_BAR_HEIGHT }]}>
+      <View style={styles.row}>
         {TABS.map((id) => {
           const selected = tab === id;
           return (
@@ -103,12 +100,13 @@ export function MainTabBar() {
 
 const styles = StyleSheet.create({
   hidden: { display: "none" },
-  outer: {
-    borderTopWidth: 1,
-  },
+  outer: {},
   row: {
     flexDirection: "row",
     alignItems: "center",
+    height: MAIN_TAB_BAR_HEIGHT,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
   },
   item: {
     flex: 1,

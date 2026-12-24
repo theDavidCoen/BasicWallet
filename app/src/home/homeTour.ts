@@ -116,6 +116,7 @@ export async function armHomeTourIfNeeded(): Promise<void> {
     if ((await AsyncStorage.getItem(HOME_TOUR_DONE_KEY)) === "1") {
       doneLatch = true;
       pendingLatch = false;
+      setHomeTourUiOpen(false);
       notifyPendingListeners();
       return;
     }
