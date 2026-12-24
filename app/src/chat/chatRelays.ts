@@ -171,25 +171,25 @@ export async function resolveRecipientDmRelays(peerPubkey: string): Promise<stri
     return cached?.relays ?? [];
   }
   lookupsInFlight += 1;
-  const chatRelays = await resolveChatRelaySet();
+  let chatRelays: string[] = [];
   const pool = new SimplePool();
   const started = Date.now();
   try {
+    chatRelays = await resolveChatRelaySet();
     const filter = { kinds: [10050], authors: [peer], limit: 1 };
-    let completedQueries = 0;
+    let sawEose = false;
     const batches = await Promise.all(
       chatRelays.map(async (url) => {
         const remaining = LOOKUP_BUDGET_MS - (Date.now() - started);
         if (remaining <= 0) return [] as Event[];
-        try {
-          const events = await pool.querySync([url], filter, {
-            maxWait: Math.min(LOOKUP_MAX_WAIT_MS, remaining),
-          });
-          completedQueries += 1;
-          return events;
-        } catch {
-          return [] as Event[];
-        }
+        const result = await queryRelayUntilEose(
+          pool,
+          url,
+          filter,
+          Math.min(LOOKUP_MAX_WAIT_MS, remaining),
+        );
+        if (result.eose) sawEose = true;
+        return result.events;
       }),
     );
     let best: Event | null = null;
@@ -202,8 +202,9 @@ export async function resolveRecipientDmRelays(peerPubkey: string): Promise<stri
       }
     }
     const relays = best ? parseRelayTags(best) : [];
-    // Cache a completed empty list. A timed-out lookup must not hide a later list.
-    if (best || completedQueries > 0) {
+    // Cache a found list, or an empty list only after a real EOSE.
+    // querySync resolves [] on maxWait timeout, which must not hide a later list.
+    if (best || sawEose) {
       writeCache(peer, relays, best?.created_at ?? 0);
     }
     return relays;
@@ -211,8 +212,54 @@ export async function resolveRecipientDmRelays(peerPubkey: string): Promise<stri
     return cached?.relays ?? [];
   } finally {
     pool.close(chatRelays);
-    lookupsInFlight -= 1;
+    lookupsInFlight = Math.max(0, lookupsInFlight - 1);
   }
+}
+
+function queryRelayUntilEose(
+  pool: SimplePool,
+  url: string,
+  filter: { kinds: number[]; authors: string[]; limit: number },
+  maxWait: number,
+): Promise<{ events: Event[]; eose: boolean }> {
+  return new Promise((resolve) => {
+    const events: Event[] = [];
+    let settled = false;
+    let eose = false;
+    let closer: { close: (reason?: string) => void } | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        closer?.close("dm-relay-lookup");
+      } catch {
+        /* */
+      }
+      resolve({ events, eose });
+    };
+    const timer = setTimeout(finish, Math.max(1, maxWait));
+    try {
+      closer = pool.subscribeMany([url], filter, {
+        onevent: (ev) => {
+          events.push(ev);
+        },
+        oneose: () => {
+          eose = true;
+          finish();
+        },
+      });
+      if (settled) {
+        try {
+          closer.close("dm-relay-lookup");
+        } catch {
+          /* */
+        }
+      }
+    } catch {
+      finish();
+    }
+  });
 }
 
 export async function resolveSendRelaySet(recipientPubkey: string): Promise<string[]> {

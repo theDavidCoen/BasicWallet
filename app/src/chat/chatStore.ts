@@ -255,6 +255,26 @@ export function findMessageByNostrEventId(eventId: string): ChatMessage | null {
   return row ? rowToMessage(row) : null;
 }
 
+export function hasSeenChatWrap(eventId: string): boolean {
+  const id = eventId.trim().toLowerCase();
+  if (!id) return false;
+  if (findMessageByNostrEventId(id)) return true;
+  const row = db().getFirstSync<{ nostr_event_id: string }>(
+    `SELECT nostr_event_id FROM chat_seen_wrap WHERE nostr_event_id = ? LIMIT 1`,
+    [id],
+  );
+  return !!row;
+}
+
+export function markChatWrapSeen(eventId: string): void {
+  const id = eventId.trim().toLowerCase();
+  if (!id) return;
+  db().runSync(
+    `INSERT OR IGNORE INTO chat_seen_wrap (nostr_event_id, seen_at) VALUES (?, ?)`,
+    [id, Date.now()],
+  );
+}
+
 /**
  * Locate the pay-request row for a requestId.
  * Outbound payment bubbles also store the same request_id — without kind='request'

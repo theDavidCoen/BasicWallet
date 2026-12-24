@@ -391,7 +391,9 @@ function decodePrivateMessage(body: Uint8Array, timestampMs: number): Bitchat1Pr
   return {
     kind: "private_message",
     messageId,
-    content: capCodePoints(contentRaw, BITCHAT1_TEXT_MAX_CODE_POINTS),
+    // Keep the TLV wire ceiling here. Display storage caps code points later,
+    // after remote-media marker detection, so a long marker is not truncated.
+    content: contentRaw,
     replyTo,
     timestampMs,
   };

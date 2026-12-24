@@ -29,79 +29,88 @@ function validateMediaUrl(raw: string): URL | null {
 }
 
 async function fetchManual(start: URL, maxBytes: number): Promise<Uint8Array | null> {
-  let current = start;
   const deadline = Date.now() + FETCH_TIMEOUT_MS;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return null;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), remaining);
-    let res: Response;
-    try {
-      res = await fetch(current.toString(), {
-        redirect: "manual",
-        signal: ctrl.signal,
-      });
-    } catch {
-      clearTimeout(timer);
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-    if (
-      res.status === 301 ||
-      res.status === 302 ||
-      res.status === 303 ||
-      res.status === 307 ||
-      res.status === 308
-    ) {
-      if (hop === MAX_REDIRECTS) return null;
-      const loc = res.headers.get("Location");
-      if (!loc) return null;
-      let next: URL;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    let current = start;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (Date.now() >= deadline || ctrl.signal.aborted) return null;
+      let res: Response;
       try {
-        next = new URL(loc, current);
+        res = await fetch(current.toString(), {
+          redirect: "manual",
+          credentials: "omit",
+          signal: ctrl.signal,
+        });
       } catch {
         return null;
       }
-      const checked = validateMediaUrl(next.toString());
-      if (!checked) return null;
-      current = checked;
-      continue;
-    }
-    if (!res.ok) return null;
-    const reader = res.body?.getReader();
-    if (!reader) {
-      const buf = new Uint8Array(await res.arrayBuffer());
-      if (buf.length > maxBytes) return null;
-      return buf;
-    }
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.length;
-      if (total > maxBytes) {
+      if (
+        res.status === 301 ||
+        res.status === 302 ||
+        res.status === 303 ||
+        res.status === 307 ||
+        res.status === 308
+      ) {
+        if (hop === MAX_REDIRECTS) return null;
+        const loc = res.headers.get("Location");
+        if (!loc) return null;
+        let next: URL;
         try {
-          await reader.cancel();
+          next = new URL(loc, current);
         } catch {
-          /* */
+          return null;
         }
-        return null;
+        const checked = validateMediaUrl(next.toString());
+        if (!checked) return null;
+        current = checked;
+        continue;
       }
-      chunks.push(value);
+      if (!res.ok) return null;
+      const reader = res.body?.getReader();
+      // Fail closed when the body cannot be streamed. An unbounded arrayBuffer
+      // read would ignore maxBytes until the whole response is already in memory.
+      if (!reader) return null;
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        if (ctrl.signal.aborted || Date.now() >= deadline) {
+          try {
+            await reader.cancel();
+          } catch {
+            /* */
+          }
+          return null;
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.length;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            /* */
+          }
+          return null;
+        }
+        chunks.push(value);
+      }
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        out.set(c, off);
+        off += c.length;
+      }
+      return out;
     }
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const c of chunks) {
-      out.set(c, off);
-      off += c.length;
-    }
-    return out;
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
-  return null;
 }
 
 export async function downloadRemoteMedia(

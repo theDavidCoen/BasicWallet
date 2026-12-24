@@ -241,10 +241,12 @@ function migrate(database: SQLite.SQLiteDatabase): void {
     /* already present */
   }
 
+  let addedPeerFormatColumn = false;
   try {
     database.execSync(
       `ALTER TABLE chat_thread ADD COLUMN peer_format TEXT NOT NULL DEFAULT 'unknown'`,
     );
+    addedPeerFormatColumn = true;
   } catch {
     /* already present */
   }
@@ -293,17 +295,50 @@ function migrate(database: SQLite.SQLiteDatabase): void {
       fetched_at INTEGER NOT NULL
     );
   `);
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS chat_seen_wrap (
+      nostr_event_id TEXT PRIMARY KEY NOT NULL,
+      seen_at INTEGER NOT NULL
+    );
+  `);
+  // Peer-format backfill is one-time for pre-M2 databases. It runs only when
+  // this migrate() call is the one that first adds peer_format, and only if
+  // the persistent marker is still absent. Later opens must not pin post-M2
+  // unknown threads that already have bitchat1 or plaintext messages.
+  const backfillMarker = "chat.peerFormat.backfill.v1";
+  let markerSet = false;
   try {
-    database.execSync(`
-      UPDATE chat_thread
-      SET peer_format = 'basic_json'
-      WHERE peer_format = 'unknown'
-        AND EXISTS (
-          SELECT 1 FROM chat_message WHERE chat_message.contact_id = chat_thread.contact_id
-        );
-    `);
+    const row = database.getFirstSync<{ value: string }>(
+      `SELECT value FROM account_kv WHERE key = ?`,
+      [backfillMarker],
+    );
+    markerSet = typeof row?.value === "string" && row.value.length > 0;
   } catch {
-    /* backfill best-effort */
+    markerSet = false;
+  }
+  if (addedPeerFormatColumn && !markerSet) {
+    try {
+      database.execSync(`
+        UPDATE chat_thread
+        SET peer_format = 'basic_json'
+        WHERE peer_format = 'unknown'
+          AND EXISTS (
+            SELECT 1 FROM chat_message WHERE chat_message.contact_id = chat_thread.contact_id
+          );
+      `);
+    } catch {
+      /* backfill best-effort on first column add */
+    }
+  }
+  if (!markerSet) {
+    try {
+      database.runSync(
+        `INSERT OR REPLACE INTO account_kv (key, value) VALUES (?, ?)`,
+        [backfillMarker, "1"],
+      );
+    } catch {
+      /* marker write best-effort */
+    }
   }
 }
 

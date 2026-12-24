@@ -122,6 +122,25 @@ function buildV1(opts: {
   return out;
 }
 
+function buildV2(opts: {
+  type?: number;
+  flags?: number;
+  timestampMs?: number;
+  senderId?: Uint8Array;
+  payload: Uint8Array;
+}): Uint8Array {
+  const out = new Uint8Array(24 + opts.payload.length);
+  out[0] = 2;
+  out[1] = opts.type ?? 0x11;
+  out[2] = 7;
+  writeU64(out, 3, opts.timestampMs ?? 1_700_000_000_000);
+  out[11] = opts.flags ?? 0;
+  writeU32(out, 12, opts.payload.length);
+  out.set(opts.senderId ?? new Uint8Array(8).fill(1), 16);
+  out.set(opts.payload, 24);
+  return out;
+}
+
 function legacyPm(id: string, content: string): Uint8Array {
   const idB = utf8.encode(id);
   const cB = utf8.encode(content);
@@ -462,6 +481,36 @@ const FIXED_TS = 1_700_000_000_123;
     d?.kind === "private_message" && d.content === marker,
   );
   assert("parseRemoteMediaMarker accepts", parseRemoteMediaMarker(marker) != null);
+
+  const longMarker = mediaMarker({ n: "n".repeat(2200) + ".jpg" });
+  assert("long marker exceeds 2000 chars", longMarker.length > 2000);
+  const longTlv = concat([tlv1(0x00, utf8.encode("mid")), tlv2(0x02, utf8.encode(longMarker))]);
+  const longDecoded = decodeBitchat1Content(
+    rumorFromBytes(buildV1({ payload: noisePm(longTlv) })),
+  );
+  assert(
+    "long marker survives decode uncapped",
+    longDecoded?.kind === "private_message" &&
+      longDecoded.content === longMarker &&
+      longDecoded.content.length > 2000,
+  );
+  assert("long marker still parses", parseRemoteMediaMarker(longMarker) != null);
+  const longText = "b".repeat(2001);
+  const longTextTlv = concat([
+    tlv1(0x00, utf8.encode("mid")),
+    tlv2(0x03, utf8.encode(longText)),
+  ]);
+  const longTextDecoded = decodeBitchat1Content(
+    rumorFromBytes(buildV1({ payload: noisePm(longTextTlv) })),
+  );
+  assert(
+    "normal text stays uncapped at decode",
+    longTextDecoded?.kind === "private_message" && longTextDecoded.content === longText,
+  );
+  assert(
+    "display cap still 2000 code points",
+    [...capUnicodeCodePoints(longText, 2000)].length === 2000,
+  );
 }
 
 {
@@ -615,9 +664,11 @@ const FIXED_TS = 1_700_000_000_123;
   const overNoise = new Uint8Array(1 + overTlv.length);
   overNoise[0] = 0x20;
   overNoise.set(overTlv, 1);
+  const overV2 = buildV2({ payload: overNoise });
+  assert("oversize v2 payloadLength holds full frame", overV2.length > 65535);
   assert(
     "oversize file null",
-    decodeBitchat1Content(rumorFromBytes(buildV1({ payload: overNoise }))) === null,
+    decodeBitchat1Content(rumorFromBytes(overV2)) === null,
   );
   const trav = utf8.encode("../../etc/passwd");
   const travTlv = concat([
@@ -814,6 +865,42 @@ const FIXED_TS = 1_700_000_000_123;
   assert(
     "v1 compressed originalSize at u16 max still needs a valid stream",
     decodeBitchat1Content(rumorFromBytes(over)) === null,
+  );
+
+  const inflatedPlain = new Uint8Array(180).fill(9);
+  const inflatedStream = deflateRawSync(inflatedPlain);
+  assert(
+    "inflate aborts when output exceeds declared originalSize",
+    inflateRawDeflateBounded(inflatedStream, 40, 128 * 1024) === null,
+  );
+  const shortDeclared = new Uint8Array(2 + inflatedStream.length);
+  writeU16(shortDeclared, 0, 40);
+  shortDeclared.set(inflatedStream, 2);
+  const shortFrame = new Uint8Array(22 + shortDeclared.length);
+  shortFrame[0] = 1;
+  shortFrame[1] = 0x11;
+  shortFrame[2] = 7;
+  writeU64(shortFrame, 3, FIXED_TS);
+  shortFrame[11] = 0x04;
+  writeU16(shortFrame, 12, shortDeclared.length);
+  shortFrame.set(FIXED_SENDER, 14);
+  shortFrame.set(shortDeclared, 22);
+  assert(
+    "compressed frame with short originalSize returns null",
+    decodeBitchat1Content(rumorFromBytes(shortFrame)) === null,
+  );
+
+  const typeCeiling = 1 * 1024 * 1024 + 2 * 65535 + 18 + 96;
+  const overCeilingPayload = new Uint8Array(4 + inflatedStream.length);
+  writeU32(overCeilingPayload, 0, typeCeiling + 1);
+  overCeilingPayload.set(inflatedStream, 4);
+  const overCeiling = buildV2({
+    flags: 0x04,
+    payload: overCeilingPayload,
+  });
+  assert(
+    "v2 originalSize above type ceiling returns null",
+    decodeBitchat1Content(rumorFromBytes(overCeiling)) === null,
   );
 }
 

@@ -55,6 +55,9 @@ export function AddContactFromQrSheet({
     if (npub) {
       const existing = findContactByIdentifierValue(npub);
       if (existing) {
+        if (scanToken.trim().toLowerCase().startsWith(CONTACT_QR_PREFIX)) {
+          pinChatPeerBasicJson(existing.id);
+        }
         Alert.alert(
           t("contacts.qrAlreadySavedTitle"),
           t("contacts.qrAlreadySavedBody", { name: existing.name }),

@@ -27,6 +27,8 @@ import {
 import {
   ensureChatThread,
   findMessageByNostrEventId,
+  hasSeenChatWrap,
+  markChatWrapSeen,
   findMessageByPaymentId,
   findMessageByRequestId,
   findRecentInboundPaymentByAmount,
@@ -113,7 +115,7 @@ export async function ingestChatEnvelope(opts: {
     console.warn("[basic] chat ingest deferred (home tour open)", envelope.type);
     return false;
   }
-  if (findMessageByNostrEventId(wrapEventId)) return false;
+  if (hasSeenChatWrap(wrapEventId) || findMessageByNostrEventId(wrapEventId)) return false;
 
   const contactId = resolveContactId(peerPubkey, envelope.threadContactHint);
   if (!contactId) {
@@ -458,7 +460,9 @@ export async function ingestBitchat1(opts: {
     console.warn("[basic] bitchat1 ingest deferred (home tour open)");
     return false;
   }
-  if (findMessageByNostrEventId(opts.wrapEventId)) return false;
+  if (hasSeenChatWrap(opts.wrapEventId) || findMessageByNostrEventId(opts.wrapEventId)) {
+    return false;
+  }
   const decoded = decodeBitchat1Content(opts.content);
   if (!decoded) return false;
 
@@ -488,6 +492,7 @@ function ingestDecodedBitchat1(opts: {
 }): boolean {
   const { decoded, contactId, wrapEventId, createdAt } = opts;
   if (decoded.kind === "receipt" || decoded.kind === "verify" || decoded.kind === "ignored") {
+    markChatWrapSeen(wrapEventId);
     return true;
   }
   if (decoded.kind === "group") {
@@ -564,7 +569,9 @@ export async function ingestPlaintextRumor(opts: {
     console.warn("[basic] plaintext ingest deferred (home tour open)");
     return false;
   }
-  if (findMessageByNostrEventId(opts.wrapEventId)) return false;
+  if (hasSeenChatWrap(opts.wrapEventId) || findMessageByNostrEventId(opts.wrapEventId)) {
+    return false;
+  }
   const contactId = resolveContactId(opts.peerPubkey);
   if (!contactId) return false;
   ensureChatThread(contactId, opts.peerPubkey);
