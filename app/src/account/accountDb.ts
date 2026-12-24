@@ -240,6 +240,71 @@ function migrate(database: SQLite.SQLiteDatabase): void {
   } catch {
     /* already present */
   }
+
+  try {
+    database.execSync(
+      `ALTER TABLE chat_thread ADD COLUMN peer_format TEXT NOT NULL DEFAULT 'unknown'`,
+    );
+  } catch {
+    /* already present */
+  }
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN file_name TEXT`);
+  } catch {
+    /* already present */
+  }
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN mime_type TEXT`);
+  } catch {
+    /* already present */
+  }
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN file_size INTEGER`);
+  } catch {
+    /* already present */
+  }
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN attachment_id TEXT`);
+  } catch {
+    /* already present */
+  }
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN file_status TEXT`);
+  } catch {
+    /* already present */
+  }
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS chat_attachment (
+      id TEXT PRIMARY KEY NOT NULL,
+      message_id TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      sha256_hex TEXT NOT NULL,
+      bytes BLOB NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+  `);
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS chat_dm_relay_cache (
+      peer_pubkey TEXT PRIMARY KEY NOT NULL,
+      relays_json TEXT NOT NULL,
+      event_created_at INTEGER NOT NULL,
+      fetched_at INTEGER NOT NULL
+    );
+  `);
+  try {
+    database.execSync(`
+      UPDATE chat_thread
+      SET peer_format = 'basic_json'
+      WHERE peer_format = 'unknown'
+        AND EXISTS (
+          SELECT 1 FROM chat_message WHERE chat_message.contact_id = chat_thread.contact_id
+        );
+    `);
+  } catch {
+    /* backfill best-effort */
+  }
 }
 
 export function accountKvGet(networkId: ArkadeNetworkId, key: string): string | null {

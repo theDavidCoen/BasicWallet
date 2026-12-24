@@ -14,8 +14,12 @@ import { isValidArkAddress } from "@arkade-os/sdk";
 import type { RootNav, RootStackParamList } from "../navigation/types";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { sendPayRequest } from "../chat/chatActions";
+import { canSendPayJson } from "../chat/chatPeerFormat";
+import { useI18n } from "../i18n";
 import {
+  ensureChatThread,
   getChatMessage,
+  getChatThread,
   insertChatMessage,
   updateChatMessage,
 } from "../chat/chatStore";
@@ -51,6 +55,7 @@ export function ChatAmountScreen() {
   const navigation = useNavigation<RootNav>();
   const route = useRoute<RouteProp<RootStackParamList, "ChatAmount">>();
   const { contactId, mode } = route.params;
+  const { t } = useI18n();
   const contact = useMemo(() => getContact(contactId), [contactId]);
   const {
     fiatMode,
@@ -78,6 +83,16 @@ export function ChatAmountScreen() {
 
   const name = contact ? contactDisplayName(contact) : "Contact";
   const spendable = balance?.available ?? balanceSats;
+
+  useEffect(() => {
+    ensureChatThread(contactId);
+    const format = getChatThread(contactId)?.peerFormat ?? "unknown";
+    if (!canSendPayJson(format)) {
+      Alert.alert(t("chat.alertPayUnavailable"), t("chat.payBasicOnly"));
+      if (navigation.canGoBack()) navigation.goBack();
+      else navigation.navigate("ChatThread", { contactId });
+    }
+  }, [contactId, navigation, t]);
 
   useEffect(() => {
     if (!fiatMode) {
@@ -114,6 +129,12 @@ export function ChatAmountScreen() {
   const onChatRequestConfirm = useCallback(
     async (sats: number, meta?: { fiatDisplay?: number }) => {
       if (!contact || busy) return;
+      const format = getChatThread(contactId)?.peerFormat ?? "unknown";
+      if (!canSendPayJson(format)) {
+        Alert.alert(t("chat.alertPayUnavailable"), t("chat.payBasicOnly"));
+        if (navigation.canGoBack()) navigation.goBack();
+        return;
+      }
       setBusy(true);
       try {
         const preferredReceive = await ensurePreferredReceive();
@@ -200,6 +221,12 @@ export function ChatAmountScreen() {
   const onChatSendConfirm = useCallback(
     async (sats: number, meta?: { fiatDisplay?: number }) => {
       if (!contact || busy) return;
+      const format = getChatThread(contactId)?.peerFormat ?? "unknown";
+      if (!canSendPayJson(format)) {
+        Alert.alert(t("chat.alertPayUnavailable"), t("chat.payBasicOnly"));
+        if (navigation.canGoBack()) navigation.goBack();
+        return;
+      }
       const senderKind: ChatPaySenderKind =
         selectedWallet?.kind === "lightning" ? "lightning" : "arkade";
 

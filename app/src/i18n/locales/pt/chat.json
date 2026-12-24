@@ -127,5 +127,13 @@
   "noIdentityImport": "Importar nsec",
   "channelsTitle": "Canais / Mesh",
   "channelsComingSoonTitle": "Em breve",
-  "channelsComingSoonBody": "A mesh Bluetooth e os canais por localização chegarão em uma próxima atualização."
+  "channelsComingSoonBody": "A mesh Bluetooth e os canais por localização chegarão em uma próxima atualização.",
+  "fileFallbackName": "Arquivo",
+  "fileTapToDownload": "Toque para baixar",
+  "fileSavedInChat": "Salvo neste chat",
+  "fileDownloadFailed": "Não foi possível baixar o arquivo",
+  "fileTooLarge": "O arquivo é grande demais",
+  "groupUnsupported": "Mensagem de grupo recebida. Chats em grupo ainda não são suportados.",
+  "payBasicOnly": "Pay in Chat funciona apenas com contatos Basic.",
+  "alertPayUnavailable": "Pagamento indisponivel"
 }

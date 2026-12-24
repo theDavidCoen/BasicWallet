@@ -5,35 +5,20 @@
 import { SimplePool } from "nostr-tools/pool";
 import { wrapEvent } from "nostr-tools/nip17";
 import { getPublicKey } from "nostr-tools/pure";
-import { mergeNostrRelays, readBackupMeta } from "../nostr/backupPackage";
+import { HOME_RELAY_HINT } from "../notifications/config";
 import {
   hasNostrIdentity,
   loadNostrKeyPairForCrypto,
 } from "../nostr/identityStore";
-import { HOME_RELAY_HINT } from "../notifications/config";
+import { parseChatEnvelope } from "./chatEnvelope";
+import { canSendPayJson } from "./chatPeerFormat";
+import { resolveSendRelaySet } from "./chatRelays";
+import { getChatThread } from "./chatStore";
+import { findContactIdByPeerPubkey } from "./contactPeer";
+import { listContacts } from "../contacts/contactStore";
 import type { ChatEnvelope } from "./types";
 
 export const CHAT_GIFT_WRAP_KIND = 1059;
-
-/**
- * Relays for chat gift-wraps. Always include the home relay first so the
- * closed-app push sidecar (watching wss://relay.davidcoen.it) sees kind 1059.
- */
-async function resolveRelays(extra?: string[]): Promise<string[]> {
-  const meta = await readBackupMeta();
-  const merged = mergeNostrRelays([
-    HOME_RELAY_HINT,
-    ...(extra ?? []),
-    ...(meta?.relays ?? []),
-  ]);
-  if (!merged.some((u) => u.toLowerCase().includes("relay.davidcoen.it"))) {
-    return mergeNostrRelays([HOME_RELAY_HINT, ...merged]);
-  }
-  // Home first for publish race (α72 first-success).
-  const home = merged.find((u) => u.toLowerCase().includes("relay.davidcoen.it"));
-  if (!home) return merged;
-  return [home, ...merged.filter((u) => u !== home)];
-}
 
 export type PublishChatResult = {
   okRelays: string[];
@@ -41,24 +26,68 @@ export type PublishChatResult = {
   eventId: string;
 };
 
+function isPayEnvelopeType(type: string): boolean {
+  return (
+    type === "basic.wallet.chat.pay_request" ||
+    type === "basic.wallet.chat.pay_request_reply" ||
+    type === "basic.wallet.chat.pay_decline" ||
+    type === "basic.wallet.chat.payment_receipt"
+  );
+}
+
+function peerFormatForRecipient(recipientPubkeyHex: string) {
+  const contactId = findContactIdByPeerPubkey(
+    recipientPubkeyHex.toLowerCase(),
+    listContacts(),
+  );
+  if (!contactId) return "unknown" as const;
+  return getChatThread(contactId)?.peerFormat ?? "unknown";
+}
+
 /**
- * Publish a chat envelope signed with an explicit secret key (user or bot).
+ * Publish arbitrary rumor content as a recipient-only NIP-17 gift wrap.
  * Home relay must succeed first (closed-app push watches home only).
  */
-export async function publishChatEnvelopeWithSk(
-  sk: Uint8Array,
+export async function publishChatRumor(
   recipientPubkeyHex: string,
-  envelope: ChatEnvelope,
-  opts?: { relays?: string[]; senderPubkeyHex?: string },
+  rumorContent: string,
+  opts?: { relays?: string[]; senderPubkeyHex?: string; sk?: Uint8Array },
 ): Promise<PublishChatResult> {
-  const senderPubkey = (opts?.senderPubkeyHex ?? getPublicKey(sk)).toLowerCase();
+  // Bot publishes with an explicit sk and must keep sending Basic JSON.
+  if (!opts?.sk) {
+    const parsed = parseChatEnvelope(rumorContent);
+    if (parsed && (isPayEnvelopeType(parsed.type) || parsed.type === "basic.wallet.chat.text")) {
+      const format = peerFormatForRecipient(recipientPubkeyHex);
+      if (isPayEnvelopeType(parsed.type) && !canSendPayJson(format)) {
+        throw new Error("Pay in Chat is only available with Basic contacts.");
+      }
+      if (parsed.type === "basic.wallet.chat.text" && format !== "basic_json") {
+        throw new Error("Basic JSON text is only available with Basic contacts.");
+      }
+    }
+  }
+
+  let sk = opts?.sk;
+  let senderPubkey = opts?.senderPubkeyHex;
+  if (!sk) {
+    if (!(await hasNostrIdentity())) {
+      throw new Error("Create a Nostr identity before using Chat & Pay.");
+    }
+    const pair = await loadNostrKeyPairForCrypto();
+    if (!pair) throw new Error("No Nostr identity");
+    sk = pair.sk;
+    senderPubkey = pair.pubkey;
+  }
+  senderPubkey = (senderPubkey ?? getPublicKey(sk)).toLowerCase();
   const recipient = recipientPubkeyHex.toLowerCase();
   if (recipient === senderPubkey) {
     throw new Error("Cannot message yourself.");
   }
 
-  const wrap = wrapEvent(sk, { publicKey: recipient }, JSON.stringify(envelope));
-  const urls = await resolveRelays(opts?.relays);
+  const wrap = wrapEvent(sk, { publicKey: recipient }, rumorContent);
+  const urls = opts?.relays?.length
+    ? opts.relays
+    : await resolveSendRelaySet(recipient);
   const homeUrl =
     urls.find((u) => u.toLowerCase().includes("relay.davidcoen.it")) ?? HOME_RELAY_HINT;
   const pool = new SimplePool();
@@ -66,25 +95,27 @@ export async function publishChatEnvelopeWithSk(
   const failedRelays: { url: string; error: string }[] = [];
 
   try {
-    // Closed-app push watches home only. Require home OK before treating as sent;
-    // α72 first-success on public relays left the sidecar blind (2026-10-05 QA).
     const homePubs = pool.publish([homeUrl], wrap);
     const homeSettled = await Promise.allSettled(homePubs);
     const homeOk = homeSettled.some((r) => r.status === "fulfilled");
     if (homeOk) {
       okRelays.push(homeUrl);
     } else {
-      const err = homeSettled.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
+      const err = homeSettled.find((r) => r.status === "rejected") as
+        | PromiseRejectedResult
+        | undefined;
       failedRelays.push({
         url: homeUrl,
-        error: err?.reason instanceof Error ? err.reason.message : String(err?.reason ?? "home rejected"),
+        error:
+          err?.reason instanceof Error
+            ? err.reason.message
+            : String(err?.reason ?? "home rejected"),
       });
       throw new Error(
         `Publish failed on home relay (${homeUrl}): ${failedRelays[0]?.error ?? "unknown"}`,
       );
     }
 
-    // Fan-out to the rest (best-effort); do not block UX on public relays.
     const rest = urls.filter((u) => u !== homeUrl);
     if (rest.length) {
       const restPubs = pool.publish(rest, wrap);
@@ -114,19 +145,26 @@ export async function publishChatEnvelopeWithSk(
   return { okRelays, failedRelays, eventId: wrap.id };
 }
 
+/**
+ * Publish a chat envelope signed with an explicit secret key (user or bot).
+ */
+export async function publishChatEnvelopeWithSk(
+  sk: Uint8Array,
+  recipientPubkeyHex: string,
+  envelope: ChatEnvelope,
+  opts?: { relays?: string[]; senderPubkeyHex?: string },
+): Promise<PublishChatResult> {
+  return publishChatRumor(recipientPubkeyHex, JSON.stringify(envelope), {
+    relays: opts?.relays,
+    senderPubkeyHex: opts?.senderPubkeyHex,
+    sk,
+  });
+}
+
 export async function publishChatEnvelope(
   recipientPubkeyHex: string,
   envelope: ChatEnvelope,
   opts?: { relays?: string[] },
 ): Promise<PublishChatResult> {
-  if (!(await hasNostrIdentity())) {
-    throw new Error("Create a Nostr identity before using Chat & Pay.");
-  }
-  const pair = await loadNostrKeyPairForCrypto();
-  if (!pair) throw new Error("No Nostr identity");
-
-  return publishChatEnvelopeWithSk(pair.sk, recipientPubkeyHex, envelope, {
-    relays: opts?.relays,
-    senderPubkeyHex: pair.pubkey,
-  });
+  return publishChatRumor(recipientPubkeyHex, JSON.stringify(envelope), opts);
 }

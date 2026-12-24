@@ -20,6 +20,8 @@ import { Button, Caption, ScreenTitle } from "../ui";
 import { colors } from "../../theme/colors";
 import { fonts } from "../../theme/typography";
 import { sheetUi } from "../../theme/sheetUi";
+import { CONTACT_QR_PREFIX } from "../../contacts/contactQr";
+import { pinChatPeerBasicJson } from "../../chat/chatStore";
 
 export function AddContactFromQrSheet({
   open,
@@ -63,6 +65,9 @@ export function AddContactFromQrSheet({
     }
     try {
       upsertContact(draft);
+      if (scanToken.trim().toLowerCase().startsWith(CONTACT_QR_PREFIX)) {
+        pinChatPeerBasicJson(draft.id);
+      }
       Alert.alert(
         t("contacts.qrAddedTitle"),
         t("contacts.qrAddedBody", { name: contactDisplayName(draft) }),

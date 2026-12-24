@@ -61,7 +61,10 @@ async function handleBotWrap(ev: Event, botSk: Uint8Array, meta: BotMeta): Promi
     return;
   }
   if (!rumor?.content || typeof rumor.content !== "string") return;
-  if (!rumor.content.trimStart().startsWith("{")) return;
+  if (rumor.kind !== 14) return;
+  const trimmed = rumor.content.trimStart();
+  if (trimmed.startsWith("bitchat1:")) return;
+  if (!trimmed.startsWith("{")) return;
 
   const sender =
     typeof rumor.pubkey === "string" ? rumor.pubkey.toLowerCase() : "";
@@ -73,7 +76,7 @@ async function handleBotWrap(ev: Event, botSk: Uint8Array, meta: BotMeta): Promi
     return;
   }
 
-  const chat = parseChatEnvelope(rumor.content);
+  const chat = parseChatEnvelope(rumor.content.trimStart());
   if (!chat) return;
 
   if (chat.type === "basic.wallet.chat.text") {

@@ -38,6 +38,8 @@ import { ensureNostrIdentity, loadNostrKeyPairForCrypto } from "../nostr/identit
 import { uploadHomeBackupCipher } from "../nostr/homeServerWebdav";
 import { requireUserPresence } from "../security/userPresence";
 import { useI18n } from "../i18n";
+import { publishChatDmRelayList } from "../chat/chatRelays";
+import { restartContactShareWatchIfRelaysChanged } from "../contacts/contactShareWatch";
 import { colors } from "../theme/colors";
 import { useWallet } from "../wallet/WalletProvider";
 import { listWallets } from "../account/walletRegistry";
@@ -179,6 +181,8 @@ export function BackupRecapScreen() {
           passphrase: params.passphrase,
           relays,
         });
+        void publishChatDmRelayList();
+        void restartContactShareWatchIfRelaysChanged();
         try {
           const pub = await publishEncryptedBackupToRelays(meta.relays);
           await rememberPublishMeta(meta, pub);
@@ -202,6 +206,8 @@ export function BackupRecapScreen() {
           homeUser: creds.username,
           homePassword: creds.password,
         });
+        void publishChatDmRelayList();
+        void restartContactShareWatchIfRelaysChanged();
         void meta;
         try {
           const blob = await readCipherBlob();

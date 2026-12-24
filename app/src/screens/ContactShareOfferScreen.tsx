@@ -16,6 +16,9 @@ import {
   type ContactShareOffer,
 } from "../contacts/contactShareInbox";
 import { upsertContact } from "../contacts/contactStore";
+import { findContactIdByPeerPubkey, ensureInboundPeerContact } from "../chat/contactPeer";
+import { listContacts } from "../contacts/contactStore";
+import { pinChatPeerBasicJson } from "../chat/chatStore";
 import {
   contactDisplayName,
   contactInitials,
@@ -63,6 +66,10 @@ export function ContactShareOfferScreen() {
     try {
       const contact = sharedPayloadToContact(offer.contact);
       upsertContact(contact);
+      const senderId =
+        findContactIdByPeerPubkey(offer.fromPubkey, listContacts()) ??
+        ensureInboundPeerContact(offer.fromPubkey);
+      pinChatPeerBasicJson(senderId);
       await finishAndLeave();
     } catch (e) {
       setBusy(false);

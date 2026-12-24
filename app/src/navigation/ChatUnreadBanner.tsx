@@ -137,6 +137,12 @@ export function ChatUnreadBanner({
     void import("../agent/botWatch")
       .then((m) => m.queueBotWatchBoot())
       .catch(() => {});
+    void import("../chat/chatRelays")
+      .then((m) => m.publishChatDmRelayList())
+      .catch(() => {});
+    void import("../chat/chatBasicPeer")
+      .then((m) => m.republishKind0BasicMarker())
+      .catch(() => {});
     refresh();
     return subscribeChatStore(refresh);
   }, [hasWallet, refresh, homeTourOpen]);

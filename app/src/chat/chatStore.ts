@@ -3,16 +3,20 @@
  */
 
 import { getAccountDb } from "../account/accountDb";
+import { CURSOR_BOT_CONTACT_ID } from "../agent/botConstants";
 import type { ArkadeNetworkId } from "../config/network";
 import { getFocusedChatContactId } from "./chatThreadFocus";
 import {
   type ChatDirection,
+  type ChatFileStatus,
   type ChatMessage,
   type ChatMessageKind,
   type ChatMessageStatus,
+  type ChatPeerFormat,
   type ChatThread,
   newChatId,
 } from "./types";
+import { nextPeerFormat, type PeerFormatEvidence } from "./chatPeerFormat";
 
 const CHAT_NETWORK: ArkadeNetworkId = "mainnet";
 
@@ -28,6 +32,7 @@ type ThreadRow = {
   archived: number | null;
   created_at: number;
   updated_at: number;
+  peer_format: string | null;
 };
 
 type MessageRow = {
@@ -46,6 +51,11 @@ type MessageRow = {
   created_at: number;
   updated_at: number;
   pay_to_json: string | null;
+  file_name: string | null;
+  mime_type: string | null;
+  file_size: number | null;
+  attachment_id: string | null;
+  file_status: string | null;
 };
 
 type Listener = () => void;
@@ -66,6 +76,13 @@ function notify(): void {
   }
 }
 
+function parsePeerFormat(raw: string | null | undefined): ChatPeerFormat {
+  if (raw === "basic_json" || raw === "bitchat1" || raw === "plaintext" || raw === "unknown") {
+    return raw;
+  }
+  return "unknown";
+}
+
 function rowToThread(r: ThreadRow): ChatThread {
   return {
     contactId: r.contact_id,
@@ -75,6 +92,7 @@ function rowToThread(r: ThreadRow): ChatThread {
     archived: (r.archived ?? 0) !== 0,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
+    peerFormat: parsePeerFormat(r.peer_format),
   };
 }
 
@@ -95,7 +113,45 @@ function rowToMessage(r: MessageRow): ChatMessage {
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     payToJson: r.pay_to_json,
+    fileName: r.file_name ?? null,
+    mimeType: r.mime_type ?? null,
+    fileSize: r.file_size ?? null,
+    attachmentId: r.attachment_id ?? null,
+    fileStatus: (r.file_status as ChatFileStatus | null) ?? null,
   };
+}
+
+function forceBotBasic(contactId: string, thread: ChatThread): ChatThread {
+  if (contactId !== CURSOR_BOT_CONTACT_ID) return thread;
+  if (thread.peerFormat === "basic_json") return thread;
+  db().runSync(
+    `UPDATE chat_thread SET peer_format = 'basic_json', updated_at = ? WHERE contact_id = ?`,
+    [Date.now(), contactId],
+  );
+  return { ...thread, peerFormat: "basic_json" };
+}
+
+export function setChatPeerFormat(contactId: string, format: ChatPeerFormat): void {
+  ensureChatThread(contactId);
+  db().runSync(
+    `UPDATE chat_thread SET peer_format = ?, updated_at = ? WHERE contact_id = ?`,
+    [format, Date.now(), contactId],
+  );
+  notify();
+}
+
+export function applyChatPeerEvidence(
+  contactId: string,
+  evidence: PeerFormatEvidence,
+): ChatPeerFormat {
+  const thread = ensureChatThread(contactId);
+  const next = nextPeerFormat(thread.peerFormat, evidence);
+  if (next !== thread.peerFormat) setChatPeerFormat(contactId, next);
+  return next;
+}
+
+export function pinChatPeerBasicJson(contactId: string): void {
+  applyChatPeerEvidence(contactId, "basic_json");
 }
 
 export function ensureChatThread(
@@ -115,18 +171,20 @@ export function ensureChatThread(
         [peerPubkey.toLowerCase(), now, contactId],
       );
       notify();
-      return {
+      return forceBotBasic(contactId, {
         ...rowToThread(existing),
         peerPubkey: peerPubkey.toLowerCase(),
         updatedAt: now,
-      };
+      });
     }
-    return rowToThread(existing);
+    return forceBotBasic(contactId, rowToThread(existing));
   }
+  const initialFormat: ChatPeerFormat =
+    contactId === CURSOR_BOT_CONTACT_ID ? "basic_json" : "unknown";
   database.runSync(
-    `INSERT INTO chat_thread (contact_id, peer_pubkey, last_message_at, unread_count, archived, created_at, updated_at)
-     VALUES (?, ?, NULL, 0, 0, ?, ?)`,
-    [contactId, peerPubkey?.toLowerCase() ?? null, now, now],
+    `INSERT INTO chat_thread (contact_id, peer_pubkey, last_message_at, unread_count, archived, created_at, updated_at, peer_format)
+     VALUES (?, ?, NULL, 0, 0, ?, ?, ?)`,
+    [contactId, peerPubkey?.toLowerCase() ?? null, now, now, initialFormat],
   );
   notify();
   return {
@@ -137,6 +195,7 @@ export function ensureChatThread(
     archived: false,
     createdAt: now,
     updatedAt: now,
+    peerFormat: initialFormat,
   };
 }
 
@@ -172,7 +231,7 @@ export function getChatThread(contactId: string): ChatThread | null {
     `SELECT * FROM chat_thread WHERE contact_id = ?`,
     [contactId],
   );
-  return row ? rowToThread(row) : null;
+  return row ? forceBotBasic(contactId, rowToThread(row)) : null;
 }
 
 export function listChatMessages(contactId: string, limit = 200): ChatMessage[] {
@@ -360,6 +419,11 @@ export type InsertChatMessageInput = {
   nostrEventId?: string | null;
   createdAt?: number;
   payToJson?: string | null;
+  fileName?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+  attachmentId?: string | null;
+  fileStatus?: ChatFileStatus | null;
   bumpUnread?: boolean;
 };
 
@@ -375,8 +439,9 @@ export function insertChatMessage(input: InsertChatMessageInput): ChatMessage {
   db().runSync(
     `INSERT INTO chat_message (
       id, contact_id, kind, direction, body_text, amount_sats, fiat_caption, memo,
-      status, request_id, payment_id, nostr_event_id, created_at, updated_at, pay_to_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      status, request_id, payment_id, nostr_event_id, created_at, updated_at, pay_to_json,
+      file_name, mime_type, file_size, attachment_id, file_status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       input.contactId,
@@ -393,6 +458,11 @@ export function insertChatMessage(input: InsertChatMessageInput): ChatMessage {
       createdAt,
       now,
       input.payToJson ?? null,
+      input.fileName ?? null,
+      input.mimeType ?? null,
+      input.fileSize ?? null,
+      input.attachmentId ?? null,
+      input.fileStatus ?? null,
     ],
   );
   // Do not bump unread for the thread the user is currently reading.
@@ -426,6 +496,11 @@ export function updateChatMessage(
     paymentId: string | null;
     nostrEventId: string | null;
     payToJson: string | null;
+    fileName: string | null;
+    mimeType: string | null;
+    fileSize: number | null;
+    attachmentId: string | null;
+    fileStatus: ChatFileStatus | null;
   }>,
 ): ChatMessage | null {
   const existing = getChatMessage(id);
@@ -441,11 +516,17 @@ export function updateChatMessage(
     nostrEventId:
       patch.nostrEventId !== undefined ? patch.nostrEventId : existing.nostrEventId,
     payToJson: patch.payToJson !== undefined ? patch.payToJson : existing.payToJson,
+    fileName: patch.fileName !== undefined ? patch.fileName : existing.fileName,
+    mimeType: patch.mimeType !== undefined ? patch.mimeType : existing.mimeType,
+    fileSize: patch.fileSize !== undefined ? patch.fileSize : existing.fileSize,
+    attachmentId: patch.attachmentId !== undefined ? patch.attachmentId : existing.attachmentId,
+    fileStatus: patch.fileStatus !== undefined ? patch.fileStatus : existing.fileStatus,
   };
   db().runSync(
     `UPDATE chat_message SET
       body_text = ?, amount_sats = ?, fiat_caption = ?, memo = ?, status = ?,
-      payment_id = ?, nostr_event_id = ?, pay_to_json = ?, updated_at = ?
+      payment_id = ?, nostr_event_id = ?, pay_to_json = ?, updated_at = ?,
+      file_name = ?, mime_type = ?, file_size = ?, attachment_id = ?, file_status = ?
      WHERE id = ?`,
     [
       next.bodyText,
@@ -457,6 +538,11 @@ export function updateChatMessage(
       next.nostrEventId,
       next.payToJson,
       now,
+      next.fileName,
+      next.mimeType,
+      next.fileSize,
+      next.attachmentId,
+      next.fileStatus,
       id,
     ],
   );
@@ -520,7 +606,7 @@ export function summarizeUnreadChatActivity(): UnreadChatSummary {
       [t.contactId, limit],
     );
     for (const r of rows) {
-      if (r.kind === "text") hasText = true;
+      if (r.kind === "text" || r.kind === "file") hasText = true;
       if (r.kind === "request") hasPaymentRequest = true;
     }
   }
@@ -572,6 +658,14 @@ export function enqueueChatOutbox(input: {
   return id;
 }
 
+export function countChatOutboxForMessage(localMessageId: string): number {
+  const row = db().getFirstSync<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM chat_outbox WHERE local_message_id = ?`,
+    [localMessageId],
+  );
+  return row?.n ?? 0;
+}
+
 export function listDueChatOutbox(now = Date.now()): ChatOutboxItem[] {
   const rows = db().getAllSync<{
     id: string;
@@ -621,6 +715,17 @@ export function bumpChatOutboxFailure(id: string, error: string): void {
  * Clear messages + outbox for a contact but keep the thread row (and contact).
  * Used by Ask Cursor `/new` so the bot contact stays in hub.
  */
+function deleteAttachmentsForContact(contactId: string): void {
+  try {
+    db().runSync(
+      `DELETE FROM chat_attachment WHERE message_id IN (SELECT id FROM chat_message WHERE contact_id = ?)`,
+      [contactId],
+    );
+  } catch {
+    /* */
+  }
+}
+
 export function clearChatMessagesLocal(contactId: string): void {
   if (!contactId) return;
   const database = db();
@@ -629,6 +734,7 @@ export function clearChatMessagesLocal(contactId: string): void {
   } catch {
     /* */
   }
+  deleteAttachmentsForContact(contactId);
   try {
     database.runSync(`DELETE FROM chat_message WHERE contact_id = ?`, [contactId]);
   } catch {
@@ -654,6 +760,7 @@ export function deleteChatThreadLocal(contactId: string): void {
   } catch {
     /* */
   }
+  deleteAttachmentsForContact(contactId);
   try {
     database.runSync(`DELETE FROM chat_message WHERE contact_id = ?`, [contactId]);
   } catch {

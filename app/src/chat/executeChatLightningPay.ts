@@ -29,6 +29,7 @@ import {
 } from "./chatStore";
 import { publishPaymentReceipt } from "./chatActions";
 import { newChatId } from "./types";
+import { assertBasicJsonPeer } from "./chatActions";
 
 export type ChatLightningPayHooks = {
   /** Required for Arkade corridor; omit for LNDhub. */
@@ -56,6 +57,7 @@ export async function executeChatLightningPay(opts: {
   hooks: ChatLightningPayHooks;
   signal?: AbortSignal;
 }): Promise<{ swapId: string; paymentId: string }> {
+  assertBasicJsonPeer(opts.contactId);
   const amount = Math.floor(opts.amountSats);
   if (!(amount > 0)) throw new Error("Enter a positive amount.");
   const invoice = normalizeBolt11(opts.bolt11);

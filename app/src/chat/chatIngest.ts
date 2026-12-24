@@ -33,6 +33,7 @@ import {
   insertChatMessage,
   markPayRequestPaid,
   updateChatMessage,
+  applyChatPeerEvidence,
 } from "./chatStore";
 import { freezeFiatCaptionFromSats } from "./formatChatAmount";
 import { buildPayToJson } from "./payToJson";
@@ -42,6 +43,21 @@ import {
   getBotChatIgnoreBeforeMs,
   hydrateBotChatIgnoreBefore,
 } from "../agent/botIdentity";
+import {
+  decodeBitchat1Content,
+  packetTimestampOrNow,
+  type Bitchat1Decoded,
+} from "./bitchat1Codec";
+import {
+  capUnicodeCodePoints,
+} from "./chatPeerFormat";
+import {
+  containsRemoteMediaMarker,
+  parseRemoteMediaMarker,
+  redactRemoteMediaMarkers,
+} from "./chatMediaMarker";
+import { insertChatAttachment } from "./chatAttachmentStore";
+import { t } from "../i18n";
 
 function resolveContactId(
   peerPubkey: string,
@@ -125,15 +141,23 @@ export async function ingestChatEnvelope(opts: {
   }
 
   ensureChatThread(contactId, peerPubkey);
+  applyChatPeerEvidence(contactId, "basic_json");
   const sentAt = envelope.sentAt || Date.now();
 
   switch (envelope.type) {
     case "basic.wallet.chat.text": {
+      const stored = redactAndMaybeFile({
+        contactId,
+        content: envelope.body,
+        wrapEventId,
+        createdAt: sentAt,
+      });
+      if (stored) return true;
       insertChatMessage({
         contactId,
         kind: "text",
         direction: "in",
-        bodyText: envelope.body,
+        bodyText: redactRemoteMediaMarkers(envelope.body),
         status: "sent",
         nostrEventId: wrapEventId,
         createdAt: sentAt,
@@ -362,4 +386,208 @@ export async function ingestChatEnvelope(opts: {
     default:
       return false;
   }
+}
+
+function rumorTimestampMs(opts: {
+  rumorCreatedAtSec?: number;
+  packetTimestampMs?: number;
+}): number {
+  if (typeof opts.rumorCreatedAtSec === "number" && opts.rumorCreatedAtSec > 0) {
+    return opts.rumorCreatedAtSec * 1000;
+  }
+  if (typeof opts.packetTimestampMs === "number") {
+    return packetTimestampOrNow(opts.packetTimestampMs);
+  }
+  return Date.now();
+}
+
+function redactAndMaybeFile(opts: {
+  contactId: string;
+  content: string;
+  wrapEventId: string;
+  createdAt: number;
+}): boolean {
+  const trimmed = opts.content.trim();
+  const marker = parseRemoteMediaMarker(trimmed);
+  if (marker && trimmed === opts.content.trim() && containsRemoteMediaMarker(trimmed)) {
+    const local = insertChatMessage({
+      contactId: opts.contactId,
+      kind: "file",
+      direction: "in",
+      bodyText: marker.n,
+      status: "sent",
+      nostrEventId: opts.wrapEventId,
+      createdAt: opts.createdAt,
+      fileName: marker.n,
+      mimeType: marker.m,
+      fileSize: marker.s,
+      fileStatus: "pending",
+      bumpUnread: true,
+    });
+    const metaBytes = new TextEncoder().encode(
+      JSON.stringify({
+        v: 1,
+        u: marker.u,
+        k: Array.from(marker.k),
+        h: marker.h,
+        p: marker.p,
+        m: marker.m,
+        n: marker.n,
+        s: marker.s,
+      }),
+    );
+    const att = insertChatAttachment({
+      messageId: local.id,
+      fileName: marker.n,
+      mimeType: marker.m,
+      bytes: metaBytes,
+    });
+    updateChatMessage(local.id, { attachmentId: att.id });
+    return true;
+  }
+  return false;
+}
+
+export async function ingestBitchat1(opts: {
+  content: string;
+  peerPubkey: string;
+  wrapEventId: string;
+  rumorCreatedAtSec?: number;
+}): Promise<boolean> {
+  if (isHomeTourUiOpen()) {
+    console.warn("[basic] bitchat1 ingest deferred (home tour open)");
+    return false;
+  }
+  if (findMessageByNostrEventId(opts.wrapEventId)) return false;
+  const decoded = decodeBitchat1Content(opts.content);
+  if (!decoded) return false;
+
+  const contactId = resolveContactId(opts.peerPubkey);
+  if (!contactId) return false;
+  ensureChatThread(contactId, opts.peerPubkey);
+  applyChatPeerEvidence(contactId, "bitchat1");
+
+  const createdAt = rumorTimestampMs({
+    rumorCreatedAtSec: opts.rumorCreatedAtSec,
+    packetTimestampMs: decoded.timestampMs,
+  });
+
+  return ingestDecodedBitchat1({
+    decoded,
+    contactId,
+    wrapEventId: opts.wrapEventId,
+    createdAt,
+  });
+}
+
+function ingestDecodedBitchat1(opts: {
+  decoded: Bitchat1Decoded;
+  contactId: string;
+  wrapEventId: string;
+  createdAt: number;
+}): boolean {
+  const { decoded, contactId, wrapEventId, createdAt } = opts;
+  if (decoded.kind === "receipt" || decoded.kind === "verify" || decoded.kind === "ignored") {
+    return true;
+  }
+  if (decoded.kind === "group") {
+    insertChatMessage({
+      contactId,
+      kind: "system",
+      direction: "in",
+      bodyText: t("chat.groupUnsupported"),
+      status: "sent",
+      nostrEventId: wrapEventId,
+      createdAt,
+      bumpUnread: true,
+    });
+    return true;
+  }
+  if (decoded.kind === "file") {
+    const local = insertChatMessage({
+      contactId,
+      kind: "file",
+      direction: "in",
+      bodyText: decoded.fileName,
+      status: "sent",
+      nostrEventId: wrapEventId,
+      createdAt,
+      fileName: decoded.fileName,
+      mimeType: decoded.mimeType,
+      fileSize: decoded.bytes.length,
+      fileStatus: "ready",
+      bumpUnread: true,
+    });
+    const att = insertChatAttachment({
+      messageId: local.id,
+      fileName: decoded.fileName,
+      mimeType: decoded.mimeType,
+      bytes: decoded.bytes,
+    });
+    updateChatMessage(local.id, { attachmentId: att.id });
+    return true;
+  }
+  if (decoded.kind === "private_message") {
+    if (redactAndMaybeFile({
+      contactId,
+      content: decoded.content,
+      wrapEventId,
+      createdAt,
+    })) {
+      return true;
+    }
+    insertChatMessage({
+      contactId,
+      kind: "text",
+      direction: "in",
+      bodyText: capUnicodeCodePoints(
+        redactRemoteMediaMarkers(decoded.content),
+        2000,
+      ),
+      status: "sent",
+      nostrEventId: wrapEventId,
+      createdAt,
+      bumpUnread: true,
+    });
+    return true;
+  }
+  return false;
+}
+
+export async function ingestPlaintextRumor(opts: {
+  content: string;
+  peerPubkey: string;
+  wrapEventId: string;
+  rumorCreatedAtSec?: number;
+}): Promise<boolean> {
+  if (isHomeTourUiOpen()) {
+    console.warn("[basic] plaintext ingest deferred (home tour open)");
+    return false;
+  }
+  if (findMessageByNostrEventId(opts.wrapEventId)) return false;
+  const contactId = resolveContactId(opts.peerPubkey);
+  if (!contactId) return false;
+  ensureChatThread(contactId, opts.peerPubkey);
+  applyChatPeerEvidence(contactId, "plaintext");
+  const createdAt = rumorTimestampMs({ rumorCreatedAtSec: opts.rumorCreatedAtSec });
+  const trimmed = opts.content.trim();
+  if (redactAndMaybeFile({
+    contactId,
+    content: trimmed,
+    wrapEventId: opts.wrapEventId,
+    createdAt,
+  })) {
+    return true;
+  }
+  insertChatMessage({
+    contactId,
+    kind: "text",
+    direction: "in",
+    bodyText: capUnicodeCodePoints(redactRemoteMediaMarkers(trimmed), 2000),
+    status: "sent",
+    nostrEventId: opts.wrapEventId,
+    createdAt,
+    bumpUnread: true,
+  });
+  return true;
 }

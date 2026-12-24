@@ -9,16 +9,23 @@ import { AppState, type AppStateStatus } from "react-native";
 import { SimplePool, type SubCloser } from "nostr-tools/pool";
 import { unwrapEvent } from "nostr-tools/nip17";
 import type { Event } from "nostr-tools/core";
-import { mergeNostrRelays, readBackupMeta } from "../nostr/backupPackage";
-import { hasNostrIdentity, loadNostrKeyPairForCrypto } from "../nostr/identityStore";
 import {
   CONTACT_SHARE_KIND,
   parseContactShareMessage,
 } from "./contactShare";
 import { enqueueContactShareOffer } from "./contactShareInbox";
 import { parseChatEnvelope } from "../chat/chatEnvelope";
-import { ingestChatEnvelope } from "../chat/chatIngest";
+import { ingestChatEnvelope, ingestBitchat1, ingestPlaintextRumor } from "../chat/chatIngest";
 import { flushChatOutbox } from "../chat/chatActions";
+import { classifyChatRumor } from "../chat/chatRumor";
+import { isGeohashLocationRumor, shouldDropBotThreadRumor } from "../chat/chatPeerFormat";
+import { isHomeTourUiOpen } from "../home/homeTour";
+import { CURSOR_BOT_CONTACT_ID } from "../agent/botConstants";
+import { readBotMeta } from "../agent/botIdentity";
+import { findContactIdByPeerPubkey } from "../chat/contactPeer";
+import { listContacts } from "./contactStore";
+import { resolveChatRelaySet, noteChatRelaySet } from "../chat/chatRelays";
+import { loadNostrKeyPairForCrypto, hasNostrIdentity } from "../nostr/identityStore";
 
 /** Debounce catch-up so resume / boot / rapid focus do not hammer relays. */
 const CATCH_UP_MIN_MS = 30_000;
@@ -29,8 +36,7 @@ const CATCH_UP_LIMIT = 32;
 const CATCH_UP_MAX_WAIT_MS = 1_500;
 
 async function resolveRelays(): Promise<string[]> {
-  const meta = await readBackupMeta();
-  return mergeNostrRelays(meta?.relays);
+  return resolveChatRelaySet();
 }
 
 type WatchState = {
@@ -45,7 +51,7 @@ let lastCatchUpAt = 0;
 let appStateBound = false;
 let catchUpInFlight: Promise<void> | null = null;
 
-async function handleWrap(ev: Event, sk: Uint8Array): Promise<void> {
+async function handleWrap(ev: Event, sk: Uint8Array, ourPubkey: string): Promise<void> {
   if (ev.kind !== CONTACT_SHARE_KIND) return;
   let rumor;
   try {
@@ -54,28 +60,78 @@ async function handleWrap(ev: Event, sk: Uint8Array): Promise<void> {
     return;
   }
   if (!rumor?.content || typeof rumor.content !== "string") return;
-  // Skip obvious non-JSON chat DMs quickly
-  if (!rumor.content.trimStart().startsWith("{")) return;
+  if (rumor.kind !== 14) return;
+  if (isGeohashLocationRumor(rumor)) return;
 
-  const chat = parseChatEnvelope(rumor.content);
-  if (chat) {
-    const peer =
-      typeof rumor.pubkey === "string" ? rumor.pubkey.toLowerCase() : "";
-    if (peer) {
-      await ingestChatEnvelope({
-        envelope: chat,
-        peerPubkey: peer,
-        wrapEventId: ev.id,
-        wrapCreatedAtSec:
-          typeof ev.created_at === "number" ? ev.created_at : undefined,
-      });
-    }
+  const peer =
+    typeof rumor.pubkey === "string" ? rumor.pubkey.toLowerCase() : "";
+  if (!/^[0-9a-f]{64}$/.test(peer)) return;
+  if (peer === ourPubkey.toLowerCase()) return;
+
+  if (isHomeTourUiOpen()) return;
+
+  const classification = classifyChatRumor(rumor.content);
+  let botPubkey: string | null = null;
+  try {
+    const meta = await readBotMeta();
+    botPubkey = meta?.botPubkey ?? null;
+  } catch {
+    botPubkey = null;
+  }
+  const contactId = findContactIdByPeerPubkey(peer, listContacts());
+  if (
+    shouldDropBotThreadRumor({
+      contactId,
+      senderPubkey: peer,
+      botContactId: CURSOR_BOT_CONTACT_ID,
+      botPubkey,
+      classification,
+    })
+  ) {
     return;
   }
 
-  const msg = parseContactShareMessage(rumor.content);
-  if (!msg) return;
-  await enqueueContactShareOffer(ev.id, msg);
+  const rumorCreatedAtSec =
+    typeof rumor.created_at === "number" ? rumor.created_at : undefined;
+
+  if (classification === "basic_json") {
+    const chat = parseChatEnvelope(rumor.content.trimStart());
+    if (!chat) return;
+    await ingestChatEnvelope({
+      envelope: chat,
+      peerPubkey: peer,
+      wrapEventId: ev.id,
+      wrapCreatedAtSec:
+        typeof ev.created_at === "number" ? ev.created_at : undefined,
+    });
+    return;
+  }
+
+  if (classification === "other_json") {
+    const msg = parseContactShareMessage(rumor.content.trimStart());
+    if (!msg) return;
+    await enqueueContactShareOffer(ev.id, msg);
+    return;
+  }
+
+  if (classification === "bitchat1") {
+    await ingestBitchat1({
+      content: rumor.content,
+      peerPubkey: peer,
+      wrapEventId: ev.id,
+      rumorCreatedAtSec,
+    });
+    return;
+  }
+
+  if (classification === "plaintext") {
+    await ingestPlaintextRumor({
+      content: rumor.content.trimStart(),
+      peerPubkey: peer,
+      wrapEventId: ev.id,
+      rumorCreatedAtSec,
+    });
+  }
 }
 
 /**
@@ -91,6 +147,7 @@ export function startContactShareWatch(): void {
       if (!pair) return;
 
       const urls = await resolveRelays();
+      noteChatRelaySet(urls);
       const pool = new SimplePool({ enableReconnect: true });
       const since = Math.floor(Date.now() / 1000) - 60 * 60 * 24 * 7; // 7d lookback
       const closer = pool.subscribe(
@@ -102,7 +159,7 @@ export function startContactShareWatch(): void {
         },
         {
           onevent: (ev) => {
-            void handleWrap(ev, pair.sk);
+            void handleWrap(ev, pair.sk, pair.pubkey);
           },
         },
       );
@@ -158,7 +215,6 @@ export async function catchUpContactShares(opts?: { force?: boolean }): Promise<
       };
 
       try {
-        // Parallel per-relay — sequential maxWait×N stalled Xiaomi JS (α71).
         const batches = await Promise.all(
           urls.map(async (url) => {
             try {
@@ -176,7 +232,7 @@ export async function catchUpContactShares(opts?: { force?: boolean }): Promise<
           for (const ev of events) {
             if (!ev?.id || seen.has(ev.id)) continue;
             seen.add(ev.id);
-            await handleWrap(ev, pair.sk);
+            await handleWrap(ev, pair.sk, pair.pubkey);
           }
         }
       } finally {
@@ -203,11 +259,7 @@ export async function catchUpGiftWrapByEventId(eventId: string): Promise<void> {
     if (!(await hasNostrIdentity())) return;
     const pair = await loadNostrKeyPairForCrypto();
     if (!pair) return;
-    const meta = await readBackupMeta();
-    const urls = mergeNostrRelays([
-      "wss://relay.davidcoen.it",
-      ...(meta?.relays ?? []),
-    ]);
+    const urls = await resolveChatRelaySet();
     const pool = new SimplePool();
     try {
       const batches = await Promise.all(
@@ -221,7 +273,7 @@ export async function catchUpGiftWrapByEventId(eventId: string): Promise<void> {
       );
       for (const events of batches) {
         for (const ev of events) {
-          if (ev?.id === id) await handleWrap(ev, pair.sk);
+          if (ev?.id === id) await handleWrap(ev, pair.sk, pair.pubkey);
         }
       }
     } finally {
@@ -238,6 +290,13 @@ export function resumeContactShareWatch(): void {
   startContactShareWatch();
   void catchUpContactShares();
   void flushChatOutbox();
+}
+
+export async function restartContactShareWatchIfRelaysChanged(): Promise<void> {
+  const urls = await resolveChatRelaySet();
+  if (noteChatRelaySet(urls) || (state && state.urls.join(",") !== urls.join(","))) {
+    resumeContactShareWatch();
+  }
 }
 
 function bindAppStateResume(): void {

@@ -42,6 +42,8 @@ import {
   persistBackupPassphrase,
 } from "../nostr/backupSync";
 import { hasMnemonic, loadMnemonicForCrypto, storeMnemonic } from "../security/mnemonicStore";
+import { publishChatDmRelayList } from "../chat/chatRelays";
+import { restartContactShareWatchIfRelaysChanged } from "../contacts/contactShareWatch";
 import {
   clearBackupReminder,
   setBackupReminderPending,
@@ -289,6 +291,8 @@ export async function applyPairLoginPackage(pkg: PairLoginPackage): Promise<Appl
       homeUser: pkg.backupArm.homeUser,
       homePassword: pkg.backupArm.homePassword,
     });
+    void publishChatDmRelayList();
+    void restartContactShareWatchIfRelaysChanged();
     // Fully armed: never show post-pair passphrase banner.
     await clearBackupPassphraseNeededAfterPair();
     await clearBackupReminder();
