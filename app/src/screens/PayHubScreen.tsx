@@ -61,14 +61,15 @@ type ChatFilter = "all" | "direct" | "groups" | "mesh";
 function NostrIdentity({ size = 22 }: { size?: number }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" accessibilityElementsHidden>
-      <Circle cx={12} cy={12} r={9} stroke={colors.fg} strokeWidth={1.5} fill="none" />
       <Path
-        d="M8 10c1.2-1.5 2.6-2 4-2s2.8.5 4 2M9 14c.8 1 1.8 1.5 3 1.5s2.2-.5 3-1.5"
+        d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"
         stroke={colors.fg}
-        strokeWidth={1.5}
+        strokeWidth={1.7}
         strokeLinecap="round"
+        strokeLinejoin="round"
         fill="none"
       />
+      <Circle cx={16.5} cy={7.5} r={0.8} fill={colors.fg} />
     </Svg>
   );
 }
@@ -77,15 +78,20 @@ function Settings({ size = 22 }: { size?: number }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" accessibilityElementsHidden>
       <Path
-        d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"
+        d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
         stroke={colors.fg}
-        strokeWidth={1.5}
+        strokeWidth={1.7}
+        strokeLinecap="round"
+        strokeLinejoin="round"
         fill="none"
       />
-      <Path
-        d="M19.2 12a7.4 7.4 0 0 0-.1-1l2-1.4-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1L14.6 4h-5.2L8 5.2a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.4a7.4 7.4 0 0 0 0 2l-2 1.4 2 3.4 2.4-1c.5.4 1.1.7 1.7 1L9.4 20h5.2l.3-2.2c.6-.3 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.4c.1-.3.1-.7.1-1Z"
+      <Circle
+        cx={12}
+        cy={12}
+        r={3}
         stroke={colors.fg}
-        strokeWidth={1.2}
+        strokeWidth={1.7}
+        strokeLinecap="round"
         strokeLinejoin="round"
         fill="none"
       />
@@ -428,12 +434,24 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
 
         <View style={styles.transportRow}>
           <View style={styles.transportPill}>
-            <Text style={[styles.transportText, identityPresent && styles.transportOn]}>
+            <View
+              style={[
+                styles.transportDot,
+                identityPresent === true ? styles.transportDotOn : styles.transportDotOff,
+              ]}
+            />
+            <Text
+              style={[styles.transportText, identityPresent === true && styles.transportOn]}
+              numberOfLines={1}
+            >
               {nostrTransportLabel}
             </Text>
           </View>
           <View style={styles.transportPill}>
-            <Text style={styles.transportTextMuted}>{t("chat.transportMeshInactive")}</Text>
+            <View style={[styles.transportDot, styles.transportDotOff]} />
+            <Text style={styles.transportTextMuted} numberOfLines={1}>
+              {t("chat.transportMeshInactive")}
+            </Text>
           </View>
         </View>
 
@@ -722,28 +740,44 @@ const styles = StyleSheet.create({
   },
   transportRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
     gap: 8,
     marginTop: 4,
     marginBottom: 12,
   },
   transportPill: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    backgroundColor: colors.card,
+    borderColor: "#333333",
+    backgroundColor: "#141414",
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  transportDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    marginRight: 7,
+  },
+  transportDotOn: {
+    backgroundColor: "#7DCEA0",
+  },
+  transportDotOff: {
+    backgroundColor: "#666666",
   },
   transportText: {
     fontFamily: fonts.regular,
     fontSize: 11,
     color: colors.caption,
+    flexShrink: 1,
   },
   transportTextMuted: {
     fontFamily: fonts.regular,
     fontSize: 11,
     color: colors.hint,
+    flexShrink: 1,
   },
   transportOn: {
     color: colors.fg,
@@ -815,7 +849,7 @@ const styles = StyleSheet.create({
     right: 16,
     width: FAB_SIZE,
     height: FAB_SIZE,
-    borderRadius: FAB_SIZE / 2,
+    borderRadius: 14,
     backgroundColor: colors.fg,
     alignItems: "center",
     justifyContent: "center",
@@ -910,12 +944,12 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   botAvatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 8,
+    width: 44,
+    height: 44,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: colors.fg,
-    backgroundColor: colors.card,
+    borderColor: "#555555",
+    backgroundColor: "#141414",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -989,14 +1023,15 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomColor: "#1F1F1F",
   },
   avatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: "#555555",
+    backgroundColor: "#141414",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1008,7 +1043,7 @@ const styles = StyleSheet.create({
   rowMeta: { flex: 1, minWidth: 0 },
   rowName: {
     fontFamily: "JetBrainsMono_700Bold",
-    fontSize: 14,
+    fontSize: 15,
     color: colors.fg,
   },
   rowSub: {
