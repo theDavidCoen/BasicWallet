@@ -3,7 +3,7 @@
  */
 
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
-import { startTransition, useCallback, useEffect, useState } from "react";
+import { startTransition, useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -14,6 +14,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 import type { RootNav } from "../navigation/types";
 import { ScreenChrome } from "../components/ScreenChrome";
@@ -163,7 +164,9 @@ const FILTER_LABEL_KEYS: Record<ChatFilter, string> = {
 
 export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolean }) {
   const navigation = useNavigation<RootNav>();
+  const insets = useSafeAreaInsets();
   const { t, locale } = useI18n();
+  const identityReadMountedRef = useRef(true);
   const suggestionChips = suggestionChipsFor(locale);
   const [filter, setFilter] = useState<ChatFilter>("all");
   const [identityPresent, setIdentityPresent] = useState<boolean | null>(null);
@@ -184,7 +187,15 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const [showNotifOffBadge, setShowNotifOffBadge] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
 
-  const fabBottom = bannerStackHeight > 0 ? bannerStackHeight + FAB_GAP : FAB_GAP;
+  // Banner card sits Math.max(insets.bottom, 12) + 8 above screen bottom (§6.4); pane bottom is tab bar top.
+  const bannerLiftInPane =
+    bannerStackHeight > 0 ? Math.max(insets.bottom, 12) + 8 - insets.bottom : 0;
+  const bannerTopFromContentBottom =
+    bannerStackHeight > 0 ? bannerStackHeight + bannerLiftInPane : 0;
+  const fabBottom =
+    bannerTopFromContentBottom === 0
+      ? FAB_GAP
+      : bannerTopFromContentBottom + FAB_GAP;
   const listBottomPadding = fabBottom + FAB_SIZE + FAB_GAP;
 
   const reload = useCallback(() => {
@@ -197,9 +208,16 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
     });
   }, []);
 
+  useEffect(() => {
+    identityReadMountedRef.current = true;
+    return () => {
+      identityReadMountedRef.current = false;
+    };
+  }, []);
+
   const readIdentity = useCallback(() => {
     void hasNostrIdentity().then((ok) => {
-      setIdentityPresent(ok);
+      if (identityReadMountedRef.current) setIdentityPresent(ok);
     });
   }, []);
 
