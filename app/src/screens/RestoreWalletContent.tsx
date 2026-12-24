@@ -38,6 +38,8 @@ import { homeCredsHaveAuth } from "../nostr/homeServerCreds";
 import { importAndStoreNsec, loadNostrKeyPairForCrypto } from "../nostr/identityStore";
 import { syncContactsDirectoryNow } from "../contacts/contactsNostrSync";
 import { persistBackupPassphrase } from "../nostr/backupSync";
+import { publishChatDmRelayList } from "../chat/chatRelays";
+import { restartContactShareWatchIfRelaysChanged } from "../contacts/contactShareWatch";
 import { hasMnemonic, storeMnemonic } from "../security/mnemonicStore";
 import { requireUserPresence } from "../security/userPresence";
 import { useI18n } from "../i18n";
@@ -223,6 +225,8 @@ export function RestoreWalletContent({
         prefsCount: prefsRestored,
         relays: DEFAULT_NOSTR_RELAYS,
       });
+      void publishChatDmRelayList();
+      void restartContactShareWatchIfRelaysChanged();
 
       const wallets = listWallets(networkId).filter((w) => restoredIds.has(w.id));
       if (!wallets.length) throw new Error("Package had no wallets");
@@ -350,6 +354,8 @@ export function RestoreWalletContent({
         homeUser: creds.username,
         homePassword: creds.password,
       });
+      void publishChatDmRelayList();
+      void restartContactShareWatchIfRelaysChanged();
 
       const wallets = listWallets(networkId).filter((w) => restoredIds.has(w.id));
       if (!wallets.length) throw new Error("Package had no wallets");

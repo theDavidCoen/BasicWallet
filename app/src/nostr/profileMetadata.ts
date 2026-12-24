@@ -65,6 +65,7 @@ export function profileToMetadataContent(profile: NostrProfile): string {
   if (nip05) body.nip05 = nip05;
   if (lud16) body.lud16 = lud16;
   if (website) body.website = website;
+  body.basic_wallet = "pay-in-chat-v1";
   return JSON.stringify(body);
 }
 

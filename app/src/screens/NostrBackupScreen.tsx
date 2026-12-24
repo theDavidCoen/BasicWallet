@@ -24,6 +24,8 @@ import { backupPassphraseChecklist } from "../nostr/passphrasePolicy";
 import { ensureNostrIdentity, hasNostrIdentity } from "../nostr/identityStore";
 import { requireUserPresence } from "../security/userPresence";
 import { useI18n } from "../i18n";
+import { publishChatDmRelayList } from "../chat/chatRelays";
+import { restartContactShareWatchIfRelaysChanged } from "../contacts/contactShareWatch";
 import { colors } from "../theme/colors";
 import { ui } from "../theme/ui";
 
@@ -120,6 +122,8 @@ export function NostrBackupScreen() {
     const next = { ...meta, relays };
     await writeBackupMeta(next);
     setBackupMeta(next);
+    void publishChatDmRelayList();
+    void restartContactShareWatchIfRelaysChanged();
     return next;
   }
 

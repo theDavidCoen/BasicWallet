@@ -240,6 +240,103 @@ function migrate(database: SQLite.SQLiteDatabase): void {
   } catch {
     /* already present */
   }
+
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN file_name TEXT`);
+  } catch {
+    /* already present */
+  }
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN mime_type TEXT`);
+  } catch {
+    /* already present */
+  }
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN file_size INTEGER`);
+  } catch {
+    /* already present */
+  }
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN attachment_id TEXT`);
+  } catch {
+    /* already present */
+  }
+  try {
+    database.execSync(`ALTER TABLE chat_message ADD COLUMN file_status TEXT`);
+  } catch {
+    /* already present */
+  }
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS chat_attachment (
+      id TEXT PRIMARY KEY NOT NULL,
+      message_id TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      sha256_hex TEXT NOT NULL,
+      bytes BLOB NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+  `);
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS chat_dm_relay_cache (
+      peer_pubkey TEXT PRIMARY KEY NOT NULL,
+      relays_json TEXT NOT NULL,
+      event_created_at INTEGER NOT NULL,
+      fetched_at INTEGER NOT NULL
+    );
+  `);
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS chat_seen_wrap (
+      nostr_event_id TEXT PRIMARY KEY NOT NULL,
+      seen_at INTEGER NOT NULL
+    );
+  `);
+  // Peer-format backfill is one-time for pre-M2 databases. ALTER, UPDATE, and
+  // the marker write commit together. If the marker is still absent after a
+  // crash, the UPDATE runs again even when peer_format already exists. Later
+  // opens see the marker and never re-pin post-M2 unknown threads.
+  const backfillMarker = "chat.peerFormat.backfill.v1";
+  database.execSync("BEGIN IMMEDIATE");
+  try {
+    const markerRow = database.getFirstSync<{ value: string }>(
+      `SELECT value FROM account_kv WHERE key = ?`,
+      [backfillMarker],
+    );
+    const markerSet =
+      typeof markerRow?.value === "string" && markerRow.value.length > 0;
+    if (!markerSet) {
+      const columns = database.getAllSync<{ name: string }>(
+        `PRAGMA table_info(chat_thread)`,
+      );
+      const hasPeerFormat = columns.some((column) => column.name === "peer_format");
+      if (!hasPeerFormat) {
+        database.execSync(
+          `ALTER TABLE chat_thread ADD COLUMN peer_format TEXT NOT NULL DEFAULT 'unknown'`,
+        );
+      }
+      database.execSync(`
+        UPDATE chat_thread
+        SET peer_format = 'basic_json'
+        WHERE peer_format = 'unknown'
+          AND EXISTS (
+            SELECT 1 FROM chat_message WHERE chat_message.contact_id = chat_thread.contact_id
+          );
+      `);
+      database.runSync(
+        `INSERT OR REPLACE INTO account_kv (key, value) VALUES (?, ?)`,
+        [backfillMarker, "1"],
+      );
+    }
+    database.execSync("COMMIT");
+  } catch (error) {
+    try {
+      database.execSync("ROLLBACK");
+    } catch {
+      /* rollback after a failed peer-format migration step */
+    }
+    throw error;
+  }
 }
 
 export function accountKvGet(networkId: ArkadeNetworkId, key: string): string | null {

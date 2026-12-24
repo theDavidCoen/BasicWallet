@@ -3,6 +3,7 @@
  * Queues to outbox on relay failure (honest pending_out).
  */
 
+import * as Crypto from "expo-crypto";
 import {
   enqueueOwnerBotText,
   localBotTurnId,
@@ -12,7 +13,14 @@ import { matchBotSlashCommand } from "../agent/botSlashCommands";
 import { getContact } from "../contacts/contactStore";
 import { hasNostrIdentity } from "../nostr/identityStore";
 import { contactDisplayName } from "../contacts/types";
-import { publishChatEnvelope } from "./chatNostr";
+import { encodeBitchat1PrivateMessage } from "./bitchat1Codec";
+import { maybeUpgradePeerFromKind0 } from "./chatBasicPeer";
+import { publishChatEnvelope, publishChatRumor } from "./chatNostr";
+import {
+  canSendPayJson,
+  capUnicodeCodePoints,
+  outboundFormatForPeer,
+} from "./chatPeerFormat";
 import { resolveContactPeerPubkey, contactHasNostrId } from "./contactPeer";
 import {
   enqueueChatOutbox,
@@ -23,6 +31,8 @@ import {
   bumpChatOutboxFailure,
   updateChatMessage,
   findMessageByRequestId,
+  getChatThread,
+  countChatOutboxForMessage,
 } from "./chatStore";
 import {
   CHAT_TEXT_MAX_LEN,
@@ -56,15 +66,36 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-async function publishOrQueue(opts: {
+export function assertBasicJsonPeer(contactId: string): void {
+  const format = getChatThread(contactId)?.peerFormat ?? "unknown";
+  if (!canSendPayJson(format)) {
+    throw new Error("Pay in Chat is only available with Basic contacts.");
+  }
+}
+
+type TaggedOutbox = {
+  v: 1;
+  format: "basic_json" | "bitchat1" | "plaintext";
+  content: string;
+};
+
+function taggedPayload(
+  format: TaggedOutbox["format"],
+  content: string,
+): string {
+  return JSON.stringify({ v: 1, format, content } satisfies TaggedOutbox);
+}
+
+async function publishContentOrQueue(opts: {
   contactId: string;
   recipientPubkey: string;
-  envelope: ChatEnvelope;
+  content: string;
+  format: TaggedOutbox["format"];
   localMessageId: string;
 }): Promise<"sent" | "pending_out"> {
   try {
     const pub = await withTimeout(
-      publishChatEnvelope(opts.recipientPubkey, opts.envelope),
+      publishChatRumor(opts.recipientPubkey, opts.content),
       PUBLISH_TIMEOUT_MS,
       "Chat publish",
     );
@@ -76,7 +107,7 @@ async function publishOrQueue(opts: {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     enqueueChatOutbox({
-      payloadJson: JSON.stringify(opts.envelope),
+      payloadJson: taggedPayload(opts.format, opts.content),
       recipientPubkey: opts.recipientPubkey,
       contactId: opts.contactId,
       localMessageId: opts.localMessageId,
@@ -87,11 +118,28 @@ async function publishOrQueue(opts: {
   }
 }
 
+async function publishOrQueue(opts: {
+  contactId: string;
+  recipientPubkey: string;
+  envelope: ChatEnvelope;
+  localMessageId: string;
+}): Promise<"sent" | "pending_out"> {
+  return publishContentOrQueue({
+    contactId: opts.contactId,
+    recipientPubkey: opts.recipientPubkey,
+    content: JSON.stringify(opts.envelope),
+    format: "basic_json",
+    localMessageId: opts.localMessageId,
+  });
+}
+
 export async function sendChatText(
   contactId: string,
   bodyRaw: string,
 ): Promise<{ messageId: string; status: "sent" | "pending_out" }> {
-  const body = bodyRaw.trim().slice(0, CHAT_TEXT_MAX_LEN);
+  const trimmed = bodyRaw.trim();
+  if (!trimmed) throw new Error("Message is empty.");
+  const body = capUnicodeCodePoints(trimmed, CHAT_TEXT_MAX_LEN);
   if (!body) throw new Error("Message is empty.");
   if (!(await hasNostrIdentity())) {
     throw new Error("Create a Nostr identity before chatting.");
@@ -105,13 +153,19 @@ export async function sendChatText(
   if (!peer.ok) throw new Error(peer.message);
 
   ensureChatThread(contactId, peer.pubkeyHex);
-  const envelope: ChatTextEnvelope = {
-    v: 1,
-    type: "basic.wallet.chat.text",
-    body,
-    sentAt: Date.now(),
-    threadContactHint: contactId,
-  };
+  if (isCursorBotContact(contact)) {
+    pinBotIfNeeded(contactId);
+  } else {
+    const formatNow = getChatThread(contactId)?.peerFormat ?? "unknown";
+    if (formatNow === "unknown" || formatNow === "bitchat1") {
+      await maybeUpgradePeerFromKind0(contactId, peer.pubkeyHex);
+    }
+  }
+
+  const format = isCursorBotContact(contact)
+    ? "basic_json"
+    : outboundFormatForPeer(getChatThread(contactId)?.peerFormat ?? "unknown");
+
   const local = insertChatMessage({
     contactId,
     kind: "text",
@@ -120,8 +174,6 @@ export async function sendChatText(
     status: "pending",
   });
 
-  // P0a: on Ask Cursor contact, start Cloud work immediately — do not wait
-  // for the gift-wrap to round-trip the relay. Slash cmds stay UI-only.
   if (isCursorBotContact(contact) && !matchBotSlashCommand(body)) {
     enqueueOwnerBotText({
       body,
@@ -130,13 +182,79 @@ export async function sendChatText(
     });
   }
 
-  const status = await publishOrQueue({
-    contactId,
-    recipientPubkey: peer.pubkeyHex,
-    envelope,
-    localMessageId: local.id,
+  if (format === "basic_json") {
+    const envelope: ChatTextEnvelope = {
+      v: 1,
+      type: "basic.wallet.chat.text",
+      body,
+      sentAt: Date.now(),
+      threadContactHint: contactId,
+    };
+    const status = await publishOrQueue({
+      contactId,
+      recipientPubkey: peer.pubkeyHex,
+      envelope,
+      localMessageId: local.id,
+    });
+    return { messageId: local.id, status };
+  }
+
+  if (format === "plaintext") {
+    const content = capUnicodeCodePoints(body, 2000);
+    const status = await publishContentOrQueue({
+      contactId,
+      recipientPubkey: peer.pubkeyHex,
+      content,
+      format: "plaintext",
+      localMessageId: local.id,
+    });
+    return { messageId: local.id, status };
+  }
+
+  const senderId = Crypto.getRandomBytes(8);
+  const rumors = encodeBitchat1PrivateMessage({
+    messageId: local.id,
+    content: body,
+    timestampMs: Date.now(),
+    senderId,
   });
-  return { messageId: local.id, status };
+  let anyFail = false;
+  let lastEventId: string | undefined;
+  for (const rumor of rumors) {
+    try {
+      const pub = await withTimeout(
+        publishChatRumor(peer.pubkeyHex, rumor),
+        PUBLISH_TIMEOUT_MS,
+        "Chat publish",
+      );
+      lastEventId = pub.eventId;
+    } catch (e) {
+      anyFail = true;
+      enqueueChatOutbox({
+        payloadJson: taggedPayload("bitchat1", rumor),
+        recipientPubkey: peer.pubkeyHex,
+        contactId,
+        localMessageId: local.id,
+      });
+      console.warn(
+        "[basic] chat bitchat1 fragment queued",
+        e instanceof Error ? e.message : String(e),
+      );
+    }
+  }
+  if (anyFail) {
+    updateChatMessage(local.id, { status: "pending_out" });
+    return { messageId: local.id, status: "pending_out" };
+  }
+  updateChatMessage(local.id, {
+    status: "sent",
+    nostrEventId: lastEventId ?? null,
+  });
+  return { messageId: local.id, status: "sent" };
+}
+
+function pinBotIfNeeded(contactId: string): void {
+  ensureChatThread(contactId);
 }
 
 export async function sendPayRequest(opts: {
@@ -146,9 +264,9 @@ export async function sendPayRequest(opts: {
   asset: ChatAsset;
   preferredReceive?: { kind: "ark" | "bolt11" | "lnurl"; value?: string };
   lightningInvoice?: string;
-  /** Frozen Fiat caption for requester history (local). */
   fiatCaption?: string | null;
 }): Promise<{ messageId: string; requestId: string; status: "sent" | "pending_out" }> {
+  assertBasicJsonPeer(opts.contactId);
   if (!(opts.amountSats > 0)) throw new Error("Enter a positive amount.");
   if (!(await hasNostrIdentity())) {
     throw new Error("Create a Nostr identity before requesting.");
@@ -205,6 +323,7 @@ export async function declinePayRequest(opts: {
   contactId: string;
   requestId: string;
 }): Promise<void> {
+  assertBasicJsonPeer(opts.contactId);
   if (!(await hasNostrIdentity())) {
     throw new Error("Create a Nostr identity before declining.");
   }
@@ -228,7 +347,7 @@ export async function declinePayRequest(opts: {
       updateChatMessage(existing.id, { nostrEventId: pub.eventId });
     } catch (e) {
       enqueueChatOutbox({
-        payloadJson: JSON.stringify(envelope),
+        payloadJson: taggedPayload("basic_json", JSON.stringify(envelope)),
         recipientPubkey: peer.pubkeyHex,
         contactId: opts.contactId,
         localMessageId: existing.id,
@@ -256,6 +375,7 @@ export async function replyPayRequestWithAddress(opts: {
   requestId: string;
   arkAddress: string;
 }): Promise<void> {
+  assertBasicJsonPeer(opts.contactId);
   if (!(await hasNostrIdentity())) {
     throw new Error("Create a Nostr identity first.");
   }
@@ -284,9 +404,12 @@ export async function publishPaymentReceipt(opts: {
   txid?: string;
   rail: "arkade" | "lightning" | "onchain";
   relatedRequestId?: string;
-  /** Payer ark for the recipient to auto-store on the contact. */
   payerArk?: string;
 }): Promise<void> {
+  const format = getChatThread(opts.contactId)?.peerFormat ?? "unknown";
+  if (!canSendPayJson(format)) {
+    return;
+  }
   const contact = getContact(opts.contactId);
   if (!contact || !contactHasNostrId(contact)) return;
   if (!(await hasNostrIdentity())) return;
@@ -316,7 +439,7 @@ export async function publishPaymentReceipt(opts: {
     await publishChatEnvelope(peer.pubkeyHex, envelope);
   } catch (e) {
     enqueueChatOutbox({
-      payloadJson: JSON.stringify(envelope),
+      payloadJson: taggedPayload("basic_json", JSON.stringify(envelope)),
       recipientPubkey: peer.pubkeyHex,
       contactId: opts.contactId,
     });
@@ -326,6 +449,20 @@ export async function publishPaymentReceipt(opts: {
 
 let flushInFlight: Promise<void> | null = null;
 
+function parseTagged(raw: string): TaggedOutbox | null {
+  try {
+    const p = JSON.parse(raw) as Partial<TaggedOutbox>;
+    if (p.v === 1 && typeof p.content === "string" && typeof p.format === "string") {
+      if (p.format === "basic_json" || p.format === "bitchat1" || p.format === "plaintext") {
+        return { v: 1, format: p.format, content: p.content };
+      }
+    }
+  } catch {
+    /* legacy */
+  }
+  return null;
+}
+
 export async function flushChatOutbox(): Promise<void> {
   if (flushInFlight) return flushInFlight;
   flushInFlight = (async () => {
@@ -334,7 +471,83 @@ export async function flushChatOutbox(): Promise<void> {
       const due = listDueChatOutbox();
       for (const item of due) {
         try {
+          const tagged = parseTagged(item.payloadJson);
+          if (tagged) {
+            const parsed = (() => {
+              try {
+                return JSON.parse(tagged.content) as ChatEnvelope;
+              } catch {
+                return null;
+              }
+            })();
+            if (
+              parsed &&
+              typeof parsed === "object" &&
+              "type" in parsed &&
+              typeof parsed.type === "string" &&
+              (parsed.type === "basic.wallet.chat.pay_request" ||
+                parsed.type === "basic.wallet.chat.pay_request_reply" ||
+                parsed.type === "basic.wallet.chat.pay_decline" ||
+                parsed.type === "basic.wallet.chat.payment_receipt")
+            ) {
+              const fmt = item.contactId
+                ? (getChatThread(item.contactId)?.peerFormat ?? "unknown")
+                : "unknown";
+              if (!item.contactId || !canSendPayJson(fmt)) {
+                removeChatOutbox(item.id);
+                if (item.localMessageId) {
+                  updateChatMessage(item.localMessageId, { status: "failed" });
+                }
+                continue;
+              }
+            }
+            if (tagged.format === "basic_json" && item.contactId) {
+              const fmt = getChatThread(item.contactId)?.peerFormat ?? "unknown";
+              if (fmt !== "basic_json") {
+                removeChatOutbox(item.id);
+                if (item.localMessageId) {
+                  updateChatMessage(item.localMessageId, { status: "failed" });
+                }
+                continue;
+              }
+            }
+            const pub = await publishChatRumor(item.recipientPubkey, tagged.content);
+            removeChatOutbox(item.id);
+            if (item.localMessageId && countChatOutboxForMessage(item.localMessageId) === 0) {
+              updateChatMessage(item.localMessageId, {
+                status: "sent",
+                nostrEventId: pub.eventId,
+              });
+            }
+            continue;
+          }
+
           const envelope = JSON.parse(item.payloadJson) as ChatEnvelope;
+          const contactId = item.contactId;
+          const fmt = contactId
+            ? (getChatThread(contactId)?.peerFormat ?? "unknown")
+            : "unknown";
+          const isPay =
+            envelope.type === "basic.wallet.chat.pay_request" ||
+            envelope.type === "basic.wallet.chat.pay_request_reply" ||
+            envelope.type === "basic.wallet.chat.pay_decline" ||
+            envelope.type === "basic.wallet.chat.payment_receipt";
+          if (isPay) {
+            if (!contactId || !canSendPayJson(fmt)) {
+              removeChatOutbox(item.id);
+              if (item.localMessageId) {
+                updateChatMessage(item.localMessageId, { status: "failed" });
+              }
+              continue;
+            }
+            assertBasicJsonPeer(contactId);
+          } else if (fmt !== "basic_json") {
+            removeChatOutbox(item.id);
+            if (item.localMessageId) {
+              updateChatMessage(item.localMessageId, { status: "failed" });
+            }
+            continue;
+          }
           const pub = await publishChatEnvelope(item.recipientPubkey, envelope);
           removeChatOutbox(item.id);
           if (item.localMessageId) {

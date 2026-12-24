@@ -45,6 +45,7 @@ import { publishPaymentReceipt, replyPayRequestWithAddress } from "./chatActions
 import { newChatId } from "./types";
 import { findAlreadySettledOutbound } from "./reconcileOutboundChat";
 import { shouldRecordChatPayOptimisticActivity } from "./chatPaySettle";
+import { assertBasicJsonPeer } from "./chatActions";
 
 /** Selected Home wallet kind for chat destination matrix. */
 export type ChatPaySenderKind = "arkade" | "lightning";
@@ -333,6 +334,7 @@ export async function executeChatPay(opts: {
   localMessageId?: string | null;
   paymentId?: string | null;
 }): Promise<{ txid: string; paymentId: string; address: string }> {
+  assertBasicJsonPeer(opts.contactId);
   const amount = Math.floor(opts.amountSats);
   if (!(amount > 0)) throw new Error("Enter a positive amount.");
 

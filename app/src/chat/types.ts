@@ -82,7 +82,9 @@ export type ChatEnvelope =
   | PayDeclineEnvelope
   | PaymentReceiptEnvelope;
 
-export type ChatMessageKind = "text" | "payment" | "request" | "system";
+export type ChatPeerFormat = "basic_json" | "bitchat1" | "plaintext" | "unknown";
+export type ChatFileStatus = "pending" | "ready" | "failed";
+export type ChatMessageKind = "text" | "payment" | "request" | "system" | "file";
 export type ChatDirection = "in" | "out";
 export type ChatMessageStatus =
   | "pending"
@@ -113,6 +115,11 @@ export type ChatMessage = {
   updatedAt: number;
   /** Local-only: pay-to address from reply (payer side). */
   payToJson: string | null;
+  fileName: string | null;
+  mimeType: string | null;
+  fileSize: number | null;
+  attachmentId: string | null;
+  fileStatus: ChatFileStatus | null;
 };
 
 export type ChatThread = {
@@ -124,6 +131,7 @@ export type ChatThread = {
   archived: boolean;
   createdAt: number;
   updatedAt: number;
+  peerFormat: ChatPeerFormat;
 };
 
 export const CHAT_TEXT_MAX_LEN = 2000;

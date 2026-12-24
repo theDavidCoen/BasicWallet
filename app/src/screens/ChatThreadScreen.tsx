@@ -35,6 +35,9 @@ import { ChatInviteCard } from "../components/chat/ChatInviteCard";
 import { ChatPaymentCard } from "../components/chat/ChatPaymentCard";
 import { ChatRequestCard } from "../components/chat/ChatRequestCard";
 import { ChatTextBubble } from "../components/chat/ChatTextBubble";
+import { ChatFileBubble } from "../components/chat/ChatFileBubble";
+import { maybeUpgradePeerFromKind0 } from "../chat/chatBasicPeer";
+import { canSendPayJson } from "../chat/chatPeerFormat";
 import {
   chatGateMessage,
   declinePayRequest,
@@ -64,6 +67,7 @@ import {
   contactCanReceiveLn,
   contactHasNostrId,
   isChatInvitePending,
+  resolveContactPeerPubkey,
   setChatInviteState,
 } from "../chat/contactPeer";
 import {
@@ -158,6 +162,9 @@ export function ChatThreadScreen() {
   const [payBusyLabel, setPayBusyLabel] = useState<string | null>(null);
   const [hasIdentity, setHasIdentity] = useState(true);
   const [archived, setArchived] = useState(false);
+  const [peerFormat, setPeerFormat] = useState(
+    () => getChatThread(contactId)?.peerFormat ?? "unknown",
+  );
   const [spot, setSpot] = useState<number | null>(null);
   /** Android: Y of keyboard top in screen coords; null when closed. */
   const [keyboardTopY, setKeyboardTopY] = useState<number | null>(null);
@@ -188,6 +195,7 @@ export function ChatThreadScreen() {
       setContact(getContact(contactId));
       setMessages(listChatMessages(contactId));
       setArchived(getChatThread(contactId)?.archived === true);
+      setPeerFormat(getChatThread(contactId)?.peerFormat ?? "unknown");
     });
   }, [contactId]);
 
@@ -267,6 +275,7 @@ export function ChatThreadScreen() {
         setContact(getContact(contactId));
         setMessages(listChatMessages(contactId));
         setArchived(getChatThread(contactId)?.archived === true);
+        setPeerFormat(getChatThread(contactId)?.peerFormat ?? "unknown");
         // Keep unread at 0 while this thread is open (live inbound).
         clearThreadUnread(contactId);
       });
@@ -487,7 +496,25 @@ export function ChatThreadScreen() {
     }
   }
 
+  useEffect(() => {
+    if (isBot) return;
+    const format = getChatThread(contactId)?.peerFormat ?? "unknown";
+    if (format !== "unknown" && format !== "bitchat1") return;
+    const contactNow = getContact(contactId);
+    if (!contactNow) return;
+    void (async () => {
+      const peer = await resolveContactPeerPubkey(contactNow);
+      if (!peer.ok) return;
+      await maybeUpgradePeerFromKind0(contactId, peer.pubkeyHex);
+      setPeerFormat(getChatThread(contactId)?.peerFormat ?? "unknown");
+    })();
+  }, [contactId, isBot]);
+
   function openRequest() {
+    if (!canSendPayJson(peerFormat)) {
+      Alert.alert(t("chat.alertPayUnavailable"), t("chat.payBasicOnly"));
+      return;
+    }
     if (!hasIdentity) {
       Alert.alert(t("chat.alertNostrTitle"), t("chat.alertNostrRequest"), [
         { text: t("common.cancel"), style: "cancel" },
@@ -504,6 +531,10 @@ export function ChatThreadScreen() {
   }
 
   function openSend() {
+    if (!canSendPayJson(peerFormat)) {
+      Alert.alert(t("chat.alertPayUnavailable"), t("chat.payBasicOnly"));
+      return;
+    }
     if (!canSendMoney) {
       Alert.alert(t("chat.alertNoPayDestTitle"), t("chat.alertNoPayDestBody"));
       return;
@@ -512,6 +543,10 @@ export function ChatThreadScreen() {
   }
 
   async function onDecline(requestId: string) {
+    if (!canSendPayJson(getChatThread(contactId)?.peerFormat ?? "unknown")) {
+      Alert.alert(t("chat.alertPayUnavailable"), t("chat.payBasicOnly"));
+      return;
+    }
     setActionBusy(requestId);
     try {
       await declinePayRequest({ contactId, requestId });
@@ -526,6 +561,10 @@ export function ChatThreadScreen() {
   }
 
   async function onPayRequest(msg: ChatMessage) {
+    if (!canSendPayJson(getChatThread(contactId)?.peerFormat ?? "unknown")) {
+      Alert.alert(t("chat.alertPayUnavailable"), t("chat.payBasicOnly"));
+      return;
+    }
     if (!msg.requestId || !msg.amountSats || actionBusy) return;
 
     const payWallet = await ensureChatPayWallet({ wallet, selectedWallet });
@@ -1022,6 +1061,21 @@ export function ChatThreadScreen() {
                 />
               );
             }
+            if (item.kind === "file") {
+              return (
+                <ChatFileBubble
+                  contactId={contactId}
+                  messageId={item.id}
+                  fileName={item.fileName}
+                  mimeType={item.mimeType}
+                  fileSize={item.fileSize}
+                  fileStatus={item.fileStatus}
+                  attachmentId={item.attachmentId}
+                  outgoing={outgoing}
+                  timeLabel={time}
+                />
+              );
+            }
             if (item.kind === "payment" && item.amountSats != null) {
               const inboundPending =
                 !outgoing &&
@@ -1088,7 +1142,7 @@ export function ChatThreadScreen() {
           }}
         />
 
-        {!isBot ? (
+        {!isBot && canSendPayJson(peerFormat) ? (
           <View style={styles.actionBar}>
             <Button
               variant="secondary"
