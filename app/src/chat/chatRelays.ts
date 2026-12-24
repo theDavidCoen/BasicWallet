@@ -6,7 +6,6 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { SimplePool } from "nostr-tools/pool";
-import { Relay } from "nostr-tools/relay";
 import { finalizeEvent, verifyEvent, type Event } from "nostr-tools/pure";
 import { getAccountDb } from "../account/accountDb";
 import type { ArkadeNetworkId } from "../config/network";
@@ -216,6 +215,85 @@ export async function resolveRecipientDmRelays(peerPubkey: string): Promise<stri
   }
 }
 
+function isMinimalNostrEvent(value: unknown): value is Event {
+  if (!value || typeof value !== "object") return false;
+  const ev = value as Record<string, unknown>;
+  return (
+    typeof ev.id === "string" &&
+    typeof ev.pubkey === "string" &&
+    typeof ev.sig === "string" &&
+    typeof ev.content === "string" &&
+    typeof ev.kind === "number" &&
+    typeof ev.created_at === "number" &&
+    Array.isArray(ev.tags)
+  );
+}
+
+function closeLookupSocket(ws: WebSocket): void {
+  try {
+    const maybeTerminate = (ws as WebSocket & { terminate?: () => void }).terminate;
+    if (typeof maybeTerminate === "function") {
+      maybeTerminate.call(ws);
+      return;
+    }
+  } catch {
+    /* fall through to close() */
+  }
+  try {
+    if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) {
+      ws.close();
+    }
+  } catch {
+    /* */
+  }
+}
+
+type NodeSocketHandle = {
+  constructor?: { name?: string };
+  connecting?: boolean;
+  destroyed?: boolean;
+  destroy?: () => void;
+};
+
+function snapshotConnectingSockets(): Set<object> | null {
+  const proc = (
+    globalThis as typeof globalThis & {
+      process?: { _getActiveHandles?: () => object[] };
+    }
+  ).process;
+  if (!proc || typeof proc._getActiveHandles !== "function") return null;
+  try {
+    return new Set(
+      proc._getActiveHandles().filter((handle) => {
+        const sock = handle as NodeSocketHandle;
+        return sock?.constructor?.name === "Socket" && sock.connecting === true;
+      }),
+    );
+  } catch {
+    return null;
+  }
+}
+
+function captureOwnedConnectingSockets(before: Set<object> | null): object[] {
+  if (!before) return [];
+  const after = snapshotConnectingSockets();
+  if (!after) return [];
+  return [...after].filter((sock) => !before.has(sock));
+}
+
+function destroyOwnedSockets(owned: object[]): void {
+  for (const handle of owned) {
+    try {
+      const sock = handle as NodeSocketHandle;
+      if (!sock.destroyed && typeof sock.destroy === "function") {
+        sock.destroy();
+      }
+    } catch {
+      /* Node blackhole connects can ignore close() until the TCP timeout */
+    }
+  }
+}
+
 export async function queryRelayUntilEose(
   url: string,
   filter: { kinds: number[]; authors: string[]; limit: number },
@@ -223,91 +301,98 @@ export async function queryRelayUntilEose(
 ): Promise<{ events: Event[]; eose: boolean }> {
   const events: Event[] = [];
   const waitMs = Math.max(1, maxWait);
-  const deadline = Date.now() + waitMs;
-  let relay: Relay | null = null;
-  const connectPromise = Relay.connect(url);
-  let connectTimer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    try {
-      relay = await Promise.race([
-        connectPromise,
-        new Promise<never>((_, reject) => {
-          connectTimer = setTimeout(() => {
-            reject(new Error("relay connect timeout"));
-          }, waitMs);
-        }),
-      ]);
-    } catch {
-      void connectPromise
-        .then((late) => {
-          try {
-            late.close();
-          } catch {
-            /* late connection after timeout or rejection */
-          }
-        })
-        .catch(() => {
-          /* connect failed */
-        });
-      return { events, eose: false };
-    } finally {
-      if (connectTimer) clearTimeout(connectTimer);
-    }
+  const subId = `dm10050-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-    const remaining = deadline - Date.now();
-    if (!relay || remaining <= 0) {
-      return { events, eose: false };
-    }
+  return new Promise((resolve) => {
+    let settled = false;
+    let ws: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let ownedSockets: object[] = [];
 
-    const eose = await new Promise<boolean>((resolve) => {
-      let settled = false;
-      let sawRealEose = false;
-      let closedBeforeEose = false;
-      const finish = (value: boolean) => {
-        if (settled) return;
-        settled = true;
+    const cleanup = () => {
+      if (timer) {
         clearTimeout(timer);
-        resolve(value);
-      };
-      const timer = setTimeout(() => finish(false), remaining);
-      try {
-        relay!.subscribe([filter], {
-          onevent: (ev) => {
-            events.push(ev);
-          },
-          oneose: () => {
-            // Library eoseTimeout also calls oneose. Treat EOSE as real only
-            // when it arrives from a connected relay before close and timeout.
-            if (closedBeforeEose || Date.now() >= deadline) {
-              finish(false);
-              return;
-            }
-            sawRealEose = true;
-            finish(true);
-          },
-          onclose: () => {
-            if (!sawRealEose) closedBeforeEose = true;
-            finish(sawRealEose);
-          },
-          // Keep the library timeout past our deadline so a fake oneose
-          // cannot be mistaken for a relay EOSE.
-          eoseTimeout: waitMs + 30_000,
-        });
-      } catch {
-        finish(false);
+        timer = undefined;
       }
-    });
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        closeLookupSocket(ws);
+      }
+      destroyOwnedSockets(ownedSockets);
+      ownedSockets = [];
+    };
 
-    return { events, eose };
-  } catch {
-    return { events, eose: false };
-  } finally {
+    const settle = (eose: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ events, eose });
+    };
+
+    timer = setTimeout(() => {
+      settle(false);
+    }, waitMs);
+
     try {
-      relay?.close();
+      const before = snapshotConnectingSockets();
+      ws = new WebSocket(url);
+      ownedSockets = captureOwnedConnectingSockets(before);
     } catch {
-      /* */
+      settle(false);
+      return;
     }
-  }
+
+    ws.onopen = () => {
+      if (settled || !ws) return;
+      try {
+        ws.send(JSON.stringify(["REQ", subId, filter]));
+      } catch {
+        settle(false);
+      }
+    };
+
+    ws.onmessage = (ev) => {
+      if (settled) return;
+      let parsed: unknown;
+      try {
+        const raw = typeof ev.data === "string" ? ev.data : String(ev.data);
+        parsed = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (!Array.isArray(parsed) || parsed.length < 2) return;
+      const type = parsed[0];
+      const id = parsed[1];
+      if (id !== subId) return;
+      if (type === "EVENT") {
+        if (isMinimalNostrEvent(parsed[2])) events.push(parsed[2]);
+        return;
+      }
+      if (type === "EOSE") {
+        try {
+          ws?.send(JSON.stringify(["CLOSE", subId]));
+        } catch {
+          /* best-effort CLOSE */
+        }
+        settle(true);
+        return;
+      }
+      if (type === "CLOSED") {
+        settle(false);
+      }
+    };
+
+    ws.onerror = () => {
+      settle(false);
+    };
+
+    ws.onclose = () => {
+      settle(false);
+    };
+  });
 }
 
 export async function resolveSendRelaySet(recipientPubkey: string): Promise<string[]> {
