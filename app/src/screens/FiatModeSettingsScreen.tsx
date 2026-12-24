@@ -19,6 +19,7 @@ import {
 } from "../fiat/depixAssets";
 import { useI18n } from "../i18n";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { requireUserPresence } from "../security/userPresence";
 import { useWallet } from "../wallet/WalletProvider";
 import { colors } from "../theme/colors";
@@ -122,14 +123,20 @@ export function FiatModeSettingsScreen() {
           return;
         }
         const ok = await confirmExit();
-        if (ok) navigation.navigate("Home");
+        if (ok) {
+          requestMainTab("wallet");
+          navigation.navigate("Home");
+        }
       } else {
         const auth = await requireUserPresence(t("fiat.confirmEnterPresence"));
         if (!auth.ok) {
           return;
         }
         const ok = await confirmEnter();
-        if (ok) navigation.navigate("Home");
+        if (ok) {
+          requestMainTab("wallet");
+          navigation.navigate("Home");
+        }
       }
     } finally {
       setBusy(false);

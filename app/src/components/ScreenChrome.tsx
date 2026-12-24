@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { colors } from "../theme/colors";
 import { BasicLogo } from "./BasicLogo";
 
@@ -18,6 +19,8 @@ type Props = {
   onLongPressEmpty?: () => void;
   /** Override logo tap (default → Home). */
   onLogoPress?: () => void;
+  /** Tab shell: skip bottom safe-area padding (MainTabBar owns insets). */
+  embedInTabShell?: boolean;
 };
 
 /**
@@ -31,12 +34,14 @@ export function ScreenChrome({
   headerRight,
   onLongPressEmpty,
   onLogoPress,
+  embedInTabShell = false,
 }: Props) {
   const navigation = useNavigation<RootNav>();
   const insets = useSafeAreaInsets();
 
   const goHome = () => {
     onLogoPress?.();
+    requestMainTab("chat");
     navigation.navigate("Home");
   };
 
@@ -47,7 +52,15 @@ export function ScreenChrome({
   );
 
   return (
-    <View style={[styles.root, { paddingTop: Math.max(insets.top, 12) + 8, paddingBottom: insets.bottom + 16 }]}>
+    <View
+      style={[
+        styles.root,
+        {
+          paddingTop: Math.max(insets.top, 12) + 8,
+          paddingBottom: embedInTabShell ? 0 : insets.bottom + 16,
+        },
+      ]}
+    >
       <View style={styles.header}>
         <View style={[styles.headerSide, styles.headerLeft]}>{avatar ?? null}</View>
         <BasicLogo onPress={goHome} scale={logoScale} />

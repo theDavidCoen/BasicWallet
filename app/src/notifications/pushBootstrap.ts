@@ -11,6 +11,7 @@ import { AppState, Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import type { NavigationContainerRefWithCurrent } from "@react-navigation/native";
 import type { RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import {
   catchUpGiftWrapByEventId,
   catchUpGiftWraps,
@@ -191,7 +192,8 @@ function navigateWake(
     if (contactId) {
       navigationRef.navigate("ChatThread", { contactId });
     } else {
-      navigationRef.navigate("PayHub");
+      requestMainTab("chat");
+      navigationRef.navigate("Home");
     }
     return true;
   } catch (e) {

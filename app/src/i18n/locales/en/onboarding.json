@@ -1,5 +1,5 @@
 {
-  "tagline": "Your payments app.\nNo seed phrase in setup.\nOS passkey + multi-cloud backups.",
+  "tagline": "Private chats and a Bitcoin wallet.\nNo seed phrase in setup.\nOS passkey + multi-cloud backups.",
   "continue": "Continue",
   "continueWithoutPasskey": "Continue without passkey",
   "pair": "pair",
@@ -58,5 +58,5 @@
   "passkeyOpenFailedTitle": "Could not open wallet",
   "readyTitle": "YOU'RE READY",
   "readyCaption": "Wallet is ready to use.",
-  "readyOpening": "Opening wallet…"
+  "readyOpening": "Opening chats…"
 }

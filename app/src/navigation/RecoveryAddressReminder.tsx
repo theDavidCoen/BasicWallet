@@ -24,6 +24,8 @@ import {
 import { useHomeTourUiOpen } from "../home/useHomeTourUiOpen";
 import { useWallet } from "../wallet/WalletProvider";
 import { useSheets } from "./SheetHost";
+import { MAIN_TAB_BAR_HEIGHT } from "./mainTabsStore";
+import { setBottomBannerHeight } from "./bottomBannerInsetStore";
 import { Hint } from "../components/ui";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
@@ -139,13 +141,27 @@ export function RecoveryAddressReminder({
     routeName !== "Home" ||
     selectedWallet?.kind !== "arkade";
 
+  useEffect(() => {
+    if (hidden) setBottomBannerHeight("recovery", 0);
+    return () => setBottomBannerHeight("recovery", 0);
+  }, [hidden]);
+
   if (hidden) return null;
+
+  const tabBarVisible = routeName === "Home" && !homeTourOpen;
+  const bannerBottomPadding = tabBarVisible
+    ? MAIN_TAB_BAR_HEIGHT + Math.max(insets.bottom, 12) + 8
+    : Math.max(insets.bottom, 12) + 8;
 
   return (
     <View
       pointerEvents="box-none"
-      style={[styles.overlay, { paddingBottom: Math.max(insets.bottom, 12) + 8 }]}
+      style={[styles.overlay, { paddingBottom: bannerBottomPadding }]}
     >
+      <View
+        pointerEvents="box-none"
+        onLayout={(e) => setBottomBannerHeight("recovery", e.nativeEvent.layout.height)}
+      >
       <Animated.View
         style={[styles.dialog, { transform: [{ translateY }] }]}
         {...pan.panHandlers}
@@ -175,6 +191,7 @@ export function RecoveryAddressReminder({
           <Hint style={styles.cta}>Tap to open Settings</Hint>
         </Pressable>
       </Animated.View>
+      </View>
     </View>
   );
 }

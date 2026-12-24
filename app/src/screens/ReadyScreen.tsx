@@ -2,6 +2,7 @@ import { useNavigation } from "@react-navigation/native";
 import { useEffect } from "react";
 import { View } from "react-native";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { Caption, Hint, ScreenTitle } from "../components/ui";
 import { useI18n } from "../i18n";
 import { armHomeTourIfNeeded } from "../home/homeTour";
@@ -23,6 +24,7 @@ export function ReadyScreen() {
       // Brief Ready beat, then Home (tour Modal opens on first paint via latch).
       await new Promise((r) => setTimeout(r, 200));
       if (cancelled) return;
+      requestMainTab("chat");
       navigation.reset({ index: 0, routes: [{ name: "Home" }] });
     })();
     return () => {

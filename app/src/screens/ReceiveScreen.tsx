@@ -21,6 +21,7 @@ import Animated, {
   withSpring,
 } from "react-native-reanimated";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { ExpandableQrCode } from "../components/ExpandableQrCode";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { SHEET_SPRING } from "../components/sheet/sheetMotion";
@@ -288,6 +289,7 @@ export function ReceiveScreen() {
             /* optional */
           }
           const amount = lnInvoice.amountSats;
+          requestMainTab("wallet");
           navigation.navigate("Home");
           requestAnimationFrame(() => {
             openFundsReceived({ amount, kind: "lightning" });
@@ -844,7 +846,10 @@ export function ReceiveScreen() {
           {fiatMode ? (
             <ReceivePosPanel
               bip21Uri={bip21Uri}
-              onClose={() => navigation.navigate("Home")}
+              onClose={() => {
+                requestMainTab("wallet");
+                navigation.navigate("Home");
+              }}
               onRequestUri={buildPosBip21}
               onRequestBrlUri={buildPosBrlUri}
               fiatMode

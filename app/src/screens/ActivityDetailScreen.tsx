@@ -44,6 +44,7 @@ import { readRecoveryAddress } from "../exit/recoveryAddress";
 import { takeActivityDetailSeed } from "../navigation/activityDetailSeed";
 import { useSheets } from "../navigation/SheetHost";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { readBackupMeta } from "../nostr/backupPackage";
 import { useWallet } from "../wallet/WalletProvider";
 import {
@@ -923,6 +924,7 @@ export function ActivityDetailView({
     <ScreenChrome
       logoScale={0.77}
       onLogoPress={() => {
+        requestMainTab("chat");
         navigation.dispatch(
           CommonActions.reset({
             index: 0,

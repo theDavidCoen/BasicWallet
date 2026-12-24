@@ -10,7 +10,7 @@ import { OnboardingCreateScreen } from "../screens/OnboardingCreateScreen";
 import { TermsOfUseScreen } from "../screens/TermsOfUseScreen";
 import { PasskeyProgressScreen } from "../screens/PasskeyProgressScreen";
 import { ReadyScreen } from "../screens/ReadyScreen";
-import { HomeScreen } from "../screens/HomeScreen";
+import { HomeTabsScreen, PayHubRedirectScreen } from "./HomeTabsScreen";
 import { RemoveWalletScreen } from "../screens/RemoveWalletScreen";
 import { RemoveLightningWalletScreen } from "../screens/RemoveLightningWalletScreen";
 import { AddWalletScreen } from "../screens/AddWalletScreen";
@@ -42,7 +42,6 @@ import { ArchivedWalletsScreen } from "../screens/ArchivedWalletsScreen";
 import { ContactsListScreen } from "../screens/ContactsListScreen";
 import { ContactEditScreen } from "../screens/ContactEditScreen";
 import { ContactShareOfferScreen } from "../screens/ContactShareOfferScreen";
-import { PayHubScreen } from "../screens/PayHubScreen";
 import { ChatThreadScreen } from "../screens/ChatThreadScreen";
 import { ChatAmountScreen } from "../screens/ChatAmountScreen";
 import { ExportNsecWarningScreen } from "../screens/ExportNsecWarningScreen";
@@ -154,7 +153,7 @@ export function RootNavigator() {
             <Stack.Screen name="BackupEnabledSuccess" component={BackupEnabledSuccessScreen} />
             <Stack.Screen name="RestoreWallet" component={RestoreWalletScreen} />
             <Stack.Screen name="Ready" component={ReadyScreen} />
-            <Stack.Screen name="Home" component={HomeScreen} />
+            <Stack.Screen name="Home" component={HomeTabsScreen} />
             <Stack.Screen name="RemoveWallet" component={RemoveWalletScreen} />
             <Stack.Screen name="RemoveLightningWallet" component={RemoveLightningWalletScreen} />
             <Stack.Screen name="AddWallet" component={AddWalletScreen} />
@@ -184,7 +183,7 @@ export function RootNavigator() {
             <Stack.Screen name="Contacts" component={ContactsListScreen} />
             <Stack.Screen name="ContactEdit" component={ContactEditScreen} />
             <Stack.Screen name="ContactShareOffer" component={ContactShareOfferScreen} />
-            <Stack.Screen name="PayHub" component={PayHubScreen} />
+            <Stack.Screen name="PayHub" component={PayHubRedirectScreen} />
             <Stack.Screen name="ChatThread" component={ChatThreadScreen} />
             <Stack.Screen name="ChatAmount" component={ChatAmountScreen} />
             <Stack.Screen name="ExportNsecWarning" component={ExportNsecWarningScreen} />

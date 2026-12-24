@@ -7,6 +7,7 @@ import { useEffect } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { useSheets } from "../navigation/SheetHost";
 import { colors } from "../theme/colors";
 
@@ -18,6 +19,7 @@ export function AddWalletScreen() {
     if (navigation.canGoBack()) {
       navigation.goBack();
     } else {
+      requestMainTab("wallet");
       navigation.navigate("Home");
     }
     requestAnimationFrame(() => openAddWallet());

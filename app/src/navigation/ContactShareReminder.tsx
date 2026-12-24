@@ -30,6 +30,8 @@ import { unregisterPushBestEffort } from "../notifications/register";
 import { useHomeTourUiOpen } from "../home/useHomeTourUiOpen";
 import { useWallet } from "../wallet/WalletProvider";
 import { useSheets } from "./SheetHost";
+import { MAIN_TAB_BAR_HEIGHT } from "./mainTabsStore";
+import { setBottomBannerHeight } from "./bottomBannerInsetStore";
 import { Hint } from "../components/ui";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
@@ -163,17 +165,31 @@ export function ContactShareReminder({
   const hidden =
     sheetOpen || homeTourOpen || !offer || !hasWallet || routeName !== "Home";
 
+  useEffect(() => {
+    if (hidden) setBottomBannerHeight("contactShare", 0);
+    return () => setBottomBannerHeight("contactShare", 0);
+  }, [hidden]);
+
   if (hidden) return null;
 
   const fromLabel =
     offer.fromDisplayName?.trim() || midEllipsis(offer.fromNpub, 12, 6);
   const contactName = contactDisplayName(offer.contact);
 
+  const tabBarVisible = routeName === "Home" && !homeTourOpen;
+  const bannerBottomPadding = tabBarVisible
+    ? MAIN_TAB_BAR_HEIGHT + Math.max(insets.bottom, 12) + 8
+    : Math.max(insets.bottom, 12) + 8;
+
   return (
     <View
       pointerEvents="box-none"
-      style={[styles.overlay, { paddingBottom: Math.max(insets.bottom, 12) + 8 }]}
+      style={[styles.overlay, { paddingBottom: bannerBottomPadding }]}
     >
+      <View
+        pointerEvents="box-none"
+        onLayout={(e) => setBottomBannerHeight("contactShare", e.nativeEvent.layout.height)}
+      >
       <Animated.View
         style={[styles.dialog, { transform: [{ translateY }] }]}
         {...pan.panHandlers}
@@ -202,6 +218,7 @@ export function ContactShareReminder({
           <Hint style={styles.cta}>Tap to open</Hint>
         </Pressable>
       </Animated.View>
+      </View>
     </View>
   );
 }

@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import type { RootNav } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button, Caption, Hint, ScreenTitle, TextField } from "../components/ui";
 import { getNetworkConfig } from "../config/network";
@@ -51,7 +52,15 @@ export function CollaborativeOffboardScreen() {
       Alert.alert(
         t("exit.withdrawSubmitted"),
         url ? t("exit.settlementStarted", { txid: txid.slice(0, 16) }) : txid,
-        [{ text: t("exit.ok"), onPress: () => navigation.navigate("Home") }],
+        [
+          {
+            text: t("exit.ok"),
+            onPress: () => {
+              requestMainTab("wallet");
+              navigation.navigate("Home");
+            },
+          },
+        ],
       );
     } catch (e) {
       Alert.alert(

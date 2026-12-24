@@ -6,6 +6,7 @@ import { useNavigation, useRoute, type RouteProp } from "@react-navigation/nativ
 import { useEffect } from "react";
 import { View } from "react-native";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { Caption, Hint, ScreenTitle } from "../components/ui";
 import { useI18n } from "../i18n";
 import { armHomeTourIfNeeded } from "../home/homeTour";
@@ -28,6 +29,7 @@ export function BackupEnabledSuccessScreen() {
       if (cancelled) return;
       await new Promise((r) => setTimeout(r, 2000));
       if (cancelled) return;
+      requestMainTab("chat");
       navigation.reset({ index: 0, routes: [{ name: "Home" }] });
     })();
     return () => {

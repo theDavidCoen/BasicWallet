@@ -6,6 +6,7 @@ import { useNavigation, useRoute, type RouteProp } from "@react-navigation/nativ
 import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button, Caption, ScreenTitle } from "../components/ui";
 import { sharedPayloadToContact } from "../contacts/contactShare";
@@ -50,7 +51,10 @@ export function ContactShareOfferScreen() {
   async function finishAndLeave() {
     await dismissContactShareOffer(offerId);
     if (navigation.canGoBack()) navigation.goBack();
-    else navigation.navigate("Home");
+    else {
+      requestMainTab("chat");
+      navigation.navigate("Home");
+    }
   }
 
   async function onAdd() {
@@ -91,7 +95,14 @@ export function ContactShareOfferScreen() {
       <ScreenChrome logoScale={0.77}>
         <ScreenTitle>{t("contacts.shareTitle")}</ScreenTitle>
         <Caption>{t("contacts.shareUnavailable")}</Caption>
-        <Button onPress={() => navigation.navigate("Home")}>{t("contacts.home")}</Button>
+        <Button
+          onPress={() => {
+            requestMainTab("chat");
+            navigation.navigate("Home");
+          }}
+        >
+          {t("contacts.home")}
+        </Button>
       </ScreenChrome>
     );
   }

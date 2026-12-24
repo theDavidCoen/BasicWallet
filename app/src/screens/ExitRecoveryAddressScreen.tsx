@@ -18,6 +18,7 @@ import {
 } from "@react-navigation/native";
 import { ExitStepHeader, EXIT_STEP } from "../components/ExitStepHeader";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button, Caption, Hint, ScreenTitle, TextField } from "../components/ui";
 import { getNetworkConfig } from "../config/network";
@@ -54,6 +55,7 @@ export function ExitRecoveryAddressScreen() {
 
   function routeAfterSave(savedNonEmpty: boolean) {
     if (from === "reminder") {
+      requestMainTab("wallet");
       navigation.navigate("Home");
       return;
     }

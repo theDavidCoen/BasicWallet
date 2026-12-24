@@ -78,11 +78,7 @@ import {
   wasChatInboundHomeCredited,
 } from "../chat/chatInboundHomeCredit";
 import { listInboundPaymentsByStatus } from "../chat/chatStore";
-import {
-  isHomeTourPendingSync,
-  isHomeTourUiOpen,
-  subscribeHomeTourUi,
-} from "../home/homeTour";
+import { isHomeTourUiOpen, subscribeHomeTourUi } from "../home/homeTour";
 import { subscribeAppUnlocked } from "../security/appLockEvents";
 import { isPresencePromptInFlight } from "../security/presencePrompt";
 import { readPrivacySettings } from "../security/privacySettings";
@@ -2443,17 +2439,13 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
           // Create/passkey path starts open before/during Spotlight D. Keystore +
           // Wallet.create on the JS/native bridge froze Samsung ~5s after first
           // Next (rc.7: Soft* off, paint 21ms, then silent stall). Wait for tour.
-          if (
-            homeTourUiOpenRef.current ||
-            isHomeTourUiOpen() ||
-            isHomeTourPendingSync()
-          ) {
+          if (homeTourUiOpenRef.current || isHomeTourUiOpen()) {
             console.warn(
               "[basic] openHdWalletFromKeystore deferred (home tour open)",
             );
             await new Promise<void>((resolve) => {
               const done = () => {
-                if (!isHomeTourUiOpen() && !isHomeTourPendingSync()) {
+                if (!isHomeTourUiOpen()) {
                   resolve();
                   return true;
                 }
@@ -2489,20 +2481,13 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
             try {
               await afterInteractionsOrTimeout(800);
               if (selectedIdRef.current !== walletId) return;
-              if (
-                homeTourUiOpenRef.current ||
-                isHomeTourUiOpen() ||
-                isHomeTourPendingSync()
-              ) {
+              if (homeTourUiOpenRef.current || isHomeTourUiOpen()) {
                 console.warn(
                   "[basic] post-open restore/reload deferred (home tour open)",
                 );
                 await new Promise<void>((resolve) => {
                   const done = () => {
-                    if (
-                      !isHomeTourUiOpen() &&
-                      !isHomeTourPendingSync()
-                    ) {
+                    if (!isHomeTourUiOpen()) {
                       resolve();
                       return true;
                     }
@@ -3581,7 +3566,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   // stay fluid — catch-up runs when the tour latch clears (homeTourUiEpoch).
   useEffect(() => {
     if (!ready || !engineBootAllowed || !hasWallet) return;
-    if (isHomeTourUiOpen() || isHomeTourPendingSync()) {
+    if (isHomeTourUiOpen()) {
       // Show Home+tour with cached balance; do not wait on Wallet.create.
       if (!sessionLive) setSessionLive(true);
       console.warn("[basic] engine open deferred (home tour pending/open)");
@@ -3663,11 +3648,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     if (!w || !walletId || selectedWallet?.kind !== "arkade") return;
     // Do not arm the poll loop at all while Spotlight D owns the JS thread
     // (create-path setWallet mid-tour used to start boosted ticks + notify flip).
-    if (
-      homeTourUiOpenRef.current ||
-      isHomeTourUiOpen() ||
-      isHomeTourPendingSync()
-    ) {
+    if (homeTourUiOpenRef.current || isHomeTourUiOpen()) {
       console.warn("[basic] balancePoll deferred (home tour open)");
       return;
     }
@@ -3731,11 +3712,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     const w = wallet;
     const walletId = selectedIdRef.current;
     if (!w || !walletId || selectedWallet?.kind !== "arkade") return;
-    if (
-      homeTourUiOpenRef.current ||
-      isHomeTourUiOpen() ||
-      isHomeTourPendingSync()
-    ) {
+    if (homeTourUiOpenRef.current || isHomeTourUiOpen()) {
       console.warn("[basic] notifyIncomingFunds deferred start (home tour open)");
       return;
     }

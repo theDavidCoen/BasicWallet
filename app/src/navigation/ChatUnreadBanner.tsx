@@ -27,6 +27,14 @@ import { useHomeTourUiOpen } from "../home/useHomeTourUiOpen";
 import { useWallet } from "../wallet/WalletProvider";
 import { useSheets } from "./SheetHost";
 import { colors } from "../theme/colors";
+import {
+  getActiveMainTab,
+  MAIN_TAB_BAR_HEIGHT,
+  requestMainTab,
+  subscribeMainTabs,
+  type MainTab,
+} from "./mainTabsStore";
+import { setBottomBannerHeight } from "./bottomBannerInsetStore";
 
 function emptySummary(): UnreadChatSummary {
   return {
@@ -83,7 +91,13 @@ export function ChatUnreadBanner({
   const [summary, setSummary] = useState<UnreadChatSummary>(emptySummary);
   const [dismissWatermarkMs, setDismissWatermarkMs] = useState(0);
   const [routeName, setRouteName] = useState<string | undefined>();
+  const [activeTab, setActiveTab] = useState<MainTab>(() => getActiveMainTab());
   const homeTourOpen = useHomeTourUiOpen();
+
+  useEffect(() => {
+    setActiveTab(getActiveMainTab());
+    return subscribeMainTabs(() => setActiveTab(getActiveMainTab()));
+  }, []);
 
   const sheetOpen =
     activityOpen ||
@@ -160,17 +174,32 @@ export function ChatUnreadBanner({
     homeTourOpen ||
     !bannerEligible ||
     !hasWallet ||
-    routeName !== "Home";
+    routeName !== "Home" ||
+    activeTab === "chat";
+
+  useEffect(() => {
+    if (hidden) setBottomBannerHeight("chatUnread", 0);
+    return () => setBottomBannerHeight("chatUnread", 0);
+  }, [hidden]);
 
   if (hidden) return null;
+
+  const tabBarVisible = routeName === "Home" && !homeTourOpen;
+  const bannerBottomPadding = tabBarVisible
+    ? MAIN_TAB_BAR_HEIGHT + Math.max(insets.bottom, 12) + 8
+    : Math.max(insets.bottom, 12) + 8;
 
   const { title, body } = bannerCopy(summary);
 
   return (
     <View
       pointerEvents="box-none"
-      style={[styles.overlay, { paddingBottom: Math.max(insets.bottom, 12) + 8 }]}
+      style={[styles.overlay, { paddingBottom: bannerBottomPadding }]}
     >
+      <View
+        pointerEvents="box-none"
+        onLayout={(e) => setBottomBannerHeight("chatUnread", e.nativeEvent.layout.height)}
+      >
       <View style={styles.dialog}>
         <Pressable
           style={styles.closeHit}
@@ -189,7 +218,8 @@ export function ChatUnreadBanner({
                 contactId: summary.singleContactId,
               });
             } else {
-              navigationRef.navigate("PayHub");
+              requestMainTab("chat");
+              navigationRef.navigate("Home");
             }
           }}
           accessibilityRole="button"
@@ -198,6 +228,7 @@ export function ChatUnreadBanner({
           <Text style={styles.title}>{title}</Text>
           <Text style={styles.body}>{body}</Text>
         </Pressable>
+      </View>
       </View>
     </View>
   );

@@ -24,6 +24,17 @@ let doneLatch: boolean | null = null;
 /** True while the tour Modal is visible — banners/toasts must stay hidden. */
 let tourUiOpen = false;
 const tourUiListeners = new Set<() => void>();
+const pendingListeners = new Set<() => void>();
+
+function notifyPendingListeners(): void {
+  for (const fn of pendingListeners) {
+    try {
+      fn();
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 export function isHomeTourPendingSync(): boolean {
   return pendingLatch;
@@ -57,6 +68,14 @@ export function subscribeHomeTourUi(listener: () => void): () => void {
   };
 }
 
+/** Subscribe to pending changes (armed, dismissed, QA force). Returns unsubscribe. */
+export function subscribeHomeTourPending(listener: () => void): () => void {
+  pendingListeners.add(listener);
+  return () => {
+    pendingListeners.delete(listener);
+  };
+}
+
 export async function isHomeTourDone(): Promise<boolean> {
   try {
     if (doneLatch === true) return true;
@@ -74,7 +93,10 @@ export async function isHomeTourPending(): Promise<boolean> {
     if (doneLatch === true || (await isHomeTourDone())) return false;
     if (pendingLatch) return true;
     const pending = (await AsyncStorage.getItem(HOME_TOUR_PENDING_KEY)) === "1";
-    if (pending) pendingLatch = true;
+    if (pending) {
+      pendingLatch = true;
+      notifyPendingListeners();
+    }
     return pending;
   } catch {
     return pendingLatch;
@@ -88,21 +110,21 @@ export async function isHomeTourPending(): Promise<boolean> {
  */
 export async function armHomeTourIfNeeded(): Promise<void> {
   if (doneLatch === true) return;
-  // Optimistic latch immediately so any concurrent Home mount sees pending.
   pendingLatch = true;
-  // Hide Home banners before Home/Modal paint (chat toast was racing the tour).
-  setHomeTourUiOpen(true);
+  notifyPendingListeners();
   try {
     if ((await AsyncStorage.getItem(HOME_TOUR_DONE_KEY)) === "1") {
       doneLatch = true;
       pendingLatch = false;
       setHomeTourUiOpen(false);
+      notifyPendingListeners();
       return;
     }
     doneLatch = false;
     await AsyncStorage.setItem(HOME_TOUR_PENDING_KEY, "1");
   } catch {
     pendingLatch = true;
+    notifyPendingListeners();
   }
 }
 
@@ -110,6 +132,7 @@ export async function armHomeTourIfNeeded(): Promise<void> {
 export async function markHomeTourDone(): Promise<void> {
   pendingLatch = false;
   doneLatch = true;
+  notifyPendingListeners();
   setHomeTourUiOpen(false);
   try {
     await AsyncStorage.setItem(HOME_TOUR_DONE_KEY, "1");
@@ -126,6 +149,7 @@ export async function markHomeTourDone(): Promise<void> {
 export async function markHomeTourDoneForFactoryReset(): Promise<void> {
   pendingLatch = false;
   doneLatch = true;
+  notifyPendingListeners();
   try {
     await AsyncStorage.setItem(HOME_TOUR_DONE_KEY, "1");
     await AsyncStorage.removeItem(HOME_TOUR_PENDING_KEY);
@@ -138,6 +162,7 @@ export async function markHomeTourDoneForFactoryReset(): Promise<void> {
 export async function clearHomeTourFlagsForQa(): Promise<void> {
   pendingLatch = false;
   doneLatch = null;
+  notifyPendingListeners();
   try {
     await AsyncStorage.multiRemove([HOME_TOUR_DONE_KEY, HOME_TOUR_PENDING_KEY]);
   } catch {
@@ -156,7 +181,7 @@ export async function requestForceHomeTourForQa(): Promise<void> {
   pendingLatch = true;
   doneLatch = false;
   forceTourRequest = true;
-  setHomeTourUiOpen(true);
+  notifyPendingListeners();
   try {
     await AsyncStorage.setItem(HOME_TOUR_PENDING_KEY, "1");
   } catch {

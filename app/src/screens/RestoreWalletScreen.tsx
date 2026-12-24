@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { requestMainTab } from "../navigation/mainTabsStore";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { getMnemonicSource } from "../wallet/mnemonicMeta";
 import { RestoreWalletContent } from "./RestoreWalletContent";
@@ -25,6 +26,7 @@ export function RestoreWalletScreen() {
           if (dest === "Ready") {
             navigation.reset({ index: 0, routes: [{ name: "Ready" }] });
           } else {
+            requestMainTab("wallet");
             navigation.navigate("Home");
           }
         }}
