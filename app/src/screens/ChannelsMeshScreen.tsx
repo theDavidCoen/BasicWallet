@@ -1,5 +1,5 @@
 import { useFocusEffect } from "@react-navigation/native";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Keyboard,
   ScrollView,
@@ -60,9 +60,15 @@ export function ChannelsMeshScreen() {
   const [nickFeedback, setNickFeedback] = useState<string | null>(null);
   const [nickError, setNickError] = useState<string | null>(null);
   const [savingNick, setSavingNick] = useState(false);
+  const savingNickRef = useRef(false);
+  const mountedRef = useRef(true);
   const [composer, setComposer] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => () => {
+    mountedRef.current = false;
+  }, []);
 
   useEffect(() => {
     setMeshFgsCopy({
@@ -105,7 +111,7 @@ export function ChannelsMeshScreen() {
   }
 
   async function onSaveNickname() {
-    if (savingNick) return;
+    if (savingNickRef.current) return;
     const trimmed = nickDraft.trim();
     if (!trimmed) {
       setNickDraft(snap.nickname);
@@ -113,11 +119,13 @@ export function ChannelsMeshScreen() {
       setNickError(null);
       return;
     }
+    savingNickRef.current = true;
     setSavingNick(true);
     setNickFeedback(null);
     setNickError(null);
     try {
       const result = await saveMeshNickname(trimmed);
+      if (!mountedRef.current) return;
       const next = getMeshRuntimeSnapshot();
       setSnap(next);
       if (result === "ok") {
@@ -131,8 +139,15 @@ export function ChannelsMeshScreen() {
         return;
       }
       setNickError(t("chat.meshNicknameSaveFailed"));
+    } catch {
+      if (mountedRef.current) {
+        setNickError(t("chat.meshNicknameSaveFailed"));
+      }
     } finally {
-      setSavingNick(false);
+      savingNickRef.current = false;
+      if (mountedRef.current) {
+        setSavingNick(false);
+      }
     }
   }
 
