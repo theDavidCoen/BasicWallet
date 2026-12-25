@@ -11,7 +11,12 @@ import { applyMeshRetention, openMeshDatabase } from "./meshDb";
 import { readMeshSecretsForHandoff } from "./meshIdentityStore";
 import { meshEventEmitter, meshNativeModule, meshNativePresent } from "./meshNative";
 import { defaultMeshNickname, nicknameByteLength } from "./meshNickname";
-import { setMeshEnabledFlag, setMeshStartingFlag } from "./meshRadioMutex";
+import {
+  heldPairReasons,
+  setMeshEnabledFlag,
+  setMeshPairReleaseHandler,
+  setMeshStartingFlag,
+} from "./meshRadioMutex";
 import {
   insertPublicMessage,
   listPublicMessages,
@@ -58,6 +63,7 @@ const NICKNAME_MAX_BYTES = 255;
 let started = false;
 let enabled = false;
 let enabling = false;
+let deferredForPair = false;
 let status: MeshRuntimeStatus = "off";
 let nickname = "";
 let peers: MeshPeerRow[] = [];
@@ -343,19 +349,26 @@ export async function startMeshRuntime(): Promise<void> {
   if (started) return;
   started = true;
   ensureUnlockSubscription();
+  setMeshPairReleaseHandler(resumeDeferredMeshAfterPair);
+  // Hold starting before the enabled flag is visible to pair acquire.
+  setMeshStartingFlag(true);
   try {
     await openMeshDatabase();
     enabled = await readMeshEnabled();
-    setMeshEnabledFlag(enabled);
-    messages = await listPublicMessages();
     if (!enabled) {
+      setMeshEnabledFlag(false);
+      messages = await listPublicMessages();
       status = "off";
+      setMeshStartingFlag(false);
       notify();
       return;
     }
+    setMeshEnabledFlag(true);
+    messages = await listPublicMessages();
     await enableMeshInternal();
   } catch {
     enabled = false;
+    deferredForPair = false;
     setMeshEnabledFlag(false);
     setMeshStartingFlag(false);
     status = "off";
@@ -377,6 +390,7 @@ export async function stopMeshRuntime(): Promise<void> {
   started = false;
   enabled = false;
   enabling = false;
+  deferredForPair = false;
   setMeshEnabledFlag(false);
   setMeshStartingFlag(false);
   cachedNostrPubHex = null;
@@ -384,10 +398,24 @@ export async function stopMeshRuntime(): Promise<void> {
   notify();
 }
 
+function deferMeshStartForPair(): void {
+  deferredForPair = true;
+  status = "paused";
+  notify();
+}
+
+async function resumeDeferredMeshAfterPair(): Promise<void> {
+  if (!enabled || !deferredForPair) return;
+  deferredForPair = false;
+  if (status === "paused") status = "off";
+  await enableMeshInternal();
+}
+
 async function enableMeshInternal(): Promise<void> {
   if (enabling) return;
-  if (status === "active" || status === "paused" || status === "starting") {
+  if (!deferredForPair && (status === "active" || status === "paused" || status === "starting")) {
     started = true;
+    setMeshStartingFlag(false);
     return;
   }
   enabling = true;
@@ -400,6 +428,10 @@ async function enableMeshInternal(): Promise<void> {
     if (!meshNativePresent()) {
       status = "nativeMissing";
       notify();
+      return;
+    }
+    if (heldPairReasons().length > 0) {
+      deferMeshStartForPair();
       return;
     }
     const ble = await ensureBlePermissions();
@@ -423,6 +455,10 @@ async function enableMeshInternal(): Promise<void> {
       return;
     }
     try {
+      if (heldPairReasons().length > 0) {
+        deferMeshStartForPair();
+        return;
+      }
       const startedNative = await mod.start({
         noiseSecretHex: handoff.noiseSecretHex,
         ed25519SeedHex: handoff.ed25519SeedHex,
@@ -464,12 +500,17 @@ async function enableMeshInternal(): Promise<void> {
 
 export async function setMeshEnabled(next: boolean): Promise<void> {
   await writeMeshEnabled(next);
-  enabled = next;
-  setMeshEnabledFlag(next);
   if (next) {
+    setMeshPairReleaseHandler(resumeDeferredMeshAfterPair);
+    // Hold starting before the enabled flag is visible to pair acquire.
+    setMeshStartingFlag(true);
+    enabled = true;
+    setMeshEnabledFlag(true);
     started = true;
     await enableMeshInternal();
   } else {
+    enabled = false;
+    setMeshEnabledFlag(false);
     await stopMeshRuntime();
   }
 }

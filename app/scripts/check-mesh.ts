@@ -21,7 +21,9 @@ import {
   releasePairScanIfClientGone,
   resetMeshRadioMutexForTests,
   setMeshEnabledFlag,
+  setMeshPairReleaseHandler,
   setMeshRadioMutexHooks,
+  setMeshStartingFlag,
   trackDevice1GattClient,
 } from "../src/mesh/meshRadioMutex";
 import { classifySendCap, linkFrameCap, originateCapBytes } from "../src/mesh/meshTxCap";
@@ -212,6 +214,64 @@ async function runMutexContracts(): Promise<void> {
   await pending;
   assert("pair pause runs after mesh start settles", pausedAfterStart);
   await releasePairScanIfClientGone();
+
+  resetMeshRadioMutexForTests();
+  let pauseDuringPreStart = false;
+  setMeshStartingFlag(true);
+  setMeshEnabledFlag(true);
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => {
+      pauseDuringPreStart = true;
+    },
+    resumeAfterPair: async () => undefined,
+    isMeshEnabled: () => true,
+    isNativePresent: () => true,
+    isMeshStarting: () => true,
+  });
+  const preStartAcquire = acquirePairReason("pair-scan");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert(
+    "M3-CR-05 pair acquire waits during startMeshRuntime pre-start window",
+    !pauseDuringPreStart && heldPairReasons().includes("pair-scan"),
+  );
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => {
+      pauseDuringPreStart = true;
+    },
+    resumeAfterPair: async () => undefined,
+    isMeshEnabled: () => true,
+    isNativePresent: () => true,
+    isMeshStarting: () => false,
+  });
+  setMeshStartingFlag(false);
+  await preStartAcquire;
+  assert("M3-CR-05 pair pause runs after the pre-start window settles", pauseDuringPreStart);
+  await releasePairScanIfClientGone();
+
+  resetMeshRadioMutexForTests();
+  setMeshEnabledFlag(false);
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => undefined,
+    resumeAfterPair: async () => undefined,
+    isMeshEnabled: () => false,
+    isNativePresent: () => true,
+  });
+  await acquirePairReason("pair-gatt-server");
+  assert(
+    "M3-CR-05 pair reason stays held so mesh enable can defer radio start",
+    heldPairReasons().includes("pair-gatt-server") && heldPairReasons().length > 0,
+  );
+  await releasePairReason("pair-gatt-server");
+
+  resetMeshRadioMutexForTests();
+  let deferredStarts = 0;
+  setMeshPairReleaseHandler(async () => {
+    deferredStarts += 1;
+  });
+  setMeshEnabledFlag(false);
+  await acquirePairReason("pair-scan");
+  await releasePairScanIfClientGone();
+  assert("M3-CR-05 last pair release resumes deferred mesh start", deferredStarts === 1);
 }
 
 async function main() {
@@ -418,6 +478,34 @@ async function main() {
     "pauseForPair waits while mesh start is in flight",
     moduleKt.includes("while (starting &&") && moduleKt.includes("mesh start did not settle before pause"),
   );
+  const pauseFn = moduleKt.slice(moduleKt.indexOf("fun pauseForPair"), moduleKt.indexOf("fun resumeAfterPair"));
+  assert(
+    "M3-CR-05 pauseForPair never no-ops while starting or radio.running",
+    pauseFn.includes("r.running") &&
+      pauseFn.includes("if (r != null && r.running)") &&
+      !pauseFn.includes("if (!started || r == null || !r.running)") &&
+      pauseFn.includes("mesh radio is still starting or running"),
+  );
+  const startFn = moduleKt.slice(moduleKt.indexOf("fun start("), moduleKt.indexOf("fun stop("));
+  const cleanupFn = moduleKt.slice(
+    moduleKt.indexOf("private fun failStartCleanup"),
+    moduleKt.indexOf("fun start("),
+  );
+  assert(
+    "M3-CR-23 start cleanup stops radio, shuts down JNI, and stops the foreground service",
+    cleanupFn.includes("radio?.stop()") &&
+      cleanupFn.includes("nativeShutdown()") &&
+      cleanupFn.includes("stopForeground()") &&
+      cleanupFn.includes("started = false"),
+  );
+  assert(
+    "M3-CR-23 post-radio start failures clean up before reject",
+    startFn.includes("failStartCleanup()") &&
+      startFn.indexOf("failStartCleanup()") < startFn.indexOf("promise.reject(\"PERMISSION\"") &&
+      startFn.includes("} catch (e: SecurityException) {\n        failStartCleanup()") &&
+      startFn.includes("} catch (e: Exception) {\n        failStartCleanup()") &&
+      startFn.indexOf("failStartCleanup()") < startFn.lastIndexOf("starting = false"),
+  );
   assert("pauseForPair fails closed if mesh links remain up", moduleKt.includes("r.meshLinksStillUp()"));
   assert("native start parses TOFU import and fails closed", moduleKt.includes("nativeTofuImport") && moduleKt.includes("TOFU_IMPORT"));
   assert("Kotlin zeros start secrets in finally", moduleKt.includes("noise.fill(0)") && moduleKt.includes("finally"));
@@ -428,8 +516,35 @@ async function main() {
   const identity = read("app/src/mesh/meshIdentityStore.ts");
   const runtime = read("app/src/mesh/meshRuntime.ts");
   const enableFn = runtime.slice(runtime.indexOf("async function enableMeshInternal"));
+  const startRuntimeFn = runtime.slice(
+    runtime.indexOf("export async function startMeshRuntime"),
+    runtime.indexOf("export async function stopMeshRuntime"),
+  );
+  const setEnabledFn = runtime.slice(
+    runtime.indexOf("export async function setMeshEnabled"),
+    runtime.indexOf("export async function saveMeshNickname"),
+  );
   assert("runtime caches Nostr pubkey from unlock, not the 8s timer", runtime.includes("subscribeAppUnlocked") && !runtime.includes("maybeRefreshNostrPubkey"));
   assert("runtime attaches radio listeners before native start", enableFn.indexOf("attachEvents()") < enableFn.indexOf("await mod.start("));
+  assert(
+    "M3-CR-05 startMeshRuntime holds starting before the enabled flag is visible",
+    startRuntimeFn.indexOf("setMeshStartingFlag(true)") >= 0 &&
+      startRuntimeFn.indexOf("setMeshStartingFlag(true)") < startRuntimeFn.indexOf("setMeshEnabledFlag(true)") &&
+      startRuntimeFn.indexOf("setMeshStartingFlag(true)") < startRuntimeFn.indexOf("await listPublicMessages()"),
+  );
+  assert(
+    "M3-CR-05 setMeshEnabled(true) holds starting before the enabled flag is visible",
+    setEnabledFn.indexOf("setMeshStartingFlag(true)") >= 0 &&
+      setEnabledFn.indexOf("setMeshStartingFlag(true)") < setEnabledFn.indexOf("setMeshEnabledFlag(true)"),
+  );
+  assert(
+    "M3-CR-05 mesh start defers radio while a pair mutex reason is held",
+    enableFn.includes("heldPairReasons().length > 0") &&
+      enableFn.indexOf("heldPairReasons().length > 0") < enableFn.indexOf("await mod.start(") &&
+      runtime.includes("deferMeshStartForPair") &&
+      runtime.includes("resumeDeferredMeshAfterPair") &&
+      runtime.includes("setMeshPairReleaseHandler"),
+  );
   assert("runtime maps missing native only when the module is absent", runtime.includes('status = "nativeMissing"') && runtime.includes("if (!meshNativePresent())"));
   assert("JS SecureStore owns mesh identity slots", identity.includes("basic.mesh.noise.sk.v1"));
   assert("handoff zeroizes JS byte copies", identity.includes("noiseBytes.fill(0)"));

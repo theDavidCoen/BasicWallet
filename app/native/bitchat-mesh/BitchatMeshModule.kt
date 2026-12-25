@@ -163,6 +163,28 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun removeListeners(count: Int) {}
 
+  private fun failStartCleanup() {
+    started = false
+    try {
+      radio?.stop()
+    } catch (_: Exception) {
+    }
+    try {
+      onMesh {
+        try {
+          BitchatMeshNative.nativeShutdown()
+        } catch (_: Exception) {
+        }
+      }
+    } catch (_: Exception) {
+    }
+    try {
+      stopForeground()
+    } catch (_: Exception) {
+    }
+    BitchatMeshForegroundService.pausedForPair = false
+  }
+
   @ReactMethod
   fun start(opts: ReadableMap, promise: Promise) {
     starting = true
@@ -203,6 +225,7 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
             parsed
           }
         if (!init.optBoolean("ok")) {
+          failStartCleanup()
           promise.reject(init.optString("code", "START_FAIL"), init.optString("message", "native start failed"))
           return@Thread
         }
@@ -216,10 +239,7 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
             }
           }
         if (startErr != null) {
-          onMesh {
-            radio?.stop()
-            BitchatMeshNative.nativeShutdown()
-          }
+          failStartCleanup()
           promise.reject(startErr, "mesh radio failed to start")
           return@Thread
         }
@@ -231,11 +251,7 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
           }
         }
         if (radio?.radioLive() != true) {
-          onMesh {
-            radio?.stop()
-            BitchatMeshNative.nativeShutdown()
-            stopForeground()
-          }
+          failStartCleanup()
           promise.reject("GATT_OPEN", "mesh radio did not become ready")
           return@Thread
         }
@@ -244,8 +260,10 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
         emitStatusNow()
         promise.resolve(jsonToMap(init))
       } catch (e: SecurityException) {
+        failStartCleanup()
         promise.reject("PERMISSION", e.message, e)
       } catch (e: Exception) {
+        failStartCleanup()
         promise.reject("START_FAIL", e.message, e)
       } finally {
         noise.fill(0)
@@ -352,19 +370,24 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
           return@Thread
         }
         val r = radio
-        if (!started || r == null || !r.running) {
-          promise.resolve(true)
+        // Never treat !started as a safe no-op while the radio is still running.
+        if (r != null && r.running) {
+          BitchatMeshForegroundService.pausedForPair = true
+          startForeground()
+          val ok = r.pauseForPair()
+          emitStatusNow()
+          if (!ok || r.meshLinksStillUp()) {
+            promise.reject("PAUSE_FAIL", "mesh radio did not pause within 10 seconds")
+          } else {
+            promise.resolve(true)
+          }
           return@Thread
         }
-        BitchatMeshForegroundService.pausedForPair = true
-        startForeground()
-        val ok = r.pauseForPair()
-        emitStatusNow()
-        if (!ok || r.meshLinksStillUp()) {
-          promise.reject("PAUSE_FAIL", "mesh radio did not pause within 10 seconds")
-        } else {
-          promise.resolve(true)
+        if (starting || (r != null && r.running)) {
+          promise.reject("PAUSE_FAIL", "mesh radio is still starting or running")
+          return@Thread
         }
+        promise.resolve(true)
       } catch (e: Exception) {
         promise.reject("PAUSE_FAIL", e.message, e)
       }

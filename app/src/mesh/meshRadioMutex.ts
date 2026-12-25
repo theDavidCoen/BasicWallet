@@ -44,12 +44,23 @@ async function defaultPause(): Promise<void> {
 
 async function defaultResume(): Promise<void> {
   const mod = loadNativeMesh();
-  if (!mod?.resumeAfterPair) return;
-  try {
-    await mod.resumeAfterPair();
-  } catch {
-    /* resume never throws to pair callers */
+  if (mod?.resumeAfterPair) {
+    try {
+      await mod.resumeAfterPair();
+    } catch {
+      /* resume never throws to pair callers */
+    }
   }
+  if (!pairReleaseHandler) return;
+  try {
+    await pairReleaseHandler();
+  } catch {
+    /* deferred mesh start must not throw to pair callers */
+  }
+}
+
+export function setMeshPairReleaseHandler(handler: (() => Promise<void>) | null): void {
+  pairReleaseHandler = handler;
 }
 
 let hooks: MeshRadioMutexHooks = {
@@ -62,6 +73,7 @@ let hooks: MeshRadioMutexHooks = {
 
 let meshEnabledFlag = false;
 let meshStartingFlag = false;
+let pairReleaseHandler: (() => Promise<void>) | null = null;
 
 export function setMeshEnabledFlag(enabled: boolean): void {
   meshEnabledFlag = enabled;
@@ -91,6 +103,7 @@ export function resetMeshRadioMutexForTests(): void {
   device1Connected = false;
   meshEnabledFlag = false;
   meshStartingFlag = false;
+  pairReleaseHandler = null;
   hooks = {
     pauseForPair: defaultPause,
     resumeAfterPair: defaultResume,
