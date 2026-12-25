@@ -35,6 +35,11 @@ import {
   isCursorBotContact,
 } from "../agent/botContact";
 import { suggestionChipsFor, useI18n } from "../i18n";
+import {
+  getMeshRuntimeSnapshot,
+  subscribeMeshRuntime,
+  type MeshRuntimeStatus,
+} from "../mesh/meshRuntime";
 import { hasNostrIdentity } from "../nostr/identityStore";
 import {
   ensureAndroidNotificationPermission,
@@ -57,6 +62,27 @@ const FAB_SIZE = 56;
 const FAB_GAP = 16;
 
 type ChatFilter = "all" | "direct" | "groups" | "mesh";
+
+function meshPillKey(status: MeshRuntimeStatus): string {
+  switch (status) {
+    case "active":
+      return "chat.transportMeshActive";
+    case "starting":
+      return "chat.transportMeshStarting";
+    case "paused":
+      return "chat.transportMeshPaused";
+    case "permission":
+      return "chat.transportMeshPermission";
+    case "btOff":
+      return "chat.transportMeshBtOff";
+    case "radioError":
+      return "chat.transportMeshRadioError";
+    case "nativeMissing":
+      return "chat.transportMeshNativeMissing";
+    default:
+      return "chat.transportMeshOff";
+  }
+}
 
 function NostrIdentity({ size = 22 }: { size?: number }) {
   return (
@@ -177,6 +203,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const suggestionChips = suggestionChipsFor(locale);
   const [filter, setFilter] = useState<ChatFilter>("all");
   const [identityPresent, setIdentityPresent] = useState<boolean | null>(null);
+  const [meshSnap, setMeshSnap] = useState(() => getMeshRuntimeSnapshot());
   const [bannerStackHeight, setBannerStackHeight] = useState(() =>
     getBottomBannerStackHeight(),
   );
@@ -257,6 +284,12 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   }, []);
 
   useEffect(() => subscribeChatStore(reload), [reload]);
+
+  useEffect(() => {
+    return subscribeMeshRuntime(() => {
+      setMeshSnap(getMeshRuntimeSnapshot());
+    });
+  }, []);
 
   useEffect(() => {
     if (!chatTabActive) return;
@@ -448,9 +481,20 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
             </Text>
           </View>
           <View style={styles.transportPill}>
-            <View style={[styles.transportDot, styles.transportDotOff]} />
-            <Text style={styles.transportTextMuted} numberOfLines={1}>
-              {t("chat.transportMeshInactive")}
+            <View
+              style={[
+                styles.transportDot,
+                meshSnap.status === "active" ? styles.transportDotOn : styles.transportDotOff,
+              ]}
+            />
+            <Text
+              style={[
+                meshSnap.status === "active" ? styles.transportText : styles.transportTextMuted,
+                meshSnap.status === "active" && styles.transportOn,
+              ]}
+              numberOfLines={1}
+            >
+              {t(meshPillKey(meshSnap.status))}
             </Text>
           </View>
         </View>

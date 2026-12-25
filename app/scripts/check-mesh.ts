@@ -83,7 +83,6 @@ const FORBIDDEN = [
   "app/src/screens/BackupEnabledSuccessScreen.tsx",
   "app/src/screens/RestoreWalletScreen.tsx",
   "app/src/screens/RestoreWalletContent.tsx",
-  "app/src/screens/PayHubScreen.tsx",
   "app/src/chat/chatEnvelope.ts",
   "app/src/account/accountDb.ts",
   "app/src/account/sqliteCipher.ts",
@@ -369,6 +368,16 @@ async function main() {
     "meshSendNoReadyLink",
     "meshSendFailed",
     "meshNicknameTooLong",
+    "meshNicknameSaved",
+    "meshNicknameSaveFailed",
+    "transportMeshActive",
+    "transportMeshStarting",
+    "transportMeshPaused",
+    "transportMeshOff",
+    "transportMeshPermission",
+    "transportMeshBtOff",
+    "transportMeshRadioError",
+    "transportMeshNativeMissing",
     "meshPeerIdLabel",
     "meshFgsChannel",
     "meshFgsTitle",
@@ -400,7 +409,25 @@ async function main() {
   const channels = read("app/src/screens/ChannelsMeshScreen.tsx");
   const payHub = read("app/src/screens/PayHubScreen.tsx");
   assert("ChannelsMeshScreen does not read chat.transportMeshInactive", !channels.includes("chat.transportMeshInactive"));
-  assert("PayHubScreen still contains chat.transportMeshInactive", payHub.includes("chat.transportMeshInactive"));
+  assert(
+    "ChannelsMeshScreen shows nickname save feedback in the nickname card",
+    channels.includes("nickFeedback") &&
+      channels.includes("nickError") &&
+      channels.includes("savingNick") &&
+      channels.includes('t("chat.meshNicknameSaved")') &&
+      channels.includes('t("chat.meshNicknameSaveFailed")') &&
+      channels.includes('t("chat.meshNicknameTooLong")') &&
+      !channels.includes('setSendError(t("chat.meshNicknameTooLong"))'),
+  );
+  assert(
+    "PayHubScreen mesh pill follows live mesh runtime status",
+    payHub.includes("subscribeMeshRuntime") &&
+      payHub.includes("getMeshRuntimeSnapshot") &&
+      payHub.includes("chat.transportMeshActive") &&
+      payHub.includes("meshSnap.status === \"active\"") &&
+      payHub.includes("styles.transportDotOn") &&
+      !payHub.includes('t("chat.transportMeshInactive")'),
+  );
 
   const cargoCfg = read("native/rust/.cargo/config.toml");
   assert(

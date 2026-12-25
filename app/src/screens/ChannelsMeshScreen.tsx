@@ -1,6 +1,7 @@
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useEffect, useState } from "react";
 import {
+  Keyboard,
   ScrollView,
   StyleSheet,
   Switch,
@@ -56,6 +57,9 @@ export function ChannelsMeshScreen() {
   const { t } = useI18n();
   const [snap, setSnap] = useState(() => getMeshRuntimeSnapshot());
   const [nickDraft, setNickDraft] = useState(snap.nickname);
+  const [nickFeedback, setNickFeedback] = useState<string | null>(null);
+  const [nickError, setNickError] = useState<string | null>(null);
+  const [savingNick, setSavingNick] = useState(false);
   const [composer, setComposer] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -94,13 +98,42 @@ export function ChannelsMeshScreen() {
     }
   }
 
+  function onNickDraftChange(next: string) {
+    setNickDraft(next);
+    setNickFeedback(null);
+    setNickError(null);
+  }
+
   async function onSaveNickname() {
-    const result = await saveMeshNickname(nickDraft);
-    if (result === "NICKNAME_TOO_LONG") {
-      setSendError(t("chat.meshNicknameTooLong"));
+    if (savingNick) return;
+    const trimmed = nickDraft.trim();
+    if (!trimmed) {
+      setNickDraft(snap.nickname);
+      setNickFeedback(null);
+      setNickError(null);
+      return;
     }
-    setSnap(getMeshRuntimeSnapshot());
-    setNickDraft(getMeshRuntimeSnapshot().nickname);
+    setSavingNick(true);
+    setNickFeedback(null);
+    setNickError(null);
+    try {
+      const result = await saveMeshNickname(trimmed);
+      const next = getMeshRuntimeSnapshot();
+      setSnap(next);
+      if (result === "ok") {
+        Keyboard.dismiss();
+        setNickDraft(next.nickname);
+        setNickFeedback(t("chat.meshNicknameSaved"));
+        return;
+      }
+      if (result === "NICKNAME_TOO_LONG") {
+        setNickError(t("chat.meshNicknameTooLong"));
+        return;
+      }
+      setNickError(t("chat.meshNicknameSaveFailed"));
+    } finally {
+      setSavingNick(false);
+    }
   }
 
   async function onSend() {
@@ -149,12 +182,18 @@ export function ChannelsMeshScreen() {
           <Text style={styles.label}>{t("chat.meshNicknameLabel")}</Text>
           <TextField
             value={nickDraft}
-            onChangeText={setNickDraft}
+            onChangeText={onNickDraftChange}
             autoCapitalize="none"
             autoCorrect={false}
-            editable={snap.enabled}
+            editable={snap.enabled && !savingNick}
           />
-          <Button onPress={() => void onSaveNickname()} disabled={!snap.enabled}>
+          {nickError ? <Text style={styles.error}>{nickError}</Text> : null}
+          {nickFeedback ? <Text style={styles.nickOk}>{nickFeedback}</Text> : null}
+          <Button
+            onPress={() => void onSaveNickname()}
+            disabled={!snap.enabled || !nickDraft.trim()}
+            busy={savingNick}
+          >
             {t("chat.meshNicknameSave")}
           </Button>
         </View>
@@ -292,6 +331,12 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 12,
     color: "#e07474",
+    marginBottom: 8,
+  },
+  nickOk: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    color: "#7dcea0",
     marginBottom: 8,
   },
 });
