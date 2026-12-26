@@ -11,6 +11,8 @@ import type { RootNav } from "../navigation/types";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button, Caption, Hint, ScreenTitle, TextField } from "../components/ui";
 import { useI18n } from "../i18n";
+import { wipeMeshForFactoryReset } from "../mesh/meshWipe";
+import { resetPayHubChatFilter } from "../navigation/payHubChatFilterStore";
 import { factoryResetWipeDevice } from "../security/appReset";
 import { requireUserPresence } from "../security/userPresence";
 import { colors } from "../theme/colors";
@@ -42,6 +44,7 @@ export function ResetAppScreen() {
     t("reset.bullet8"),
     t("reset.bullet9"),
     t("reset.bullet10"),
+    t("reset.bullet11"),
   ];
 
   async function onConfirm() {
@@ -58,8 +61,10 @@ export function ResetAppScreen() {
         return;
       }
 
+      await wipeMeshForFactoryReset();
       await factoryResetWipeDevice();
       await applyFactoryReset();
+      resetPayHubChatFilter();
 
       navigation.reset({ index: 0, routes: [{ name: "OnboardingCreate" }] });
     } catch (e) {

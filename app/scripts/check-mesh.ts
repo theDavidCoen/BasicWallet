@@ -1,0 +1,749 @@
+/**
+ * M3 mesh gate: forbidden paths, attribution, isolation, i18n, and contract tests.
+ */
+import { execSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { defaultMeshNickname, nicknameByteLength } from "../src/mesh/meshNickname";
+import {
+  RETENTION_MAX_AGE_MS,
+  RETENTION_MAX_ROWS,
+  retainPublicMessages,
+} from "../src/mesh/meshRetention";
+import {
+  acquirePairReason,
+  clearDevice1GattClient,
+  hasOpenDevice1GattClient,
+  heldPairReasons,
+  markDevice1GattDisconnected,
+  releasePairReason,
+  releasePairScanIfClientGone,
+  resetMeshRadioMutexForTests,
+  setMeshEnabledFlag,
+  setMeshPairReleaseHandler,
+  setMeshRadioMutexHooks,
+  setMeshStartingFlag,
+  trackDevice1GattClient,
+} from "../src/mesh/meshRadioMutex";
+import { classifySendCap, linkFrameCap, originateCapBytes } from "../src/mesh/meshTxCap";
+import { isLocalMeshPeer } from "../src/mesh/meshSelf";
+import {
+  getPayHubChatFilter,
+  resetPayHubChatFilter,
+  setPayHubChatFilter,
+} from "../src/navigation/payHubChatFilterStore";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const appRoot = join(here, "..");
+const repoRoot = join(appRoot, "..");
+
+let failed = 0;
+function assert(name: string, cond: boolean, detail = "") {
+  if (cond) {
+    console.log(`  PASS  ${name}`);
+  } else {
+    console.log(`  FAIL  ${name}${detail ? ` (${detail})` : ""}`);
+    failed += 1;
+  }
+}
+
+function read(rel: string): string {
+  return readFileSync(join(repoRoot, rel), "utf8");
+}
+
+function walk(dir: string, acc: string[] = []): string[] {
+  if (!existsSync(dir)) return acc;
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    const st = statSync(p);
+    if (st.isDirectory()) walk(p, acc);
+    else acc.push(p);
+  }
+  return acc;
+}
+
+const FORBIDDEN = [
+  "app/src/security/AppLockGate.tsx",
+  "app/src/security/UserPresenceHost.tsx",
+  "app/src/security/accountDbKey.ts",
+  "app/src/security/appLockEvents.ts",
+  "app/src/security/appPin.ts",
+  "app/src/security/appReset.ts",
+  "app/src/security/mnemonicStore.ts",
+  "app/src/security/onboardingSecurityGate.ts",
+  "app/src/security/osBiometrics.ts",
+  "app/src/security/osShareSheet.ts",
+  "app/src/security/presencePinRequest.ts",
+  "app/src/security/presencePrompt.ts",
+  "app/src/security/privacySettings.ts",
+  "app/src/security/shareSafe.ts",
+  "app/src/security/userPresence.ts",
+  "app/src/nostr/backupPackage.ts",
+  "app/src/nostr/backupSync.ts",
+  "app/src/nostr/backupBroadcast.ts",
+  "app/src/screens/AdvancedBackupScreen.tsx",
+  "app/src/screens/NostrBackupScreen.tsx",
+  "app/src/screens/HomeServerBackupScreen.tsx",
+  "app/src/screens/BackupRecapScreen.tsx",
+  "app/src/screens/BackupEnabledSuccessScreen.tsx",
+  "app/src/screens/RestoreWalletScreen.tsx",
+  "app/src/screens/RestoreWalletContent.tsx",
+  "app/src/chat/chatEnvelope.ts",
+  "app/src/account/accountDb.ts",
+  "app/src/account/sqliteCipher.ts",
+  "app/src/screens/SettingsScreen.tsx",
+  "app/src/wallet/WalletProvider.tsx",
+  "app/src/chat/bitchat1Codec.ts",
+  "app/src/buildInfo.ts",
+];
+
+const FORBIDDEN_PREFIXES = [
+  "app/src/security/",
+  "app/src/wallet/",
+  "app/src/lightning/",
+  "app/src/arkade/",
+  "app/src/exit/",
+  "app/native/pair-gatt/",
+];
+
+function resolveBaseRef(): string {
+  try {
+    execSync("git rev-parse --verify feat/messenger-first", { cwd: repoRoot, stdio: "ignore" });
+    return "feat/messenger-first";
+  } catch {
+    return "origin/feat/messenger-first";
+  }
+}
+
+function changedFiles(): string[] {
+  const base = resolveBaseRef();
+  const mergeBase = execSync(`git merge-base HEAD ${base}`, { cwd: repoRoot }).toString().trim();
+  const diff = execSync(`git diff --name-only ${mergeBase}`, { cwd: repoRoot })
+    .toString()
+    .split("\n")
+    .filter(Boolean);
+  const untracked = execSync("git ls-files --others --exclude-standard", { cwd: repoRoot })
+    .toString()
+    .split("\n")
+    .filter(Boolean);
+  return [...new Set([...diff, ...untracked])];
+}
+
+async function runMutexContracts(): Promise<void> {
+  resetMeshRadioMutexForTests();
+  let pauseCalls = 0;
+  let resumeCalls = 0;
+  let pauseShouldFail = false;
+  setMeshEnabledFlag(true);
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => {
+      pauseCalls += 1;
+      if (pauseShouldFail) throw new Error("pause failed");
+    },
+    resumeAfterPair: async () => {
+      resumeCalls += 1;
+    },
+    isMeshEnabled: () => true,
+    isNativePresent: () => true,
+  });
+
+  await acquirePairReason("pair-scan");
+  await acquirePairReason("pair-scan");
+  assert("mutex acquire is idempotent", pauseCalls === 1 && heldPairReasons().includes("pair-scan"));
+
+  trackDevice1GattClient("dev-1");
+  await releasePairReason("pair-scan");
+  assert(
+    "Device 1 hold stays until GATT client disconnects",
+    heldPairReasons().includes("pair-scan") && hasOpenDevice1GattClient(),
+  );
+  markDevice1GattDisconnected();
+  clearDevice1GattClient();
+  await releasePairScanIfClientGone();
+  assert("pair-scan releases after Device 1 disconnect", heldPairReasons().length === 0);
+
+  await acquirePairReason("pair-gatt-server");
+  await acquirePairReason("pair-gatt-server");
+  assert("Device 2 acquire is idempotent", heldPairReasons().includes("pair-gatt-server"));
+  await releasePairReason("pair-gatt-server");
+  await releasePairReason("pair-gatt-server");
+  assert("Device 2 ACK release is idempotent", heldPairReasons().length === 0);
+
+  pauseShouldFail = true;
+  let threw = false;
+  try {
+    await acquirePairReason("pair-scan");
+  } catch {
+    threw = true;
+  }
+  assert("pause failure throws to fail pair start closed", threw);
+  assert("pause failure releases the acquired pair reason", !heldPairReasons().includes("pair-scan"));
+  assert("pause failure resumes mesh", resumeCalls > 0);
+
+  pauseShouldFail = false;
+  resetMeshRadioMutexForTests();
+  setMeshEnabledFlag(false);
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => {
+      throw new Error("should not pause when mesh is off");
+    },
+    resumeAfterPair: async () => undefined,
+    isMeshEnabled: () => false,
+    isNativePresent: () => false,
+  });
+  await acquirePairReason("pair-scan");
+  await releasePairScanIfClientGone();
+  assert("pauseForPair is a no-op when mesh is off or native is absent", heldPairReasons().length === 0);
+  await acquirePairReason("pair-gatt-server");
+  await releasePairReason("pair-gatt-server");
+  assert("cancelPairBle can release pair-scan when no Device 1 client exists", !hasOpenDevice1GattClient());
+
+  resetMeshRadioMutexForTests();
+  let starting = true;
+  let pausedAfterStart = false;
+  setMeshEnabledFlag(true);
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => {
+      pausedAfterStart = !starting;
+    },
+    resumeAfterPair: async () => undefined,
+    isMeshEnabled: () => true,
+    isNativePresent: () => true,
+    isMeshStarting: () => starting,
+  });
+  const pending = acquirePairReason("pair-scan");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert("pair pause waits while mesh enable is in flight", !pausedAfterStart && heldPairReasons().includes("pair-scan"));
+  starting = false;
+  await pending;
+  assert("pair pause runs after mesh start settles", pausedAfterStart);
+  await releasePairScanIfClientGone();
+
+  resetMeshRadioMutexForTests();
+  let pauseDuringPreStart = false;
+  setMeshStartingFlag(true);
+  setMeshEnabledFlag(true);
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => {
+      pauseDuringPreStart = true;
+    },
+    resumeAfterPair: async () => undefined,
+    isMeshEnabled: () => true,
+    isNativePresent: () => true,
+    isMeshStarting: () => true,
+  });
+  const preStartAcquire = acquirePairReason("pair-scan");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert(
+    "M3-CR-05 pair acquire waits during startMeshRuntime pre-start window",
+    !pauseDuringPreStart && heldPairReasons().includes("pair-scan"),
+  );
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => {
+      pauseDuringPreStart = true;
+    },
+    resumeAfterPair: async () => undefined,
+    isMeshEnabled: () => true,
+    isNativePresent: () => true,
+    isMeshStarting: () => false,
+  });
+  setMeshStartingFlag(false);
+  await preStartAcquire;
+  assert("M3-CR-05 pair pause runs after the pre-start window settles", pauseDuringPreStart);
+  await releasePairScanIfClientGone();
+
+  resetMeshRadioMutexForTests();
+  setMeshEnabledFlag(false);
+  setMeshRadioMutexHooks({
+    pauseForPair: async () => undefined,
+    resumeAfterPair: async () => undefined,
+    isMeshEnabled: () => false,
+    isNativePresent: () => true,
+  });
+  await acquirePairReason("pair-gatt-server");
+  assert(
+    "M3-CR-05 pair reason stays held so mesh enable can defer radio start",
+    heldPairReasons().includes("pair-gatt-server") && heldPairReasons().length > 0,
+  );
+  await releasePairReason("pair-gatt-server");
+
+  resetMeshRadioMutexForTests();
+  let deferredStarts = 0;
+  setMeshPairReleaseHandler(async () => {
+    deferredStarts += 1;
+  });
+  setMeshEnabledFlag(false);
+  await acquirePairReason("pair-scan");
+  await releasePairScanIfClientGone();
+  assert("M3-CR-05 last pair release resumes deferred mesh start", deferredStarts === 1);
+}
+
+async function main() {
+  console.log("check:mesh");
+
+  const changed = changedFiles();
+  const forbiddenHit = changed.filter(
+    (f) => FORBIDDEN.includes(f) || FORBIDDEN_PREFIXES.some((p) => f.startsWith(p)),
+  );
+  assert("forbidden-path denylist is untouched", forbiddenHit.length === 0, forbiddenHit.join(", "));
+
+  const pairGatt = read("app/native/pair-gatt/PairGattServerModule.kt");
+  assert(
+    "pair GATT service UUID remains ba51c001-0000-4000-8000-00805f9b34fb",
+    pairGatt.includes("ba51c001-0000-4000-8000-00805f9b34fb"),
+  );
+  const pairDiff = execSync(`git diff --name-only ${resolveBaseRef()} -- app/native/pair-gatt`, {
+    cwd: repoRoot,
+  })
+    .toString()
+    .trim();
+  assert("app/native/pair-gatt is unchanged versus feat/messenger-first", pairDiff.length === 0);
+
+  const notice = read("NOTICE");
+  assert(
+    "NOTICE records pin, Unlicense, and bitchat-protocol",
+    notice.includes("2450290e05fe9cca199bed855719d7e6556391a2") &&
+      notice.includes("Unlicense") &&
+      notice.includes("bitchat-protocol"),
+  );
+
+  const crateToml = read("native/rust/bitchat-protocol/Cargo.toml");
+  assert("vendored crate inlines edition 2021", crateToml.includes('edition = "2021"'));
+  assert("vendored crate inlines rust-version 1.85", crateToml.includes('rust-version = "1.85"'));
+  assert("vendored crate inlines hex 0.4", crateToml.includes('hex = "0.4"'));
+  assert("vendored crate inlines thiserror 2", crateToml.includes('thiserror = "2"'));
+  assert("vendored crate uses static libz-sys", crateToml.includes("libz-sys") && crateToml.includes("static"));
+  assert("vendored crate has no workspace inheritance", !crateToml.includes(".workspace"));
+
+  const lock = read("native/rust/Cargo.lock");
+  assert(
+    "Rust lockfile has no rusqlite, libsqlite3-sys, or sqlcipher",
+    !/\brusqlite\b/.test(lock) && !/\blibsqlite3-sys\b/.test(lock) && !/\bsqlcipher\b/.test(lock),
+  );
+
+  const meshTs = walk(join(appRoot, "src/mesh")).filter((p) => p.endsWith(".ts"));
+  const bannedImports = [
+    "bitchat1Codec",
+    "chatStore",
+    "accountDb",
+    "chatEnvelope",
+    "sqliteCipher",
+    "accountDbKey",
+    "requireAccountDbKeyHex",
+    "appReset",
+    "backupPackage",
+    "pairLoginPackage",
+  ];
+  for (const file of meshTs) {
+    const text = readFileSync(file, "utf8");
+    const rel = relative(repoRoot, file);
+    for (const banned of bannedImports) {
+      assert(`${rel} does not import ${banned}`, !text.includes(banned));
+    }
+  }
+
+  const meshDb = read("app/src/mesh/meshDb.ts");
+  const meshDbKey = read("app/src/mesh/meshDbKey.ts");
+  assert("meshDbKey reads basic.mesh.db.key.v1", meshDbKey.includes("basic.mesh.db.key.v1"));
+  assert("meshDb does not call requireAccountDbKeyHex", !meshDb.includes("requireAccountDbKeyHex"));
+  assert("meshDb does not call openNetworkDatabase", !meshDb.includes("openNetworkDatabase"));
+
+  const meshKeys = [
+    "meshEnable",
+    "meshDisable",
+    "meshStatusOff",
+    "meshStatusStarting",
+    "meshStatusActive",
+    "meshStatusPausedPair",
+    "meshStatusPermission",
+    "meshStatusBtOff",
+    "meshStatusNativeMissing",
+    "meshStatusRadioError",
+    "filterMeshEmptyTitle",
+    "filterMeshEmptyBody",
+    "filterMeshPreview",
+    "filterMeshOpenA11y",
+    "meshNicknameLabel",
+    "meshNicknameSave",
+    "meshRadarTitle",
+    "meshRadarEmpty",
+    "meshBadgeBitchat",
+    "meshBadgeSonar",
+    "meshNpubLabel",
+    "meshRoomTitle",
+    "meshPublicNotice",
+    "meshChatOffBody",
+    "meshChatEmptyBody",
+    "meshOpenChannels",
+    "meshOpenChat",
+    "meshOpenChatA11y",
+    "meshComposerPlaceholder",
+    "meshSend",
+    "meshSendTooLong",
+    "meshSendNoReadyLink",
+    "meshSendFailed",
+    "meshNicknameTooLong",
+    "meshNicknameSaved",
+    "meshNicknameSaveFailed",
+    "transportMeshActive",
+    "transportMeshStarting",
+    "transportMeshPaused",
+    "transportMeshOff",
+    "transportMeshPermission",
+    "transportMeshBtOff",
+    "transportMeshRadioError",
+    "transportMeshNativeMissing",
+    "meshPeerIdLabel",
+    "meshFgsChannel",
+    "meshFgsTitle",
+    "meshFgsBody",
+    "meshFgsPausedPair",
+    "meshPermissionTitle",
+    "meshPermissionBody",
+  ];
+  for (const loc of ["en", "it", "pt"] as const) {
+    const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
+    for (const key of meshKeys) {
+      assert(`${loc} chat.json has ${key}`, typeof chat[key] === "string" && chat[key].length > 0);
+    }
+    const meshFilterCopy = `${chat.filterMeshEmptyTitle} ${chat.filterMeshEmptyBody}`.toLowerCase();
+    assert(
+      `${loc} Mesh filter copy is live and not coming soon`,
+      !meshFilterCopy.includes("coming soon") &&
+        !meshFilterCopy.includes("in arrivo") &&
+        !meshFilterCopy.includes("em breve") &&
+        !meshFilterCopy.includes("later update") &&
+        !meshFilterCopy.includes("prossimo aggiornamento") &&
+        !meshFilterCopy.includes("próxima atualização"),
+    );
+    const body = `${chat.channelsComingSoonTitle} ${chat.channelsComingSoonBody}`.toLowerCase();
+    assert(
+      `${loc} Channels copy drops location-channel promises`,
+      !body.includes("location channels") &&
+        !body.includes("canali per posizione") &&
+        !body.includes("canais por localização"),
+    );
+    const reset = JSON.parse(read(`app/src/i18n/locales/${loc}/reset.json`)) as Record<string, string>;
+    assert(`${loc} reset.json has bullet11`, typeof reset.bullet11 === "string" && reset.bullet11.length > 0);
+  }
+
+  const resetScreen = read("app/src/screens/ResetAppScreen.tsx");
+  assert("ResetAppScreen lists reset.bullet11", resetScreen.includes('t("reset.bullet11")'));
+  assert("ResetAppScreen wipes mesh before factory reset", resetScreen.includes("wipeMeshForFactoryReset"));
+  assert(
+    "ResetAppScreen clears the Chats filter store on factory reset",
+    resetScreen.includes("resetPayHubChatFilter"),
+  );
+
+  const channels = read("app/src/screens/ChannelsMeshScreen.tsx");
+  const payHub = read("app/src/screens/PayHubScreen.tsx");
+  const meshChat = read("app/src/screens/MeshBluetoothChatScreen.tsx");
+  const rootNav = read("app/src/navigation/RootNavigator.tsx");
+  const navTypes = read("app/src/navigation/types.ts");
+  const filterStore = read("app/src/navigation/payHubChatFilterStore.ts");
+  assert("ChannelsMeshScreen does not read chat.transportMeshInactive", !channels.includes("chat.transportMeshInactive"));
+  assert(
+    "ChannelsMeshScreen shows nickname save feedback in the nickname card",
+    channels.includes("nickFeedback") &&
+      channels.includes("nickError") &&
+      channels.includes("savingNick") &&
+      channels.includes('t("chat.meshNicknameSaved")') &&
+      channels.includes('t("chat.meshNicknameSaveFailed")') &&
+      channels.includes('t("chat.meshNicknameTooLong")') &&
+      !channels.includes('setSendError(t("chat.meshNicknameTooLong"))'),
+  );
+  assert(
+    "ChannelsMeshScreen keeps mesh controls, nickname, radar, and opens the dedicated chat",
+    channels.includes("setMeshEnabled") &&
+      channels.includes('t("chat.meshNicknameLabel")') &&
+      channels.includes('t("chat.meshRadarTitle")') &&
+      channels.includes('navigation.navigate("MeshBluetoothChat"') &&
+      channels.includes('returnTo: "channels"') &&
+      channels.includes('t("chat.meshOpenChat")') &&
+      !channels.includes("sendMeshPublic") &&
+      !channels.includes("meshComposerPlaceholder"),
+  );
+  assert(
+    "PayHubScreen mesh pill follows live mesh runtime status",
+    payHub.includes("subscribeMeshRuntime") &&
+      payHub.includes("getMeshRuntimeSnapshot") &&
+      payHub.includes("chat.transportMeshActive") &&
+      payHub.includes("meshSnap.status === \"active\"") &&
+      payHub.includes("styles.transportDotOn") &&
+      !payHub.includes('t("chat.transportMeshInactive")'),
+  );
+  assert(
+    "PayHubScreen Mesh filter opens the dedicated #bluetooth conversation",
+    payHub.includes('filterComingSoon = filter === "groups"') &&
+      payHub.includes("showMeshRoom") &&
+      payHub.includes("openMeshBluetoothChat") &&
+      payHub.includes('navigation.navigate("MeshBluetoothChat"') &&
+      payHub.includes('returnTo: "chats-mesh"') &&
+      payHub.includes('setPayHubChatFilter("mesh")') &&
+      payHub.includes("latestMeshMessage") &&
+      payHub.includes("meshSnap.messages") &&
+      payHub.includes('t("chat.meshRoomTitle")') &&
+      payHub.includes('t("chat.filterMeshEmptyTitle")') &&
+      payHub.includes('t("chat.filterMeshPreview"') &&
+      payHub.includes("meshStatusKey") &&
+      payHub.includes('t("chat.filterGroupsEmptyTitle")') &&
+      payHub.includes('"chat.filterAll"') &&
+      payHub.includes('"chat.filterDirect"') &&
+      !payHub.includes('requestMainTab("channels")') &&
+      !payHub.includes("setMeshEnabled") &&
+      !payHub.includes("sendMeshPublic") &&
+      !payHub.includes("Mesh coming soon"),
+  );
+  assert(
+    "dedicated #bluetooth chat reuses mesh send and storage without enabling mesh",
+    meshChat.includes("sendMeshPublic") &&
+      meshChat.includes("subscribeMeshRuntime") &&
+      meshChat.includes("getMeshRuntimeSnapshot") &&
+      meshChat.includes('t("chat.meshPublicNotice")') &&
+      meshChat.includes('t("chat.meshSendNoReadyLink")') &&
+      meshChat.includes('t("chat.meshSendTooLong")') &&
+      meshChat.includes('t("chat.meshSendFailed")') &&
+      meshChat.includes('t("chat.meshOpenChannels")') &&
+      meshChat.includes("KeyboardAvoidingView") &&
+      meshChat.includes("beforeRemove") &&
+      meshChat.includes("isBackRemoval") &&
+      meshChat.includes('actionType === "GO_BACK"') &&
+      meshChat.includes('actionType === "POP"') &&
+      meshChat.includes('setPayHubChatFilter("mesh")') &&
+      meshChat.includes('requestMainTab("chat")') &&
+      meshChat.includes("latestMessageKey") &&
+      meshChat.includes("latestMessage.timestamp_ms") &&
+      !meshChat.includes("snap.messages.length]);") &&
+      !meshChat.includes("onLogoPress") &&
+      !meshChat.includes("setMeshEnabled") &&
+      !meshChat.includes("chatStore") &&
+      !meshChat.includes("accountDb"),
+  );
+  const homeTabs = read("app/src/navigation/HomeTabsScreen.tsx");
+  assert(
+    "MeshBluetoothChat is registered and back restores Chats Mesh",
+    rootNav.includes('name="MeshBluetoothChat"') &&
+      navTypes.includes("MeshBluetoothChat") &&
+      filterStore.includes("PayHubChatFilter") &&
+      filterStore.includes("resetPayHubChatFilter") &&
+      homeTabs.includes("resetPayHubChatFilter") &&
+      meshChat.includes("leaveConversation") &&
+      meshChat.includes("restoreReturnTarget") &&
+      meshChat.includes('returnTo === "channels"'),
+  );
+  setPayHubChatFilter("mesh");
+  assert("Chats filter store keeps Mesh during the session", getPayHubChatFilter() === "mesh");
+  resetPayHubChatFilter();
+  assert("Chats filter store resets to All", getPayHubChatFilter() === "all");
+  assert(
+    "PayHubScreen Mesh runtime subscription still cleans up",
+    payHub.includes("return subscribeMeshRuntime(() => {"),
+  );
+  const meshRuntime = read("app/src/mesh/meshRuntime.ts");
+  const meshSelf = read("app/src/mesh/meshSelf.ts");
+  const meshStore = read("app/src/mesh/meshStore.ts");
+  const engineRs = read("native/rust/bitchat-mesh-jni/src/engine.rs");
+  const meshModule = read("app/native/bitchat-mesh/BitchatMeshModule.kt");
+  assert(
+    "local mesh peer is identified by peer ID or keys, never nickname",
+    meshSelf.includes("peerIdHex") &&
+      meshSelf.includes("noisePubHex") &&
+      meshSelf.includes("signingPubHex") &&
+      !meshSelf.includes("nickname") &&
+      !meshSelf.toLowerCase().includes("nick"),
+  );
+  assert(
+    "mesh runtime drops local peers and previously persisted self pins",
+    meshRuntime.includes("isLocalMeshPeer") &&
+      meshRuntime.includes("purgeLocalSelfPins") &&
+      meshRuntime.includes("deleteTofuPin") &&
+      meshStore.includes("DELETE FROM mesh_tofu_pin"),
+  );
+  assert(
+    "Rust engine drops self packets and skips local TOFU import",
+    engineRs.includes("self packet") &&
+      engineRs.includes("self announce") &&
+      engineRs.includes("is_local_pin") &&
+      engineRs.includes("tofu_import"),
+  );
+  assert(
+    "Kotlin peer events skip the local device by peer ID and keys",
+    meshModule.includes("isLocalPeer") &&
+      meshModule.includes("noisePubHex") &&
+      meshModule.includes("signingPubHex"),
+  );
+  assert(
+    "same nickname on a remote peer is not treated as self",
+    isLocalMeshPeer(
+      { peerIdHex: "aaaaaaaaaaaaaaaa" },
+      { peerIdHex: "bbbbbbbbbbbbbbbb" },
+    ) === false &&
+      isLocalMeshPeer(
+        { peerIdHex: "bbbbbbbbbbbbbbbb", noisePubHex: "11".repeat(32) },
+        { peerIdHex: "bbbbbbbbbbbbbbbb" },
+      ) === true,
+  );
+
+  const cargoCfg = read("native/rust/.cargo/config.toml");
+  assert(
+    "cargo config replaces crates.io with vendor",
+    cargoCfg.includes('replace-with = "vendored-sources"') && cargoCfg.includes('directory = "vendor"'),
+  );
+  const repro = read("docs/reproducible-builds.md");
+  assert(
+    "reproducible-builds.md does not point CARGO_HOME at vendor/",
+    !/CARGO_HOME.*=.*vendor/.test(repro) && repro.includes("never pointed at `vendor/`"),
+  );
+
+  assert("originate cap uses the maximum ready-link MTU", originateCapBytes([
+    { mtu: 23, ready: true },
+    { mtu: 512, ready: true },
+  ]) === 509);
+  assert("link cap for MTU 23 is 20", linkFrameCap(23) === 20);
+  assert("no ready link classifies as NO_READY_LINK", classifySendCap(10, originateCapBytes([])) === "NO_READY_LINK");
+  assert(
+    "over-cap classifies as FRAME_TOO_LARGE only when a ready cap exists",
+    classifySendCap(30, originateCapBytes([{ mtu: 23, ready: true }])) === "FRAME_TOO_LARGE",
+  );
+  assert(
+    "nickname prefers saved value, then Nostr displayName, then mesh-xxxx",
+    defaultMeshNickname("saved", "nostr", "abcd1234") === "saved" &&
+      defaultMeshNickname("", "nostr", "abcd1234") === "nostr" &&
+      defaultMeshNickname("", "", "abcd1234") === "mesh-abcd",
+  );
+
+  const retentionSrc = read("app/src/mesh/meshRetention.ts");
+  assert("meshDb retention constants are 500 rows and 7 days", retentionSrc.includes("RETENTION_MAX_ROWS = 500") && retentionSrc.includes("7 * 24 * 60 * 60 * 1000"));
+  assert("meshDb re-exports the production retention helper", meshDb.includes("meshRetention") && meshDb.includes("retainPublicMessages"));
+  const now = 1_700_000_000_000;
+  const rows = Array.from({ length: 520 }, (_, i) => ({ timestamp_ms: now - i * 1000 }));
+  const retained = retainPublicMessages(rows, now);
+  assert("retention keeps at most 500 rows", retained.length === RETENTION_MAX_ROWS);
+  const old = retainPublicMessages(
+    [{ timestamp_ms: now - RETENTION_MAX_AGE_MS - 1 }, { timestamp_ms: now }],
+    now,
+  );
+  assert("retention drops rows older than 7 days", old.length === 1);
+
+  await runMutexContracts();
+
+  const pairTs = read("app/src/pair/pairBleTransport.ts");
+  assert("pairBleTransport acquires pair-scan", pairTs.includes('acquirePairReason("pair-scan")'));
+  assert("pairBleTransport acquires pair-gatt-server", pairTs.includes('acquirePairReason("pair-gatt-server")'));
+  assert(
+    "Device 1 post-connect hello failure disconnects before pair-scan release",
+    pairTs.includes("disconnectDevice1Client") && pairTs.includes("cancelDeviceConnection"),
+  );
+  assert("cancelPairBle releases pair-scan when no Device 1 client exists", pairTs.includes("releasePairScanIfClientGone"));
+
+  const radio = read("app/native/bitchat-mesh/BitchatMeshRadio.kt");
+  const uuids = read("app/native/bitchat-mesh/BitchatMeshUuids.kt");
+  assert("pair pause bound is 10 seconds", uuids.includes("PAUSE_BOUND_MS = 10_000L"));
+  assert("max mesh GATT links is 6", uuids.includes("MAX_LINKS = 6"));
+  assert(
+    "central pause disconnect uses BluetoothGatt.disconnect then close",
+    radio.includes("link.gatt?.disconnect()") && radio.includes("link.gatt?.close()"),
+  );
+  assert(
+    "peripheral pause disconnect uses BluetoothGattServer.cancelConnection",
+    radio.includes("gattServer?.cancelConnection"),
+  );
+  assert("pause closes mesh GATT server if a peripheral link stays up", radio.includes("serverClosedByPause = true"));
+  assert(
+    "resume reopens the mesh GATT server and waits for service ready",
+    radio.includes("openServerAndRadio") && radio.includes("serviceReady"),
+  );
+  assert("pause fails closed if any mesh link remains up", radio.includes("meshLinksStillUp"));
+
+  const moduleKt = read("app/native/bitchat-mesh/BitchatMeshModule.kt");
+  assert(
+    "pauseForPair waits while mesh start is in flight",
+    moduleKt.includes("while (starting &&") && moduleKt.includes("mesh start did not settle before pause"),
+  );
+  const pauseFn = moduleKt.slice(moduleKt.indexOf("fun pauseForPair"), moduleKt.indexOf("fun resumeAfterPair"));
+  assert(
+    "M3-CR-05 pauseForPair never no-ops while starting or radio.running",
+    pauseFn.includes("r.running") &&
+      pauseFn.includes("if (r != null && r.running)") &&
+      !pauseFn.includes("if (!started || r == null || !r.running)") &&
+      pauseFn.includes("mesh radio is still starting or running"),
+  );
+  const startFn = moduleKt.slice(moduleKt.indexOf("fun start("), moduleKt.indexOf("fun stop("));
+  const cleanupFn = moduleKt.slice(
+    moduleKt.indexOf("private fun failStartCleanup"),
+    moduleKt.indexOf("fun start("),
+  );
+  assert(
+    "M3-CR-23 start cleanup stops radio, shuts down JNI, and stops the foreground service",
+    cleanupFn.includes("radio?.stop()") &&
+      cleanupFn.includes("nativeShutdown()") &&
+      cleanupFn.includes("stopForeground()") &&
+      cleanupFn.includes("started = false"),
+  );
+  assert(
+    "M3-CR-23 post-radio start failures clean up before reject",
+    startFn.includes("failStartCleanup()") &&
+      startFn.indexOf("failStartCleanup()") < startFn.indexOf("promise.reject(\"PERMISSION\"") &&
+      startFn.includes("} catch (e: SecurityException) {\n        failStartCleanup()") &&
+      startFn.includes("} catch (e: Exception) {\n        failStartCleanup()") &&
+      startFn.indexOf("failStartCleanup()") < startFn.lastIndexOf("starting = false"),
+  );
+  assert("pauseForPair fails closed if mesh links remain up", moduleKt.includes("r.meshLinksStillUp()"));
+  assert("native start parses TOFU import and fails closed", moduleKt.includes("nativeTofuImport") && moduleKt.includes("TOFU_IMPORT"));
+  assert("Kotlin zeros start secrets in finally", moduleKt.includes("noise.fill(0)") && moduleKt.includes("finally"));
+  assert("relay completion decrements the native queue", radio.includes("nativeNoteRelaySent"));
+  assert("FGS restart is not sticky", read("app/native/bitchat-mesh/BitchatMeshForegroundService.kt").includes("START_NOT_STICKY"));
+  assert("nickname helper counts UTF-8 bytes", nicknameByteLength("mesh") === 4);
+
+  const identity = read("app/src/mesh/meshIdentityStore.ts");
+  const runtime = read("app/src/mesh/meshRuntime.ts");
+  const enableFn = runtime.slice(runtime.indexOf("async function enableMeshInternal"));
+  const startRuntimeFn = runtime.slice(
+    runtime.indexOf("export async function startMeshRuntime"),
+    runtime.indexOf("export async function stopMeshRuntime"),
+  );
+  const setEnabledFn = runtime.slice(
+    runtime.indexOf("export async function setMeshEnabled"),
+    runtime.indexOf("export async function saveMeshNickname"),
+  );
+  assert("runtime caches Nostr pubkey from unlock, not the 8s timer", runtime.includes("subscribeAppUnlocked") && !runtime.includes("maybeRefreshNostrPubkey"));
+  assert("runtime attaches radio listeners before native start", enableFn.indexOf("attachEvents()") < enableFn.indexOf("await mod.start("));
+  assert(
+    "M3-CR-05 startMeshRuntime holds starting before the enabled flag is visible",
+    startRuntimeFn.indexOf("setMeshStartingFlag(true)") >= 0 &&
+      startRuntimeFn.indexOf("setMeshStartingFlag(true)") < startRuntimeFn.indexOf("setMeshEnabledFlag(true)") &&
+      startRuntimeFn.indexOf("setMeshStartingFlag(true)") < startRuntimeFn.indexOf("await listPublicMessages()"),
+  );
+  assert(
+    "M3-CR-05 setMeshEnabled(true) holds starting before the enabled flag is visible",
+    setEnabledFn.indexOf("setMeshStartingFlag(true)") >= 0 &&
+      setEnabledFn.indexOf("setMeshStartingFlag(true)") < setEnabledFn.indexOf("setMeshEnabledFlag(true)"),
+  );
+  assert(
+    "M3-CR-05 mesh start defers radio while a pair mutex reason is held",
+    enableFn.includes("heldPairReasons().length > 0") &&
+      enableFn.indexOf("heldPairReasons().length > 0") < enableFn.indexOf("await mod.start(") &&
+      runtime.includes("deferMeshStartForPair") &&
+      runtime.includes("resumeDeferredMeshAfterPair") &&
+      runtime.includes("setMeshPairReleaseHandler"),
+  );
+  assert("runtime maps missing native only when the module is absent", runtime.includes('status = "nativeMissing"') && runtime.includes("if (!meshNativePresent())"));
+  assert("JS SecureStore owns mesh identity slots", identity.includes("basic.mesh.noise.sk.v1"));
+  assert("handoff zeroizes JS byte copies", identity.includes("noiseBytes.fill(0)"));
+  assert("runtime does not keep mesh secrets in React state", !runtime.includes("useState") && runtime.includes("handoff.zeroize()"));
+  assert("runtime passes handoff hex directly into native start", runtime.includes("noiseSecretHex: handoff.noiseSecretHex") && runtime.includes("ed25519SeedHex: handoff.ed25519SeedHex"));
+  assert("handoff zeroize clears returned hex fields", identity.includes("handoff.noiseSecretHex = \"\""));
+  assert("Kotlin does not generate mesh secrets", !moduleKt.includes("SecureRandom") && !moduleKt.includes("getRandom"));
+
+  const pkg = JSON.parse(read("app/package.json")) as { version: string };
+  assert("app version remains 0.10.1", pkg.version === "0.10.1");
+
+  if (failed > 0) {
+    console.error(`check:mesh failed: ${failed}`);
+    process.exit(1);
+  }
+  console.log("check:mesh ok");
+}
+
+void main();

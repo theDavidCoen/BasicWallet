@@ -1,0 +1,58 @@
+/** NativeModules.BasicBitchatMesh wrapper. Crypto stays off the JS thread. */
+
+import { NativeEventEmitter, NativeModules, Platform } from "react-native";
+
+export type MeshNativeStatus = {
+  radio: string;
+  fgs: boolean;
+  pausedForPair: boolean;
+  peerCount: number;
+  started?: boolean;
+  originateCapBytes?: number;
+  readyLinkCount?: number;
+};
+
+type NativeMesh = {
+  start: (opts: Record<string, string>) => Promise<Record<string, unknown>>;
+  stop: () => Promise<boolean>;
+  setNickname: (nickname: string) => Promise<unknown>;
+  sendPublic: (text: string) => Promise<boolean>;
+  getStatus: () => Promise<MeshNativeStatus>;
+  pauseForPair: () => Promise<boolean>;
+  resumeAfterPair: () => Promise<boolean>;
+  setChannelsVisible?: (visible: boolean) => Promise<boolean>;
+  setNpub?: (nostrPubHex: string) => Promise<unknown>;
+  addListener: (eventName: string) => void;
+  removeListeners: (count: number) => void;
+};
+
+export function meshNativeModule(): NativeMesh | null {
+  if (Platform.OS !== "android") return null;
+  return (NativeModules.BasicBitchatMesh as NativeMesh | undefined) ?? null;
+}
+
+export function meshNativePresent(): boolean {
+  return meshNativeModule() != null;
+}
+
+export function meshEventEmitter(): NativeEventEmitter | null {
+  const mod = NativeModules.BasicBitchatMesh;
+  if (!mod) return null;
+  return new NativeEventEmitter(mod);
+}
+
+export async function meshPauseForPair(): Promise<void> {
+  const mod = meshNativeModule();
+  if (!mod) return;
+  await mod.pauseForPair();
+}
+
+export async function meshResumeAfterPair(): Promise<void> {
+  const mod = meshNativeModule();
+  if (!mod) return;
+  try {
+    await mod.resumeAfterPair();
+  } catch {
+    /* never throw */
+  }
+}

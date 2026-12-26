@@ -1,9 +1,10 @@
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BackHandler, Platform, StyleSheet, ToastAndroid, View } from "react-native";
 import { isHomeTourUiOpen } from "../home/homeTour";
 import { useI18n } from "../i18n";
+import { setMeshFgsCopy, startMeshRuntime } from "../mesh/meshRuntime";
 import { PayHubScreen } from "../screens/PayHubScreen";
 import { HomeScreen } from "../screens/HomeScreen";
 import { ChannelsMeshScreen } from "../screens/ChannelsMeshScreen";
@@ -18,6 +19,7 @@ import {
   subscribeMainTabs,
   type MainTab,
 } from "./mainTabsStore";
+import { resetPayHubChatFilter } from "./payHubChatFilterStore";
 
 export { requestMainTab };
 
@@ -44,6 +46,11 @@ export function HomeTabsScreen() {
   const navigation = useNavigation<RootNav>();
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<MainTab>(() => getActiveMainTab());
+  const remountResetRef = useRef(false);
+  if (!remountResetRef.current) {
+    remountResetRef.current = true;
+    resetPayHubChatFilter();
+  }
 
   useLayoutEffect(() => {
     setMainTabsShellMounted(true);
@@ -61,6 +68,18 @@ export function HomeTabsScreen() {
     setActiveTab(getActiveMainTab());
     return subscribeMainTabs(() => setActiveTab(getActiveMainTab()));
   }, []);
+
+  useEffect(() => {
+    setMeshFgsCopy({
+      channel: t("chat.meshFgsChannel"),
+      title: t("chat.meshFgsTitle"),
+      body: t("chat.meshFgsBody"),
+      pausedPair: t("chat.meshFgsPausedPair"),
+    });
+    void startMeshRuntime().catch(() => {
+      /* Home stays usable if mesh DB or runtime start fails */
+    });
+  }, [t]);
 
   useFocusEffect(
     useCallback(() => {

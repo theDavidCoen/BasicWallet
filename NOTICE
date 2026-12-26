@@ -1,0 +1,20 @@
+Basic Wallet
+Copyright (c) 2026 David Coen
+SPDX-License-Identifier: MIT
+
+This product includes software developed for the bitchat BLE mesh protocol.
+
+------------------------------------------------------------------------------
+bitchat-protocol 0.0.1
+------------------------------------------------------------------------------
+License: Unlicense
+Source: https://github.com/hedwig-corp/bitchat-to-sonar
+Path: core/bitchat-protocol
+Pinned commit: 2450290e05fe9cca199bed855719d7e6556391a2
+
+This crate is dedicated to the public domain under the Unlicense.
+See native/rust/bitchat-protocol/ and the Unlicense text:
+https://unlicense.org/
+
+Basic Wallet remains MIT-licensed. Vendoring this crate does not relicense
+Basic Wallet.
