@@ -52,7 +52,8 @@ import {
   getChatMessage,
   getChatThread,
   insertChatMessage,
-  listChatMessages,
+  isContactBlocked,
+  listChatMessagesNewest,
   setChatThreadArchived,
   subscribeChatStore,
   updateChatMessage,
@@ -112,6 +113,18 @@ import { Button, Caption, EmptyStateCard, ScreenTitle } from "../components/ui";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
 import { DEFAULT_MIN_VTXO_SATS } from "../wallet/arkMultiSend";
+import {
+  blockNostrPeer,
+  resolveBlockPubkeyForContact,
+  unblockNostrPeer,
+} from "../chat/chatBlock";
+import { deleteChatContentLocal } from "../chat/chatDelete";
+import {
+  filterBlockedThreadMessages,
+  shouldOfferMessageDelete,
+} from "../chat/chatModeration";
+import { pulseConfirmSuccess, pulseLongPressSurface } from "../ui/haptics";
+import * as Clipboard from "expo-clipboard";
 
 function formatTime(ms: number): string {
   try {
@@ -134,8 +147,9 @@ export function ChatThreadScreen() {
   const seedDraft = route.params.seedDraft;
   const [contact, setContact] = useState(() => getContact(contactId));
   const isBot = isCursorBotContact(contact);
+  const [blocked, setBlocked] = useState(() => !isBot && isContactBlocked(contactId));
   const showInviteCard =
-    !isBot && contact != null && isChatInvitePending(contact);
+    !isBot && !blocked && contact != null && isChatInvitePending(contact);
   const {
     wallet,
     selectedWallet,
@@ -187,17 +201,20 @@ export function ChatThreadScreen() {
   );
 
   const reloadLight = useCallback(() => {
+    const nowBlocked = !isBot && isContactBlocked(contactId);
+    setBlocked(nowBlocked);
     // Clear unread immediately so Home banner/badge update before paint work.
-    clearThreadUnread(contactId);
+    if (!nowBlocked) clearThreadUnread(contactId);
     // Keep first paint cheap: only read messages after the transition starts.
     startTransition(() => {
       ensureChatThread(contactId);
       setContact(getContact(contactId));
-      setMessages(listChatMessages(contactId));
+      const loaded = listChatMessagesNewest(contactId);
+      setMessages(filterBlockedThreadMessages(loaded, nowBlocked));
       setArchived(getChatThread(contactId)?.archived === true);
       setPeerFormat(getChatThread(contactId)?.peerFormat ?? "unknown");
     });
-  }, [contactId]);
+  }, [contactId, isBot]);
 
   const onInviteAdd = useCallback(() => {
     setChatInviteState(contactId, "accepted");
@@ -257,7 +274,8 @@ export function ChatThreadScreen() {
           republishReceipt: true,
         });
         if (n > 0) {
-          setMessages(listChatMessages(contactId));
+          const loaded = listChatMessagesNewest(contactId);
+          setMessages(filterBlockedThreadMessages(loaded, isContactBlocked(contactId)));
         }
       } catch (e) {
         console.warn("[basic] chat sending reconcile tick failed", e);
@@ -273,11 +291,14 @@ export function ChatThreadScreen() {
     return subscribeChatStore(() => {
       startTransition(() => {
         setContact(getContact(contactId));
-        setMessages(listChatMessages(contactId));
+        const nowBlocked = !isBot && isContactBlocked(contactId);
+        setBlocked(nowBlocked);
+        const loaded = listChatMessagesNewest(contactId);
+        setMessages(filterBlockedThreadMessages(loaded, nowBlocked));
         setArchived(getChatThread(contactId)?.archived === true);
         setPeerFormat(getChatThread(contactId)?.peerFormat ?? "unknown");
         // Keep unread at 0 while this thread is open (live inbound).
-        clearThreadUnread(contactId);
+        if (!nowBlocked) clearThreadUnread(contactId);
       });
     });
   }, [contactId]);
@@ -313,13 +334,18 @@ export function ChatThreadScreen() {
     useCallback(() => {
       setChatThreadFocused(true, contactId);
       // Clear unread on focus before deferred catch-up (accurate banner/badge).
-      clearThreadUnread(contactId);
+      const nowBlocked = !isBot && isContactBlocked(contactId);
+      setBlocked(nowBlocked);
+      if (!nowBlocked) clearThreadUnread(contactId);
       // Defer network catch-up so navigation / first paint stay snappy.
       const task = InteractionManager.runAfterInteractions(() => {
         startTransition(() => {
           ensureChatThread(contactId);
-          setMessages(listChatMessages(contactId));
-          clearThreadUnread(contactId);
+          const blockedNow = !isBot && isContactBlocked(contactId);
+          setBlocked(blockedNow);
+          const loaded = listChatMessagesNewest(contactId);
+          setMessages(filterBlockedThreadMessages(loaded, blockedNow));
+          if (!blockedNow) clearThreadUnread(contactId);
         });
         // α71: Nostr/outbox only — never rematerialize from chat focus (Xiaomi lag).
         void catchUpGiftWraps({ force: true });
@@ -423,7 +449,7 @@ export function ChatThreadScreen() {
     setDraft("");
     try {
       await cancelActiveBotCloudWork();
-      const msgs = listChatMessages(contactId);
+      const msgs = listChatMessagesNewest(contactId);
       for (let i = msgs.length - 1; i >= 0; i--) {
         const m = msgs[i];
         if (
@@ -904,17 +930,16 @@ export function ChatThreadScreen() {
   function onArchiveToggle() {
     const next = !archived;
     Alert.alert(
-      next ? "Archive chat?" : "Unarchive chat?",
-      next
-        ? `Hide this chat with ${name} from Chat & Pay. History is kept.`
-        : `Show this chat with ${name} in Chat & Pay again.`,
+      next ? t("chat.archiveTitle") : t("chat.unarchiveTitle"),
+      next ? t("chat.archiveBody", { name }) : t("chat.unarchiveBody", { name }),
       [
-        { text: "Cancel", style: "cancel" },
+        { text: t("chat.cancel"), style: "cancel" },
         {
-          text: next ? "Archive" : "Unarchive",
+          text: next ? t("chat.archive") : t("chat.unarchive"),
           onPress: () => {
             setChatThreadArchived(contactId, next);
             setArchived(next);
+            pulseConfirmSuccess();
             if (next && navigation.canGoBack()) {
               navigation.goBack();
             }
@@ -922,6 +947,120 @@ export function ChatThreadScreen() {
         },
       ],
     );
+  }
+
+  function confirmDelete(mode: "conversation" | "clear" | "message", messageId?: string) {
+    const title =
+      mode === "conversation"
+        ? t("chat.deleteConversationTitle")
+        : mode === "clear"
+          ? t("chat.clearMessagesTitle")
+          : t("chat.deleteMessageTitle");
+    const body =
+      mode === "conversation"
+        ? t("chat.deleteConversationBody", { name })
+        : mode === "clear"
+          ? t("chat.clearMessagesBody", { name })
+          : t("chat.deleteMessageBody");
+    Alert.alert(title, body, [
+      { text: t("chat.cancel"), style: "cancel" },
+      {
+        text: t("chat.delete"),
+        style: "destructive",
+        onPress: () => {
+          try {
+            deleteChatContentLocal({ contactId, mode, messageId });
+            pulseConfirmSuccess();
+            reloadLight();
+            if (mode === "conversation" && navigation.canGoBack()) {
+              navigation.goBack();
+            }
+          } catch (e) {
+            Alert.alert(
+              t("chat.deleteFailed"),
+              e instanceof Error ? e.message : t("common.unknownError"),
+            );
+          }
+        },
+      },
+    ]);
+  }
+
+  function confirmBlockToggle() {
+    Alert.alert(
+      blocked ? t("chat.unblockTitle") : t("chat.blockTitle"),
+      blocked ? t("chat.unblockBody", { name }) : t("chat.blockBody", { name }),
+      [
+        { text: t("chat.cancel"), style: "cancel" },
+        {
+          text: blocked ? t("chat.unblock") : t("chat.blockSender"),
+          onPress: () => {
+            void (async () => {
+              try {
+                const peer = await resolveBlockPubkeyForContact(contactId);
+                if (blocked) await unblockNostrPeer(peer);
+                else await blockNostrPeer({ peerPubkey: peer, contactId });
+                pulseConfirmSuccess();
+                reloadLight();
+                if (!blocked && navigation.canGoBack()) navigation.goBack();
+              } catch (e) {
+                Alert.alert(
+                  t("chat.blockFailed"),
+                  e instanceof Error ? e.message : t("chat.blockResolveFailed"),
+                );
+              }
+            })();
+          },
+        },
+      ],
+    );
+  }
+
+  function openThreadOverflow() {
+    Alert.alert(name, undefined, [
+      { text: t("chat.clearMessages"), onPress: () => confirmDelete("clear") },
+      {
+        text: t("chat.deleteConversation"),
+        style: "destructive",
+        onPress: () => confirmDelete("conversation"),
+      },
+      {
+        text: blocked ? t("chat.unblock") : t("chat.blockSender"),
+        onPress: () => confirmBlockToggle(),
+      },
+      { text: t("chat.cancel"), style: "cancel" },
+    ]);
+  }
+
+  function openMessageActions(item: ChatMessage) {
+    pulseLongPressSurface();
+    const canCopy = item.kind === "text" && !!(item.bodyText ?? "").trim();
+    const canDelete = shouldOfferMessageDelete(item);
+    const buttons: Array<{
+      text: string;
+      style?: "cancel" | "destructive" | "default";
+      onPress?: () => void;
+    }> = [];
+    if (canCopy) {
+      buttons.push({
+        text: t("chat.copy"),
+        onPress: () => {
+          void Clipboard.setStringAsync(item.bodyText ?? "").then(() => {
+            Alert.alert(t("chat.copiedTitle"), t("chat.copiedMessage"));
+          });
+        },
+      });
+    }
+    if (canDelete) {
+      buttons.push({
+        text: t("chat.delete"),
+        style: "destructive",
+        onPress: () => confirmDelete("message", item.id),
+      });
+    }
+    buttons.push({ text: t("chat.cancel"), style: "cancel" });
+    if (buttons.length === 1) return;
+    Alert.alert(t("chat.messageActions"), undefined, buttons);
   }
 
   if (!contact) {
@@ -994,6 +1133,14 @@ export function ChatThreadScreen() {
                 </Text>
               </Pressable>
               <Pressable
+                onPress={openThreadOverflow}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t("chat.threadActionsA11y")}
+              >
+                <Text style={styles.editLink}>{t("chat.threadActions")}</Text>
+              </Pressable>
+              <Pressable
                 onPress={() => navigation.navigate("ContactEdit", { contactId })}
                 hitSlop={8}
                 accessibilityRole="button"
@@ -1010,6 +1157,7 @@ export function ChatThreadScreen() {
             peerName={name}
             onAdd={onInviteAdd}
             onDeny={onInviteDeny}
+            onBlock={() => confirmBlockToggle()}
           />
         ) : null}
 
@@ -1058,6 +1206,7 @@ export function ChatThreadScreen() {
                   outgoing={outgoing}
                   status={item.status}
                   timeLabel={time}
+                  onLongPress={isBot ? undefined : () => openMessageActions(item)}
                 />
               );
             }
@@ -1073,6 +1222,7 @@ export function ChatThreadScreen() {
                   attachmentId={item.attachmentId}
                   outgoing={outgoing}
                   timeLabel={time}
+                  onLongPress={isBot ? undefined : () => openMessageActions(item)}
                 />
               );
             }
@@ -1133,16 +1283,34 @@ export function ChatThreadScreen() {
             }
             if (item.kind === "system") {
               return (
-                <Text style={styles.system}>
-                  {item.bodyText ?? t("common.update")}
-                </Text>
+                <Pressable
+                  onLongPress={isBot ? undefined : () => openMessageActions(item)}
+                  delayLongPress={350}
+                >
+                  <Text style={styles.system}>
+                    {item.bodyText ?? t("common.update")}
+                  </Text>
+                </Pressable>
               );
             }
             return null;
           }}
         />
 
-        {!isBot && canSendPayJson(peerFormat) ? (
+        {blocked ? (
+          <View style={styles.actionBar}>
+            <Text style={styles.headerSub}>{t("chat.blockedThreadReadOnly")}</Text>
+            <Button
+              variant="secondary"
+              onPress={() => confirmBlockToggle()}
+              accessibilityLabel={t("chat.unblock")}
+            >
+              {t("chat.unblock")}
+            </Button>
+          </View>
+        ) : null}
+
+        {!blocked && !isBot && canSendPayJson(peerFormat) ? (
           <View style={styles.actionBar}>
             <Button
               variant="secondary"
@@ -1189,6 +1357,7 @@ export function ChatThreadScreen() {
           </View>
         ) : null}
 
+        {!blocked ? (
         <View style={styles.composerRow}>
           <TextInput
             value={draft}
@@ -1222,6 +1391,7 @@ export function ChatThreadScreen() {
             )}
           </Pressable>
         </View>
+        ) : null}
       </KeyboardAvoidingView>
     </ScreenChrome>
   );

@@ -20,6 +20,7 @@ import {
   summarizeUnreadChatActivity,
   type UnreadChatSummary,
 } from "../chat/chatStore";
+import { ensureChatModerationOwner } from "../chat/chatBlock";
 import {
   queueContactShareWatchBoot,
 } from "../contacts/contactShareWatch";
@@ -113,12 +114,16 @@ export function ChatUnreadBanner({
       setSummary(emptySummary());
       return;
     }
-    try {
-      setSummary(summarizeUnreadChatActivity());
-    } catch (e) {
-      console.warn("[basic] chat unread summary failed", e);
-      setSummary(emptySummary());
-    }
+    void ensureChatModerationOwner()
+      .catch(() => undefined)
+      .then(() => {
+        try {
+          setSummary(summarizeUnreadChatActivity());
+        } catch (e) {
+          console.warn("[basic] chat unread summary failed", e);
+          setSummary(emptySummary());
+        }
+      });
   }, [hasWallet]);
 
   useEffect(() => {

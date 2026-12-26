@@ -8,7 +8,8 @@ import { isHomeTourUiOpen } from "../home/homeTour";
 import { sleep } from "../wallet/arkMultiSend";
 import {
   insertChatMessage,
-  listChatMessages,
+  findOpenOutboundPayRequest,
+  isContactBlocked,
   listChatThreads,
   updateChatMessage,
   findRecentInboundPaymentByAmount,
@@ -138,29 +139,13 @@ function findOpenPayRequestForAmount(amountSats: number): {
 } | null {
   const abs = Math.abs(Math.floor(amountSats));
   if (!(abs > 0)) return null;
-  const since = Date.now() - 24 * 60 * 60_000;
-  for (const t of allThreads()) {
-    const msgs = listChatMessages(t.contactId, 40);
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i];
-      if (m.kind !== "request" || m.direction !== "out") continue;
-      if (m.createdAt < since) continue;
-      if (
-        m.status === "paid" ||
-        m.status === "declined" ||
-        m.status === "expired"
-      ) {
-        continue;
-      }
-      if (m.amountSats == null || Math.abs(m.amountSats - abs) > 1) continue;
-      return {
-        contactId: t.contactId,
-        requestId: m.requestId,
-        messageId: m.id,
-      };
-    }
-  }
-  return null;
+  const hit = findOpenOutboundPayRequest(abs);
+  if (!hit) return null;
+  return {
+    contactId: hit.contactId,
+    requestId: hit.requestId,
+    messageId: hit.id,
+  };
 }
 
 function hasRecentInboundPaymentBubble(
@@ -263,7 +248,7 @@ export function ensureChatInboundBubble(opts: {
     status: opts.status ?? "paid",
     paymentId: opts.paymentId?.trim() || newChatId("pay"),
     requestId: opts.requestId ?? null,
-    bumpUnread: focused !== opts.contactId,
+    bumpUnread: focused !== opts.contactId && !isContactBlocked(opts.contactId),
   });
   markPayRequestPaid(opts.contactId, opts.requestId);
   if ((opts.status ?? "paid") === "paid") {

@@ -4,14 +4,14 @@
  */
 
 import {
-  listChatMessages,
+  listPaymentRecordsForContact,
   markPayRequestPaid,
 } from "./chatStore";
 
 export function reconcilePaidPayRequests(contactId: string): number {
   const id = contactId.trim();
   if (!id) return 0;
-  const msgs = listChatMessages(id, 200);
+  const msgs = listPaymentRecordsForContact(id);
   const paidRequestIds = new Set<string>();
   for (const m of msgs) {
     if (

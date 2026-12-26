@@ -335,6 +335,11 @@ export async function executeChatPay(opts: {
   paymentId?: string | null;
 }): Promise<{ txid: string; paymentId: string; address: string }> {
   assertBasicJsonPeer(opts.contactId);
+  const { isContactBlocked } = await import("./chatBlock");
+  const { t } = await import("../i18n");
+  if (isContactBlocked(opts.contactId)) {
+    throw new Error(t("chat.outboundBlocked"));
+  }
   const amount = Math.floor(opts.amountSats);
   if (!(amount > 0)) throw new Error("Enter a positive amount.");
 

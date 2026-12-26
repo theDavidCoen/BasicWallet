@@ -9,6 +9,7 @@
 
 import * as SQLite from "expo-sqlite";
 import type { ArkadeNetworkId } from "../config/network";
+import { CHAT_NOSTR_BLOCK_TABLE_SQL } from "../chat/chatModerationSql";
 import { openNetworkDatabase } from "./sqliteCipher";
 
 const dbs = new Map<ArkadeNetworkId, SQLite.SQLiteDatabase>();
@@ -292,6 +293,7 @@ function migrate(database: SQLite.SQLiteDatabase): void {
       seen_at INTEGER NOT NULL
     );
   `);
+  database.execSync(CHAT_NOSTR_BLOCK_TABLE_SQL);
   // Peer-format backfill is one-time for pre-M2 databases. ALTER, UPDATE, and
   // the marker write commit together. If the marker is still absent after a
   // crash, the UPDATE runs again even when peer_format already exists. Later

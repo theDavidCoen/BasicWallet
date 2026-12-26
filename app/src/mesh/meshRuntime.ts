@@ -107,6 +107,7 @@ export function getMeshRuntimeSnapshot() {
       .filter((row) => !isLocalMeshPeer({ peerIdHex: row.peerIdHex }, localSelf))
       .map(({ lastSeenMs: _last, ...row }) => row),
     messages: [...messages],
+    localPeerIdHex: localSelf.peerIdHex ?? null,
     originateCapBytes,
     readyLinkCount,
     nativePresent: meshNativePresent(),
@@ -626,6 +627,11 @@ export async function setMeshChannelsVisible(visible: boolean): Promise<void> {
 export async function tickMeshRetention(): Promise<void> {
   const db = await openMeshDatabase();
   applyMeshRetention(db, Date.now());
+  messages = await listPublicMessages();
+  notify();
+}
+
+export async function reloadMeshRuntimeMessages(): Promise<void> {
   messages = await listPublicMessages();
   notify();
 }

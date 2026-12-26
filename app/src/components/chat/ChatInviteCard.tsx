@@ -10,10 +10,12 @@ export function ChatInviteCard({
   peerName,
   onAdd,
   onDeny,
+  onBlock,
 }: {
   peerName: string;
   onAdd: () => void;
   onDeny: () => void;
+  onBlock?: () => void;
 }) {
   const { t } = useI18n();
 
@@ -42,6 +44,16 @@ export function ChatInviteCard({
           <Text style={styles.addText}>{t("chat.inviteAdd")}</Text>
         </Pressable>
       </View>
+      {onBlock ? (
+        <Pressable
+          style={styles.blockBtn}
+          onPress={onBlock}
+          accessibilityRole="button"
+          accessibilityLabel={t("chat.inviteBlock")}
+        >
+          <Text style={styles.blockText}>{t("chat.inviteBlock")}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -108,5 +120,18 @@ const styles = StyleSheet.create({
     fontFamily: "JetBrainsMono_700Bold",
     fontSize: 14,
     color: "#000",
+  },
+  blockBtn: {
+    marginTop: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: 12,
+    alignItems: "center",
+  },
+  blockText: {
+    fontFamily: "JetBrainsMono_700Bold",
+    fontSize: 14,
+    color: colors.fg,
   },
 });

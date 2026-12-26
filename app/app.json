@@ -57,6 +57,7 @@
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"
       ],
+      "blockedPermissions": ["android.permission.VIBRATE"],
       "googleServicesFile": "./google-services.json"
     },
     "plugins": [

@@ -78,10 +78,34 @@ export async function writeNostrProfile(profile: NostrProfile): Promise<void> {
   await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
 }
 
+async function persistModerationOwner(pubkey: string | null): Promise<void> {
+  try {
+    const { applyChatModerationOwner } = await import("../chat/chatBlock");
+    applyChatModerationOwner(pubkey);
+  } catch (e) {
+    console.warn("[basic] chat moderation owner persist skipped", e);
+  }
+}
+
+/** Pubkey for moderation owner persist. Null when nsec is missing or unreadable. */
+export async function readNostrPubkeyForModeration(): Promise<string | null> {
+  const nsec = await SecureStore.getItemAsync(NSEC_KEY, SECURE_OPTIONS);
+  if (!nsec) return null;
+  try {
+    return parseNsecInput(nsec).pubkey;
+  } catch {
+    return null;
+  }
+}
+
 export async function readPublicIdentity(): Promise<NostrPublicIdentity | null> {
   const sk = await loadSk();
-  if (!sk) return null;
+  if (!sk) {
+    await persistModerationOwner(null);
+    return null;
+  }
   const pair = pairFromSecretKey(sk);
+  await persistModerationOwner(pair.pubkey);
   const profile = await readNostrProfile();
   return { npub: pair.npub, pubkey: pair.pubkey, profile };
 }
@@ -89,12 +113,38 @@ export async function readPublicIdentity(): Promise<NostrPublicIdentity | null> 
 /** Load full keypair after caller has gated with biometrics. */
 export async function loadNostrKeyPairForCrypto(): Promise<NostrKeyPair | null> {
   const sk = await loadSk();
-  if (!sk) return null;
-  return pairFromSecretKey(sk);
+  if (!sk) {
+    await persistModerationOwner(null);
+    return null;
+  }
+  const pair = pairFromSecretKey(sk);
+  await persistModerationOwner(pair.pubkey);
+  return pair;
 }
 
 export async function storeNostrKeyPair(pair: NostrKeyPair): Promise<void> {
+  const previousNsec = await SecureStore.getItemAsync(NSEC_KEY, SECURE_OPTIONS);
+  const previousNsecPresent = typeof previousNsec === "string" && previousNsec.length > 0;
+  let previousPubkey: string | null = null;
+  if (previousNsecPresent) {
+    try {
+      previousPubkey = parseNsecInput(previousNsec).pubkey;
+    } catch {
+      previousPubkey = null;
+    }
+  }
   await SecureStore.setItemAsync(NSEC_KEY, pair.nsec, SECURE_OPTIONS);
+  try {
+    const { applyIdentityChangeAfterStore } = await import("../chat/chatBlock");
+    applyIdentityChangeAfterStore({
+      previousNsecPresent,
+      previousPubkey,
+      newPubkey: pair.pubkey,
+      storeSucceeded: true,
+    });
+  } catch (e) {
+    console.warn("[basic] identity-change moderation update failed", e);
+  }
 }
 
 export async function generateAndStoreNostrIdentity(): Promise<NostrPublicIdentity> {

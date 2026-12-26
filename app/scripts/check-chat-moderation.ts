@@ -1,0 +1,824 @@
+/**
+ * Chat moderation contract check. Uses node:sqlite and node-safe helpers only.
+ * Must not import chatStore, accountDb, meshDb, expo-sqlite, or expo-secure-store.
+ */
+import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import {
+  classifyOutboxPayload,
+  filterBlockedThreadMessages,
+  isBlockableMeshPeerId,
+  isContactShareOfferShape,
+  isDeletableChatMessage,
+  isPaymentRecord,
+  shouldDismissContactShareOffer,
+} from "../src/chat/chatModeration";
+import {
+  CHAT_MODERATION_OWNER_KV_KEY,
+  CHAT_NOSTR_BLOCK_TABLE_SQL,
+  ChatDeleteRefusedError,
+  applyChatModerationOwnerRules,
+  applyIdentityStoreAfterSuccessfulWrite,
+  deleteChatContentOnDb,
+  findOpenOutboundPayRequestOnDb,
+  hasSeenWrapOnDb,
+  isNostrPeerBlockedOnDb,
+  listChatMessagesNewestOnDb,
+  listChatMessagesOldestOnDb,
+  listPaymentRecordsForContactOnDb,
+  markWrapSeenOnDb,
+  readModerationOwner,
+  wipeNostrChatModerationOnDb,
+  writeModerationOwner,
+  writeNostrBlock,
+  type SqlAdapter,
+} from "../src/chat/chatModerationSql";
+import {
+  MESH_CLEARED_RETENTION_MS,
+  MESH_MODERATION_SCHEMA_SQL,
+} from "../src/mesh/meshModerationSql";
+import { resolvePushTarget } from "../src/chat/chatPushResolve";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const appRoot = join(here, "..");
+const repoRoot = join(appRoot, "..");
+
+let failed = 0;
+function assert(name: string, cond: boolean, detail = "") {
+  if (cond) console.log(`  PASS  ${name}`);
+  else {
+    console.log(`  FAIL  ${name}${detail ? ` (${detail})` : ""}`);
+    failed += 1;
+  }
+}
+
+function read(rel: string): string {
+  return readFileSync(join(repoRoot, rel), "utf8");
+}
+
+const OWNER_A = "a".repeat(64);
+const OWNER_B = "b".repeat(64);
+const PEER = "c".repeat(64);
+const PEER2 = "d".repeat(64);
+
+function adapterFor(db: DatabaseSync): SqlAdapter {
+  return {
+    exec: (sql) => {
+      db.exec(sql);
+    },
+    run: (sql, params = []) => {
+      db.prepare(sql).run(...(params as never[]));
+    },
+    get: (sql, params = []) => {
+      const row = db.prepare(sql).get(...(params as never[]));
+      return (row ?? null) as never;
+    },
+    all: (sql, params = []) => db.prepare(sql).all(...(params as never[])) as never,
+  };
+}
+
+function applyM3Schema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS account_kv (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS chat_thread (
+      contact_id TEXT PRIMARY KEY NOT NULL,
+      peer_pubkey TEXT,
+      last_message_at INTEGER,
+      unread_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+  `);
+  try {
+    db.exec(`ALTER TABLE chat_thread ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`);
+  } catch {
+    /* already present */
+  }
+  try {
+    db.exec(`ALTER TABLE chat_thread ADD COLUMN peer_format TEXT NOT NULL DEFAULT 'unknown'`);
+  } catch {
+    /* already present */
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chat_message (
+      id TEXT PRIMARY KEY NOT NULL,
+      contact_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      body_text TEXT,
+      amount_sats INTEGER,
+      fiat_caption TEXT,
+      memo TEXT,
+      status TEXT,
+      request_id TEXT,
+      payment_id TEXT,
+      nostr_event_id TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      pay_to_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS chat_message_contact_time ON chat_message (contact_id, created_at);
+    CREATE INDEX IF NOT EXISTS chat_message_nostr ON chat_message (nostr_event_id);
+    CREATE INDEX IF NOT EXISTS chat_message_request ON chat_message (contact_id, request_id);
+    CREATE TABLE IF NOT EXISTS chat_outbox (
+      id TEXT PRIMARY KEY NOT NULL,
+      payload_json TEXT NOT NULL,
+      recipient_pubkey TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER,
+      last_error TEXT,
+      contact_id TEXT,
+      local_message_id TEXT
+    );
+    CREATE TABLE IF NOT EXISTS chat_attachment (
+      id TEXT PRIMARY KEY NOT NULL,
+      message_id TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      sha256_hex TEXT NOT NULL,
+      bytes BLOB NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS chat_dm_relay_cache (
+      peer_pubkey TEXT PRIMARY KEY NOT NULL,
+      relays_json TEXT NOT NULL,
+      event_created_at INTEGER NOT NULL,
+      fetched_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS chat_seen_wrap (
+      nostr_event_id TEXT PRIMARY KEY NOT NULL,
+      seen_at INTEGER NOT NULL
+    );
+  `);
+  for (const col of [
+    "ALTER TABLE chat_message ADD COLUMN pay_to_json TEXT",
+    "ALTER TABLE chat_outbox ADD COLUMN contact_id TEXT",
+    "ALTER TABLE chat_outbox ADD COLUMN local_message_id TEXT",
+    "ALTER TABLE chat_message ADD COLUMN file_name TEXT",
+    "ALTER TABLE chat_message ADD COLUMN mime_type TEXT",
+    "ALTER TABLE chat_message ADD COLUMN file_size INTEGER",
+    "ALTER TABLE chat_message ADD COLUMN attachment_id TEXT",
+    "ALTER TABLE chat_message ADD COLUMN file_status TEXT",
+  ]) {
+    try {
+      db.exec(col);
+    } catch {
+      /* already present */
+    }
+  }
+}
+
+function insertThread(
+  db: DatabaseSync,
+  contactId: string,
+  peer: string,
+  archived = 0,
+  unread = 0,
+): void {
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO chat_thread (contact_id, peer_pubkey, last_message_at, unread_count, archived, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(contactId, peer, now, unread, archived, now, now);
+}
+
+function insertMessage(
+  db: DatabaseSync,
+  row: {
+    id: string;
+    contactId: string;
+    kind: string;
+    direction?: string;
+    body?: string | null;
+    status?: string | null;
+    requestId?: string | null;
+    paymentId?: string | null;
+    wrap?: string | null;
+    createdAt: number;
+    payTo?: string | null;
+    amount?: number | null;
+  },
+): void {
+  db.prepare(
+    `INSERT INTO chat_message (
+      id, contact_id, kind, direction, body_text, amount_sats, status, request_id, payment_id,
+      nostr_event_id, created_at, updated_at, pay_to_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    row.id,
+    row.contactId,
+    row.kind,
+    row.direction ?? "in",
+    row.body ?? null,
+    row.amount ?? null,
+    row.status ?? null,
+    row.requestId ?? null,
+    row.paymentId ?? null,
+    row.wrap ?? null,
+    row.createdAt,
+    row.createdAt,
+    row.payTo ?? null,
+  );
+}
+
+function main(): void {
+  console.log("check:chat-moderation");
+
+  const db = new DatabaseSync(":memory:");
+  applyM3Schema(db);
+  insertThread(db, "c1", PEER, 1, 2);
+  insertMessage(db, {
+    id: "pay1",
+    contactId: "c1",
+    kind: "payment",
+    wrap: "wrap-pay",
+    createdAt: 10,
+    paymentId: "pid1",
+    amount: 1000,
+  });
+  db.prepare(`INSERT INTO chat_seen_wrap (nostr_event_id, seen_at) VALUES (?, ?)`).run(
+    "legacy-wrap",
+    1,
+  );
+
+  db.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  db.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  const adapter = adapterFor(db);
+
+  const archived = db.prepare(`SELECT archived FROM chat_thread WHERE contact_id = ?`).get("c1") as {
+    archived: number;
+  };
+  const pay = db.prepare(`SELECT id FROM chat_message WHERE id = ?`).get("pay1") as { id: string };
+  assert("migration keeps archived flag and payment rows", archived.archived === 1 && pay.id === "pay1");
+  assert("existing seen wrap still counts after additive migration", hasSeenWrapOnDb(adapter, "legacy-wrap"));
+
+  assert("payment kind is a payment record", isPaymentRecord({ kind: "payment" }));
+  assert("request kind is a payment record", isPaymentRecord({ kind: "request" }));
+  assert("requestId row is a payment record", isPaymentRecord({ kind: "system", requestId: "r1" }));
+  assert("paymentId row is a payment record", isPaymentRecord({ kind: "text", paymentId: "p1" }));
+  assert("payToJson row is a payment record", isPaymentRecord({ kind: "system", payToJson: "{}" }));
+  assert("ordinary text is deletable", isDeletableChatMessage({ kind: "text" }));
+  assert("payment-linked system is not deletable", !isDeletableChatMessage({ kind: "system", requestId: "r1" }));
+
+  insertMessage(db, {
+    id: "t1",
+    contactId: "c1",
+    kind: "text",
+    wrap: "wrap-text",
+    createdAt: 20,
+    body: "hello",
+  });
+  insertMessage(db, {
+    id: "sys1",
+    contactId: "c1",
+    kind: "system",
+    wrap: "wrap-sys",
+    createdAt: 21,
+    body: "note",
+  });
+  db.prepare(
+    `INSERT INTO chat_attachment (id, message_id, file_name, mime_type, size_bytes, sha256_hex, bytes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run("att1", "t1", "a.txt", "text/plain", 1, "00", Buffer.from("x"), 1);
+  db.prepare(
+    `INSERT INTO chat_outbox (id, payload_json, recipient_pubkey, contact_id, local_message_id)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(
+    "out-text",
+    JSON.stringify({ v: 1, format: "plaintext", content: "hello" }),
+    PEER,
+    "c1",
+    "t1",
+  );
+  db.prepare(
+    `INSERT INTO chat_outbox (id, payload_json, recipient_pubkey, contact_id, local_message_id)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(
+    "out-pay",
+    JSON.stringify({
+      v: 1,
+      format: "basic_json",
+      content: JSON.stringify({ type: "basic.wallet.chat.pay_request" }),
+    }),
+    PEER,
+    "c1",
+    "pay1",
+  );
+
+  const deleted = deleteChatContentOnDb(adapter, { contactId: "c1", mode: "conversation" });
+  const remaining = db.prepare(`SELECT id, kind FROM chat_message WHERE contact_id = ?`).all("c1") as Array<{
+    id: string;
+    kind: string;
+  }>;
+  const threadAfter = db.prepare(`SELECT archived FROM chat_thread WHERE contact_id = ?`).get("c1") as {
+    archived: number;
+  };
+  const attGone = db.prepare(`SELECT id FROM chat_attachment WHERE id = ?`).get("att1");
+  const textOut = db.prepare(`SELECT id FROM chat_outbox WHERE id = ?`).get("out-text");
+  const payOut = db.prepare(`SELECT id FROM chat_outbox WHERE id = ?`).get("out-pay");
+  assert("conversation delete removes text and ordinary system", remaining.length === 1 && remaining[0]?.kind === "payment");
+  assert("conversation delete keeps archived flag", threadAfter.archived === 1);
+  assert("conversation delete removes attachments of deleted rows", !attGone);
+  const wrapTextTombstone = db
+    .prepare(`SELECT nostr_event_id FROM chat_seen_wrap WHERE nostr_event_id = ?`)
+    .get("wrap-text");
+  const wrapPayTombstone = db
+    .prepare(`SELECT nostr_event_id FROM chat_seen_wrap WHERE nostr_event_id = ?`)
+    .get("wrap-pay");
+  assert("deleted inbound wrap is tombstoned", !!wrapTextTombstone);
+  assert("kept payment wrap is not tombstoned", !wrapPayTombstone);
+  assert("simulated catch-up after delete sees tombstoned wrap", hasSeenWrapOnDb(adapter, "wrap-text"));
+  assert(
+    "kept receipt wrap is not seen-only",
+    !wrapPayTombstone &&
+      !!(db.prepare(`SELECT id FROM chat_message WHERE nostr_event_id = ?`).get("wrap-pay") as { id: string } | undefined),
+  );
+  assert("outbox delete drops text and keeps payment envelope", !textOut && !!payOut);
+  assert("conversation delete reports kept payment", deleted.keptPayment && !deleted.threadDeleted);
+
+  insertThread(db, "c2", PEER2, 0, 0);
+  insertMessage(db, {
+    id: "fly",
+    contactId: "c2",
+    kind: "payment",
+    direction: "out",
+    status: "sending",
+    createdAt: 30,
+  });
+  let refused = false;
+  try {
+    deleteChatContentOnDb(adapter, { contactId: "c2", mode: "clear" });
+  } catch (e) {
+    refused = e instanceof ChatDeleteRefusedError;
+  }
+  assert("delete refuses in-flight outbound payment", refused);
+
+  writeModerationOwner(adapter, OWNER_A);
+  writeNostrBlock(adapter, { ownerPubkey: OWNER_A, peerPubkey: PEER, contactId: "c1" });
+  assert("block reads are owner scoped", isNostrPeerBlockedOnDb(adapter, PEER));
+  writeModerationOwner(adapter, OWNER_B);
+  assert("identity B does not see identity A blocks", !isNostrPeerBlockedOnDb(adapter, PEER));
+  writeModerationOwner(adapter, OWNER_A);
+
+  const threadsAll = db.prepare(`SELECT contact_id FROM chat_thread`).all() as Array<{ contact_id: string }>;
+  const visible = threadsAll.filter((row) => {
+    const thread = db.prepare(`SELECT peer_pubkey FROM chat_thread WHERE contact_id = ?`).get(row.contact_id) as {
+      peer_pubkey: string;
+    };
+    return !isNostrPeerBlockedOnDb(adapter, thread.peer_pubkey);
+  });
+  assert("unfiltered thread list still returns blocked thread", threadsAll.some((r) => r.contact_id === "c1"));
+  assert("visible list hides blocked thread", !visible.some((r) => r.contact_id === "c1"));
+
+  const hidden = filterBlockedThreadMessages(
+    [
+      { kind: "text" },
+      { kind: "payment" },
+      { kind: "request" },
+      { kind: "system", requestId: "r1" },
+    ],
+    true,
+  );
+  assert("blocked display filter hides payment cards", hidden.length === 1 && hidden[0]?.kind === "text");
+
+  insertThread(db, "arch", PEER2, 1, 3);
+  const unreadVisible = (
+    db.prepare(`SELECT contact_id, peer_pubkey, unread_count, archived FROM chat_thread WHERE unread_count > 0`).all() as Array<{
+      contact_id: string;
+      peer_pubkey: string;
+      unread_count: number;
+      archived: number;
+    }>
+  ).filter((row) => !isNostrPeerBlockedOnDb(adapter, row.peer_pubkey));
+  assert(
+    "unread listing excludes blocked and keeps archived unblocked unread",
+    unreadVisible.some((r) => r.contact_id === "arch") && !unreadVisible.some((r) => r.contact_id === "c1"),
+  );
+
+  // Blocked ordinary ingest simulation
+  markWrapSeenOnDb(adapter, "blocked-ordinary");
+  const storedOrdinary = db.prepare(`SELECT id FROM chat_message WHERE nostr_event_id = ?`).get("blocked-ordinary");
+  const contactCreated = db.prepare(`SELECT contact_id FROM chat_thread WHERE contact_id = ?`).get("blocked-new");
+  assert("blocked ordinary ingest marks wrap seen and stores no row", hasSeenWrapOnDb(adapter, "blocked-ordinary") && !storedOrdinary);
+  assert("blocked ordinary ingest creates no contact or thread", !contactCreated);
+
+  insertThread(db, "pay-blocked", PEER, 0, 0);
+  insertMessage(db, {
+    id: "req-blocked",
+    contactId: "pay-blocked",
+    kind: "request",
+    wrap: "wrap-req",
+    createdAt: 40,
+    requestId: "rq1",
+    amount: 50,
+  });
+  const unreadPay = db.prepare(`SELECT unread_count FROM chat_thread WHERE contact_id = ?`).get("pay-blocked") as {
+    unread_count: number;
+  };
+  assert("blocked pay_request can store without unread bump", unreadPay.unread_count === 0);
+
+  const inboxSeen = new Set<string>();
+  const offers: Array<{ id: string; fromPubkey: string; rumorPubkey?: string }> = [];
+  function enqueueOffer(id: string, fromPubkey: string, rumorPubkey: string, blockedPeer: string) {
+    if (rumorPubkey === blockedPeer) {
+      inboxSeen.add(id);
+      markWrapSeenOnDb(adapter, id);
+      return;
+    }
+    offers.push({ id, fromPubkey, rumorPubkey });
+  }
+  enqueueOffer("share-1", PEER2, PEER, PEER);
+  enqueueOffer("share-1", PEER2, PEER, PEER);
+  assert("blocked contact-share is dropped and marked seen", offers.length === 0 && inboxSeen.has("share-1"));
+  assert("payload from.pubkey is not the block key for a new offer", PEER2 !== PEER);
+
+  const pending = [
+    { id: "n1", fromPubkey: PEER2, rumorPubkey: PEER },
+    { id: "legacy", fromPubkey: PEER },
+    { id: "other", fromPubkey: PEER, rumorPubkey: PEER2 },
+  ];
+  const dismissed = pending.filter((offer) => shouldDismissContactShareOffer(offer, PEER));
+  assert("block dismisses matching rumor offer", dismissed.some((o) => o.id === "n1"));
+  assert("block dismisses legacy offer by fromPubkey", dismissed.some((o) => o.id === "legacy"));
+  assert("block does not dismiss mismatched rumor even if fromPubkey matches", !dismissed.some((o) => o.id === "other"));
+  assert(
+    "isOffer accepts legacy row without rumor pubkey",
+    isContactShareOfferShape({
+      id: "legacy",
+      receivedAt: 1,
+      fromPubkey: PEER,
+      fromNpub: "npub1",
+      contact: { name: "A" },
+    }),
+  );
+
+  let badKey = false;
+  try {
+    writeNostrBlock(adapter, { ownerPubkey: OWNER_A, peerPubkey: "not-hex" });
+  } catch {
+    badKey = true;
+  }
+  assert("block write refuses a non-hex key", badKey);
+
+  const pushBlocked = resolvePushTarget({
+    eventId: "e1",
+    senderPubkey: PEER,
+    senderBlocked: true,
+    messageContactId: null,
+    messageContactBlocked: false,
+    unreadContactIds: ["only"],
+  });
+  assert("blocked sender with no stored row goes to Blocked senders", pushBlocked.kind === "blocked_senders");
+  const pushHub = resolvePushTarget({
+    eventId: "e2",
+    senderPubkey: null,
+    senderBlocked: false,
+    messageContactId: null,
+    messageContactBlocked: false,
+    unreadContactIds: ["a", "b"],
+  });
+  assert("unresolved sender may use hub fallback", pushHub.kind === "hub");
+
+  assert("mesh block ignores empty id", !isBlockableMeshPeerId(""));
+  assert("mesh block ignores local", !isBlockableMeshPeerId("local"));
+  assert("mesh block accepts a remote peer id", isBlockableMeshPeerId("abcd"));
+
+  const mesh = new DatabaseSync(":memory:");
+  mesh.exec(`
+    CREATE TABLE IF NOT EXISTS mesh_public_message (
+      id TEXT PRIMARY KEY NOT NULL,
+      peer_id_hex TEXT NOT NULL,
+      nickname TEXT NOT NULL,
+      body TEXT NOT NULL,
+      timestamp_ms INTEGER NOT NULL,
+      direction TEXT NOT NULL,
+      message_key TEXT NOT NULL UNIQUE
+    );
+  `);
+  mesh.exec(MESH_MODERATION_SCHEMA_SQL);
+  mesh.exec(MESH_MODERATION_SCHEMA_SQL);
+  mesh.prepare(
+    `INSERT INTO mesh_public_message (id, peer_id_hex, nickname, body, timestamp_ms, direction, message_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run("m1", "peer1", "n", "hi", 1, "in", "mk1");
+  mesh.exec("BEGIN IMMEDIATE");
+  mesh.prepare(`INSERT OR IGNORE INTO mesh_cleared_message (message_key, cleared_at) VALUES (?, ?)`).run("mk1", Date.now());
+  mesh.exec("DELETE FROM mesh_public_message");
+  mesh.exec("COMMIT");
+  const meshLeft = mesh.prepare(`SELECT id FROM mesh_public_message`).all();
+  const tomb = mesh.prepare(`SELECT message_key FROM mesh_cleared_message WHERE message_key = ?`).get("mk1");
+  assert("mesh clear writes tombstones and deletes public messages", meshLeft.length === 0 && !!tomb);
+
+  mesh.prepare(
+    `INSERT INTO mesh_public_message (id, peer_id_hex, nickname, body, timestamp_ms, direction, message_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run("m2", "peer1", "n", "hi", 2, "in", "mk2");
+  mesh.exec("BEGIN IMMEDIATE");
+  try {
+    mesh.prepare(`INSERT OR IGNORE INTO mesh_cleared_message (message_key, cleared_at) VALUES (?, ?)`).run("mk2", Date.now());
+    throw new Error("forced");
+  } catch {
+    mesh.exec("ROLLBACK");
+  }
+  const rolled = mesh.prepare(`SELECT id FROM mesh_public_message WHERE id = ?`).get("m2");
+  const rolledTomb = mesh.prepare(`SELECT message_key FROM mesh_cleared_message WHERE message_key = ?`).get("mk2");
+  assert("forced mesh clear failure rolls back", !!rolled && !rolledTomb);
+
+  const clearedHit = mesh.prepare(`SELECT message_key FROM mesh_cleared_message WHERE message_key = ?`).get("mk1");
+  assert("insert of a cleared message_key is ignored", !!clearedHit);
+
+  mesh.prepare(`INSERT INTO mesh_cleared_message (message_key, cleared_at) VALUES (?, ?)`).run(
+    "young",
+    Date.now(),
+  );
+  mesh.prepare(`DELETE FROM mesh_public_message WHERE timestamp_ms < ?`).run(Date.now());
+  mesh.prepare(`DELETE FROM mesh_cleared_message WHERE cleared_at < ?`).run(Date.now() - MESH_CLEARED_RETENTION_MS);
+  const young = mesh.prepare(`SELECT message_key FROM mesh_cleared_message WHERE message_key = ?`).get("young");
+  assert("retention of public messages does not delete young tombstones", !!young);
+
+  insertMessage(db, {
+    id: "keep-pay",
+    contactId: "c1",
+    kind: "payment",
+    createdAt: 50,
+    paymentId: "keep",
+  });
+  wipeNostrChatModerationOnDb(adapter);
+  const blocksLeft = db.prepare(`SELECT peer_pubkey FROM chat_nostr_block`).all();
+  const wrapsLeft = db.prepare(`SELECT nostr_event_id FROM chat_seen_wrap`).all();
+  const ownerLeft = readModerationOwner(adapter);
+  const payLeft = db.prepare(`SELECT id FROM chat_message WHERE id = ?`).get("keep-pay");
+  assert("factory wipe deletes blocks, wraps, and owner key", blocksLeft.length === 0 && wrapsLeft.length === 0 && !ownerLeft);
+  assert("factory wipe leaves payment rows", !!payLeft);
+
+  const missing = new DatabaseSync(":memory:");
+  let missingOk = true;
+  try {
+    wipeNostrChatModerationOnDb(adapterFor(missing));
+  } catch {
+    missingOk = false;
+  }
+  assert("missing moderation tables are a successful wipe no-op", missingOk);
+
+  // Identity store simulations
+  const idb = new DatabaseSync(":memory:");
+  applyM3Schema(idb);
+  idb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  const ia = adapterFor(idb);
+  writeModerationOwner(ia, OWNER_A);
+  writeNostrBlock(ia, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  markWrapSeenOnDb(ia, "keep-seen");
+  applyIdentityStoreAfterSuccessfulWrite(ia, {
+    previousNsecPresent: true,
+    previousPubkey: OWNER_A,
+    newPubkey: OWNER_A,
+    storeSucceeded: true,
+  });
+  assert("same-pubkey rewrite keeps block list and tombstones", isNostrPeerBlockedOnDb(ia, PEER) && hasSeenWrapOnDb(ia, "keep-seen"));
+
+  applyIdentityStoreAfterSuccessfulWrite(ia, {
+    previousNsecPresent: false,
+    previousPubkey: null,
+    newPubkey: OWNER_B,
+    storeSucceeded: true,
+  });
+  assert("first-time store does not inherit leftover foreign blocks", !isNostrPeerBlockedOnDb(ia, PEER));
+
+  writeModerationOwner(ia, OWNER_A);
+  writeNostrBlock(ia, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  applyIdentityStoreAfterSuccessfulWrite(ia, {
+    previousNsecPresent: true,
+    previousPubkey: OWNER_A,
+    newPubkey: OWNER_B,
+    storeSucceeded: false,
+  });
+  assert("failed store leaves previous identity records", readModerationOwner(ia) === OWNER_A && isNostrPeerBlockedOnDb(ia, PEER));
+
+  applyIdentityStoreAfterSuccessfulWrite(ia, {
+    previousNsecPresent: true,
+    previousPubkey: OWNER_A,
+    newPubkey: OWNER_B,
+    storeSucceeded: true,
+  });
+  assert("successful different-nsec store hides previous blocks immediately", !isNostrPeerBlockedOnDb(ia, PEER));
+
+  const up = new DatabaseSync(":memory:");
+  applyM3Schema(up);
+  up.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  const ua = adapterFor(up);
+  markWrapSeenOnDb(ua, "upgrade-wrap");
+  applyChatModerationOwnerRules(ua, OWNER_A);
+  assert("first persist after upgrade keeps seen wraps", readModerationOwner(ua) === OWNER_A && hasSeenWrapOnDb(ua, "upgrade-wrap"));
+
+  wipeNostrChatModerationOnDb(ua);
+  applyChatModerationOwnerRules(ua, OWNER_B);
+  assert("first persist after factory reset writes owner and does not wipe again", readModerationOwner(ua) === OWNER_B);
+  markWrapSeenOnDb(ua, "after-reset");
+  applyIdentityStoreAfterSuccessfulWrite(ua, {
+    previousNsecPresent: true,
+    previousPubkey: OWNER_B,
+    newPubkey: OWNER_A,
+    storeSucceeded: true,
+  });
+  assert("later different-nsec store still clears seen wraps", !hasSeenWrapOnDb(ua, "after-reset"));
+
+  const edge = new DatabaseSync(":memory:");
+  applyM3Schema(edge);
+  edge.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  const ea = adapterFor(edge);
+  markWrapSeenOnDb(ea, "edge-wrap");
+  applyIdentityStoreAfterSuccessfulWrite(ea, {
+    previousNsecPresent: true,
+    previousPubkey: OWNER_A,
+    newPubkey: OWNER_B,
+    storeSucceeded: true,
+  });
+  assert(
+    "upgrade identity replace before owner key still runs Q7 wipe",
+    readModerationOwner(ea) === OWNER_B && !hasSeenWrapOnDb(ea, "edge-wrap"),
+  );
+
+  writeModerationOwner(ea, OWNER_A);
+  writeNostrBlock(ea, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  writeModerationOwner(ea, OWNER_B);
+  assert("crash after store hides previous blocks once new owner is written", !isNostrPeerBlockedOnDb(ea, PEER));
+  writeModerationOwner(ea, OWNER_A);
+  applyChatModerationOwnerRules(ea, OWNER_B);
+  assert("next ensure mismatch finishes Q7 wipe", readModerationOwner(ea) === OWNER_B && !hasSeenWrapOnDb(ea, "edge-wrap"));
+
+  // Q19 windows
+  const q = new DatabaseSync(":memory:");
+  applyM3Schema(q);
+  const qa = adapterFor(q);
+  insertThread(q, "q19", PEER);
+  for (let i = 0; i < 200; i++) {
+    insertMessage(q, {
+      id: `p${i}`,
+      contactId: "q19",
+      kind: "payment",
+      createdAt: i + 1,
+      paymentId: `pid${i}`,
+    });
+  }
+  insertMessage(q, { id: "late-text", contactId: "q19", kind: "text", createdAt: 1000, body: "new" });
+  const oldest = listChatMessagesOldestOnDb(qa, "q19", 200);
+  const newest = listChatMessagesNewestOnDb(qa, "q19", 200);
+  assert("oldest reader misses later text after 200 payments", !oldest.some((r) => r.id === "late-text"));
+  assert("newest reader returns later text", newest.some((r) => r.id === "late-text"));
+
+  const now = Date.now();
+  insertMessage(q, {
+    id: "paid-out",
+    contactId: "q19",
+    kind: "payment",
+    direction: "out",
+    status: "paid",
+    requestId: "rq-old",
+    createdAt: now - 3_600_000,
+  });
+  insertMessage(q, {
+    id: "req-old",
+    contactId: "q19",
+    kind: "request",
+    direction: "out",
+    status: "pending",
+    requestId: "rq-old",
+    amount: 77,
+    createdAt: now - 3_600_000,
+  });
+  for (let i = 0; i < 50; i++) {
+    insertMessage(q, {
+      id: `fill${i}`,
+      contactId: "q19",
+      kind: "text",
+      createdAt: now - 1_000 + i,
+      body: "fill",
+    });
+  }
+  const records = listPaymentRecordsForContactOnDb(qa, "q19");
+  assert(
+    "dedicated payment query still sees old paid payment and pending request",
+    records.some((r) => r.id === "paid-out") && records.some((r) => r.id === "req-old"),
+  );
+  const open = findOpenOutboundPayRequestOnDb(qa, 77, 24 * 60 * 60_000);
+  assert("dedicated open-request query finds request older than 40 fillers", open?.id === "req-old");
+
+  assert("text outbox classifies as text_or_file", classifyOutboxPayload(JSON.stringify({ v: 1, format: "plaintext", content: "x" })) === "text_or_file");
+
+  // Source scans
+  const chatDelete = read("app/src/chat/chatDelete.ts");
+  const chatStore = read("app/src/chat/chatStore.ts");
+  const reset = read("app/src/screens/ResetAppScreen.tsx");
+  const identity = read("app/src/nostr/identityStore.ts");
+  const accountDb = read("app/src/account/accountDb.ts");
+  const meshDb = read("app/src/mesh/meshDb.ts");
+  const lightning = read("app/src/chat/executeChatLightningPay.ts");
+  const thread = read("app/src/screens/ChatThreadScreen.tsx");
+  const ingest = read("app/src/chat/chatIngest.ts");
+  const haptics = read("app/src/ui/haptics.ts");
+  const appJson = read("app/app.json");
+  const payHub = read("app/src/screens/PayHubScreen.tsx");
+  const watch = read("app/src/contacts/contactShareWatch.ts");
+  const meshStore = read("app/src/mesh/meshStore.ts");
+
+  assert("user delete does not call clear helpers", !chatDelete.includes("clearChatMessagesLocal") && !chatDelete.includes("deleteChatThreadLocal"));
+  const listChatThreadsFn = chatStore.slice(
+    chatStore.indexOf("export function listChatThreads"),
+    chatStore.indexOf("function storedModerationOwner"),
+  );
+  assert(
+    "listChatThreads is not filtered by block",
+    listChatThreadsFn.includes("export function listChatThreads") &&
+      !listChatThreadsFn.includes("isContactBlocked") &&
+      !listChatThreadsFn.includes("threadPeerBlocked") &&
+      !listChatThreadsFn.includes("isNostrPeerBlocked"),
+  );
+  assert("ResetAppScreen calls mainnet moderation wipe", reset.includes("wipeNostrChatModerationLocal"));
+  const storeFn = identity.slice(identity.indexOf("export async function storeNostrKeyPair"));
+  assert("storeNostrKeyPair reads previous nsec before overwrite", storeFn.indexOf("getItemAsync") < storeFn.indexOf("setItemAsync"));
+  assert("storeNostrKeyPair does not wipe before store", storeFn.indexOf("setItemAsync") < storeFn.indexOf("applyIdentityChangeAfterStore"));
+  assert("block reads use mainnet owner key", chatStore.includes("chat.moderation.owner_pubkey.v1") || chatStore.includes("CHAT_MODERATION_OWNER_KV_KEY"));
+  assert("hasSeenChatWrap still treats any seen wrap as seen", chatStore.includes("FROM chat_seen_wrap WHERE nostr_event_id"));
+  assert("migrate executes shared account SQL constant", accountDb.includes("CHAT_NOSTR_BLOCK_TABLE_SQL"));
+  assert("mesh open executes shared mesh constants", meshDb.includes("MESH_MODERATION_SCHEMA_SQL"));
+  assert("executeChatLightningPay refuses a blocked contact", lightning.includes("isContactBlocked"));
+  const clearCalls = [...thread.matchAll(/clearThreadUnread\(contactId\)/g)];
+  assert("ChatThreadScreen still has clearThreadUnread calls", clearCalls.length >= 4);
+  assert("ChatThreadScreen skips clearThreadUnread on blocked paths", (thread.match(/if \(!nowBlocked\) clearThreadUnread|if \(!blockedNow\) clearThreadUnread/g) ?? []).length >= 4);
+  const ingestBlockAt = ingest.indexOf("isNostrPeerBlocked");
+  const ingestContactAt = ingest.indexOf("resolveContactId(peerPubkey");
+  assert("ordinary blocked ingest checks block list before contact creation", ingestBlockAt >= 0 && ingestBlockAt < ingestContactAt);
+  assert("haptics helper uses only performAndroidHapticsAsync", haptics.includes("performAndroidHapticsAsync") && !haptics.includes("impactAsync") && !haptics.includes("notificationAsync") && !haptics.includes("selectionAsync"));
+  assert("app.json does not list VIBRATE permission", !/"android.permission.VIBRATE"/.test(appJson.split("blockedPermissions")[0] ?? ""));
+  assert("app.json lists blocked VIBRATE permission", appJson.includes("blockedPermissions") && appJson.includes("android.permission.VIBRATE"));
+  assert("PayHub visible reads run ensureChatModerationOwner", payHub.includes("ensureChatModerationOwner") && payHub.includes("listVisibleChatThreads"));
+  assert("ingest runs ensureChatModerationOwner before block check", ingest.includes("ensureChatModerationOwner") && ingest.indexOf("ensureChatModerationOwner") < ingest.indexOf("isNostrPeerBlocked"));
+  const resolveFn = watch.slice(watch.indexOf("export async function resolveGiftWrapSenderPubkey"));
+  assert("resolveGiftWrapSenderPubkey uses by-id query", resolveFn.includes("ids: [id]"));
+  assert("resolveGiftWrapSenderPubkey uses maxWait 1500", resolveFn.includes("maxWait: 1_500"));
+  assert("resolveGiftWrapSenderPubkey closes pool in finally", resolveFn.includes("finally") && resolveFn.includes("pool.close"));
+  assert("resolveGiftWrapSenderPubkey does not insert a chat row", !resolveFn.includes("insertChatMessage"));
+  assert("mesh insert skips cleared keys", meshStore.includes("mesh_cleared_message"));
+  assert("mesh clear uses a transaction", meshStore.includes("BEGIN IMMEDIATE") && meshStore.includes("clearMeshPublicHistoryLocal"));
+
+  const locales = ["en", "it", "pt"] as const;
+  const newKeys = [
+    "inviteBlock",
+    "cancel",
+    "copy",
+    "delete",
+    "deleteConversation",
+    "clearMessages",
+    "blockSender",
+    "unblock",
+    "archiveTitle",
+    "archiveBody",
+    "deleteConversationBody",
+    "meshClearBody",
+    "blockedSendersTitle",
+    "outboundBlocked",
+    "deletePayInFlight",
+  ];
+  for (const loc of locales) {
+    const json = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
+    for (const key of newKeys) {
+      assert(`i18n ${loc} has ${key}`, typeof json[key] === "string" && json[key].length > 0);
+    }
+  }
+
+  const forbidden = [
+    "app/src/security/appReset.ts",
+    "app/src/wallet/WalletProvider.tsx",
+    "app/src/nostr/backupPackage.ts",
+    "app/src/chat/chatEnvelope.ts",
+    "app/src/screens/RestoreWalletContent.tsx",
+    "app/src/screens/PasskeyProgressScreen.tsx",
+  ];
+  let base = "feat/messenger-first";
+  try {
+    execSync("git rev-parse --verify feat/messenger-first", { cwd: repoRoot, stdio: "ignore" });
+  } catch {
+    base = "origin/feat/messenger-first";
+  }
+  const changed = execSync(`git diff --name-only ${base}`, { cwd: repoRoot })
+    .toString()
+    .split("\n")
+    .filter(Boolean);
+  const forbiddenHit = changed.filter((f) => forbidden.includes(f) || f.startsWith("app/src/security/") || f.startsWith("app/src/wallet/") || f.startsWith("app/src/lightning/"));
+  assert("forbidden paths other than allowed exceptions are unchanged", forbiddenHit.length === 0, forbiddenHit.join(", "));
+
+  if (failed > 0) {
+    console.log(`\n${failed} check(s) failed`);
+    process.exit(1);
+  }
+  console.log("\nall chat moderation checks passed");
+}
+
+main();

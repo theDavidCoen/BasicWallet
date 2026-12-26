@@ -5,6 +5,10 @@
 
 import { ensureMeshDbKey, requireMeshDbKeyHex } from "./meshDbKey";
 import {
+  MESH_CLEARED_RETENTION_MS,
+  MESH_MODERATION_SCHEMA_SQL,
+} from "./meshModerationSql";
+import {
   RETENTION_MAX_AGE_MS,
   RETENTION_MAX_ROWS,
   retainPublicMessages,
@@ -45,6 +49,7 @@ CREATE TABLE IF NOT EXISTS mesh_settings (
   k TEXT PRIMARY KEY NOT NULL,
   v TEXT NOT NULL
 );
+${MESH_MODERATION_SCHEMA_SQL}
 `;
 
 type MeshSqliteDb = {
@@ -148,5 +153,12 @@ export function applyMeshRetention(db: MeshSqliteDb, nowMs: number): void {
        )`,
       [extra],
     );
+  }
+  try {
+    db.runSync("DELETE FROM mesh_cleared_message WHERE cleared_at < ?", [
+      nowMs - MESH_CLEARED_RETENTION_MS,
+    ]);
+  } catch {
+    /* tombstone table may be absent on a failed open retry */
   }
 }

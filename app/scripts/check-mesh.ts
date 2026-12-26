@@ -90,7 +90,6 @@ const FORBIDDEN = [
   "app/src/screens/RestoreWalletScreen.tsx",
   "app/src/screens/RestoreWalletContent.tsx",
   "app/src/chat/chatEnvelope.ts",
-  "app/src/account/accountDb.ts",
   "app/src/account/sqliteCipher.ts",
   "app/src/screens/SettingsScreen.tsx",
   "app/src/wallet/WalletProvider.tsx",
@@ -287,6 +286,22 @@ async function main() {
     (f) => FORBIDDEN.includes(f) || FORBIDDEN_PREFIXES.some((p) => f.startsWith(p)),
   );
   assert("forbidden-path denylist is untouched", forbiddenHit.length === 0, forbiddenHit.join(", "));
+
+  const accountDbDiff = execSync(
+    `git diff ${resolveBaseRef()} -- app/src/account/accountDb.ts`,
+    { cwd: repoRoot },
+  ).toString();
+  const accountDbAllowed =
+    accountDbDiff.length === 0 ||
+    (accountDbDiff.includes("CHAT_NOSTR_BLOCK_TABLE_SQL") &&
+      accountDbDiff.includes("chatModerationSql") &&
+      !accountDbDiff.includes("DROP TABLE") &&
+      !accountDbDiff.includes("ALTER TABLE chat_message") &&
+      !accountDbDiff.includes("ALTER TABLE chat_seen_wrap"));
+  assert(
+    "accountDb.ts diff is limited to the additive chat_nostr_block migration",
+    accountDbAllowed,
+  );
 
   const pairGatt = read("app/native/pair-gatt/PairGattServerModule.kt");
   assert(

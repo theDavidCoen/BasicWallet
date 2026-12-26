@@ -90,6 +90,8 @@ export type RootStackParamList = {
   ChatThread: { contactId: string; focusRequestId?: string; seedDraft?: string };
   /** Public nearby #bluetooth conversation. Does not enable mesh. */
   MeshBluetoothChat: { returnTo?: "chats-mesh" | "channels" } | undefined;
+  /** Local Nostr and mesh block list. */
+  BlockedSenders: undefined;
   /** Settings → Cursor agent (API key only; bot activation) */
   CursorAgentSettings: undefined;
   /** Full-screen amount: Request / Send use POS; Pay is biometrics-only from the card. */

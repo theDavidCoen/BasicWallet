@@ -19,12 +19,22 @@ import Svg, { Circle, Path } from "react-native-svg";
 import type { RootNav } from "../navigation/types";
 import { ScreenChrome } from "../components/ScreenChrome";
 import {
-  countArchivedChatThreads,
+  countVisibleArchivedChatThreads,
   getChatThread,
-  listChatThreads,
+  isContactBlocked,
+  listVisibleChatThreads,
   setChatThreadArchived,
   subscribeChatStore,
 } from "../chat/chatStore";
+import {
+  blockNostrPeer,
+  ensureChatModerationOwner,
+  resolveBlockPubkeyForContact,
+  unblockNostrPeer,
+} from "../chat/chatBlock";
+import { deleteChatContentLocal } from "../chat/chatDelete";
+import { pulseConfirmSuccess, pulseLongPressSurface } from "../ui/haptics";
+import { listBlockedMeshPeers } from "../mesh/meshStore";
 import type { ChatThread } from "../chat/types";
 import { getContact, listContacts } from "../contacts/contactStore";
 import { contactDisplayName, contactInitials } from "../contacts/types";
@@ -111,9 +121,18 @@ function meshStatusKey(status: MeshRuntimeStatus): string {
   }
 }
 
-function latestMeshMessage(messages: MeshPublicMessage[]): MeshPublicMessage | null {
-  if (messages.length === 0) return null;
-  return messages[messages.length - 1] ?? null;
+function latestMeshMessage(
+  messages: MeshPublicMessage[],
+  blockedPeerIds: Set<string>,
+): MeshPublicMessage | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg) continue;
+    const id = msg.peer_id_hex.trim().toLowerCase();
+    if (id && blockedPeerIds.has(id)) continue;
+    return msg;
+  }
+  return null;
 }
 
 function NostrIdentity({ size = 22 }: { size?: number }) {
@@ -254,12 +273,13 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
     getBottomBannerStackHeight(),
   );
   const [threads, setThreads] = useState<ChatThread[]>(() =>
-    listChatThreads({ archived: false }),
+    listVisibleChatThreads({ archived: false }),
   );
   const [archivedThreads, setArchivedThreads] = useState<ChatThread[]>(() =>
-    listChatThreads({ archived: true }),
+    listVisibleChatThreads({ archived: true }),
   );
-  const [archivedCount, setArchivedCount] = useState(() => countArchivedChatThreads());
+  const [archivedCount, setArchivedCount] = useState(() => countVisibleArchivedChatThreads());
+  const [blockedMeshIds, setBlockedMeshIds] = useState<Set<string>>(new Set());
   const [showArchived, setShowArchived] = useState(false);
   const [contactCount, setContactCount] = useState(() => listContacts().length);
   const [botContact, setBotContact] = useState<Contact | null>(() => getCursorBotContact());
@@ -282,12 +302,18 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
 
   const reload = useCallback(() => {
     startTransition(() => {
-      setThreads(listChatThreads({ archived: false }));
-      setArchivedThreads(listChatThreads({ archived: true }));
-      setArchivedCount(countArchivedChatThreads());
+      setThreads(listVisibleChatThreads({ archived: false }));
+      setArchivedThreads(listVisibleChatThreads({ archived: true }));
+      setArchivedCount(countVisibleArchivedChatThreads());
       setContactCount(listContacts().length);
       setBotContact(getCursorBotContact());
     });
+    void listBlockedMeshPeers()
+      .then((rows) => {
+        if (!mountedRef.current) return;
+        setBlockedMeshIds(new Set(rows.map((row) => row.peer_id_hex.trim().toLowerCase())));
+      })
+      .catch(() => undefined);
   }, []);
 
   const readIdentity = useCallback(() => {
@@ -319,7 +345,10 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
 
   useFocusEffect(
     useCallback(() => {
-      reload();
+      void ensureChatModerationOwner().finally(() => {
+        if (!mountedRef.current) return;
+        reload();
+      });
       void readIdentity();
       void refreshNotifChrome();
       setMeshSnap(getMeshRuntimeSnapshot());
@@ -478,7 +507,108 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const showMeshRoom = filter === "mesh";
   const showThreadList = identityPresent === true && !filterComingSoon && !showMeshRoom;
   const identityLoading = identityPresent === null;
-  const latestMesh = latestMeshMessage(meshSnap.messages);
+  const latestMesh = latestMeshMessage(meshSnap.messages, blockedMeshIds);
+
+  function confirmArchive(contactId: string, archived: boolean, name: string) {
+    Alert.alert(
+      archived ? t("chat.archiveTitle") : t("chat.unarchiveTitle"),
+      archived
+        ? t("chat.archiveBody", { name })
+        : t("chat.unarchiveBody", { name }),
+      [
+        { text: t("chat.cancel"), style: "cancel" },
+        {
+          text: archived ? t("chat.archive") : t("chat.unarchive"),
+          onPress: () => {
+            setChatThreadArchived(contactId, archived);
+            pulseConfirmSuccess();
+          },
+        },
+      ],
+    );
+  }
+
+  function confirmDeleteConversation(contactId: string, name: string) {
+    Alert.alert(
+      t("chat.deleteConversationTitle"),
+      t("chat.deleteConversationBody", { name }),
+      [
+        { text: t("chat.cancel"), style: "cancel" },
+        {
+          text: t("chat.deleteConversation"),
+          style: "destructive",
+          onPress: () => {
+            try {
+              deleteChatContentLocal({ contactId, mode: "conversation" });
+              pulseConfirmSuccess();
+            } catch (e) {
+              Alert.alert(
+                t("chat.deleteFailed"),
+                e instanceof Error ? e.message : t("common.unknownError"),
+              );
+            }
+          },
+        },
+      ],
+    );
+  }
+
+  function confirmBlockToggle(contactId: string, name: string) {
+    const blocked = isContactBlocked(contactId);
+    Alert.alert(
+      blocked ? t("chat.unblockTitle") : t("chat.blockTitle"),
+      blocked ? t("chat.unblockBody", { name }) : t("chat.blockBody", { name }),
+      [
+        { text: t("chat.cancel"), style: "cancel" },
+        {
+          text: blocked ? t("chat.unblock") : t("chat.blockSender"),
+          onPress: () => {
+            void (async () => {
+              try {
+                if (blocked) {
+                  const peer = await resolveBlockPubkeyForContact(contactId);
+                  await unblockNostrPeer(peer);
+                } else {
+                  const peer = await resolveBlockPubkeyForContact(contactId);
+                  await blockNostrPeer({ peerPubkey: peer, contactId });
+                }
+                pulseConfirmSuccess();
+                reload();
+              } catch (e) {
+                Alert.alert(
+                  t("chat.blockFailed"),
+                  e instanceof Error ? e.message : t("chat.blockResolveFailed"),
+                );
+              }
+            })();
+          },
+        },
+      ],
+    );
+  }
+
+  function openThreadActions(contactId: string, archived: boolean) {
+    const contact = getContact(contactId);
+    const name = contact ? contactDisplayName(contact) : contactId;
+    pulseLongPressSurface();
+    const blocked = isContactBlocked(contactId);
+    Alert.alert(name, undefined, [
+      {
+        text: archived ? t("chat.unarchive") : t("chat.archive"),
+        onPress: () => confirmArchive(contactId, !archived, name),
+      },
+      {
+        text: t("chat.deleteConversation"),
+        style: "destructive",
+        onPress: () => confirmDeleteConversation(contactId, name),
+      },
+      {
+        text: blocked ? t("chat.unblock") : t("chat.blockSender"),
+        onPress: () => confirmBlockToggle(contactId, name),
+      },
+      { text: t("chat.cancel"), style: "cancel" },
+    ]);
+  }
 
   const nostrTransportLabel =
     identityPresent === true
@@ -791,10 +921,23 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
                         row={row}
                         onOpen={() => openThread(row.thread.contactId)}
                         onLongPress={() => {
-                          setChatThreadArchived(row.thread.contactId, true);
+                          openThreadActions(row.thread.contactId, false);
                         }}
                       />
                     ))
+                  ) : null}
+
+                  {showThreadList ? (
+                    <Pressable
+                      style={styles.archivedToggle}
+                      onPress={() => navigation.navigate("BlockedSenders")}
+                      accessibilityRole="button"
+                      accessibilityLabel={t("chat.blockedSendersTitle")}
+                    >
+                      <Text style={styles.archivedToggleText}>
+                        {t("chat.blockedSendersTitle")}
+                      </Text>
+                    </Pressable>
                   ) : null}
 
                   {showThreadList && archivedCount > 0 ? (
@@ -820,7 +963,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
                           row={row}
                           onOpen={() => openThread(row.thread.contactId)}
                           onLongPress={() => {
-                            setChatThreadArchived(row.thread.contactId, false);
+                            openThreadActions(row.thread.contactId, true);
                           }}
                         />
                       ))

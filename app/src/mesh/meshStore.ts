@@ -86,6 +86,11 @@ export async function deleteNpubLink(peerIdHex: string): Promise<void> {
 
 export async function insertPublicMessage(msg: MeshPublicMessage): Promise<void> {
   const db = await openMeshDatabase();
+  const cleared = db.getFirstSync<{ message_key: string }>(
+    "SELECT message_key FROM mesh_cleared_message WHERE message_key = ? LIMIT 1",
+    [msg.message_key],
+  );
+  if (cleared) return;
   db.runSync(
     `INSERT OR IGNORE INTO mesh_public_message
       (id, peer_id_hex, nickname, body, timestamp_ms, direction, message_key)
@@ -101,4 +106,79 @@ export async function listPublicMessages(): Promise<MeshPublicMessage[]> {
   return db.getAllSync<MeshPublicMessage>(
     "SELECT id, peer_id_hex, nickname, body, timestamp_ms, direction, message_key FROM mesh_public_message ORDER BY timestamp_ms ASC",
   );
+}
+
+export type MeshBlockedPeer = {
+  peer_id_hex: string;
+  blocked_at: number;
+  nickname: string | null;
+};
+
+export async function listBlockedMeshPeers(): Promise<MeshBlockedPeer[]> {
+  const db = await openMeshDatabase();
+  return db.getAllSync<MeshBlockedPeer>(
+    "SELECT peer_id_hex, blocked_at, nickname FROM mesh_blocked_peer ORDER BY blocked_at DESC",
+  );
+}
+
+export async function isMeshPeerBlocked(peerIdHex: string): Promise<boolean> {
+  const id = peerIdHex.trim().toLowerCase();
+  if (!id) return false;
+  const db = await openMeshDatabase();
+  const row = db.getFirstSync<{ peer_id_hex: string }>(
+    "SELECT peer_id_hex FROM mesh_blocked_peer WHERE peer_id_hex = ? LIMIT 1",
+    [id],
+  );
+  return !!row;
+}
+
+export async function blockMeshPeer(opts: {
+  peerIdHex: string;
+  nickname?: string | null;
+  localPeerIdHex?: string | null;
+}): Promise<void> {
+  const { isBlockableMeshPeerId } = await import("../chat/chatModeration");
+  if (!isBlockableMeshPeerId(opts.peerIdHex, opts.localPeerIdHex)) {
+    throw new Error("This mesh sender cannot be blocked.");
+  }
+  const id = opts.peerIdHex.trim().toLowerCase();
+  const db = await openMeshDatabase();
+  db.runSync(
+    `INSERT OR REPLACE INTO mesh_blocked_peer (peer_id_hex, blocked_at, nickname)
+     VALUES (?, ?, ?)`,
+    [id, Date.now(), opts.nickname?.trim() || null],
+  );
+}
+
+export async function unblockMeshPeer(peerIdHex: string): Promise<void> {
+  const id = peerIdHex.trim().toLowerCase();
+  if (!id) return;
+  const db = await openMeshDatabase();
+  db.runSync("DELETE FROM mesh_blocked_peer WHERE peer_id_hex = ?", [id]);
+}
+
+export async function clearMeshPublicHistoryLocal(): Promise<void> {
+  const db = await openMeshDatabase();
+  db.execSync("BEGIN IMMEDIATE");
+  try {
+    const rows = db.getAllSync<{ message_key: string }>(
+      "SELECT message_key FROM mesh_public_message",
+    );
+    const now = Date.now();
+    for (const row of rows) {
+      db.runSync(
+        "INSERT OR IGNORE INTO mesh_cleared_message (message_key, cleared_at) VALUES (?, ?)",
+        [row.message_key, now],
+      );
+    }
+    db.runSync("DELETE FROM mesh_public_message");
+    db.execSync("COMMIT");
+  } catch (error) {
+    try {
+      db.execSync("ROLLBACK");
+    } catch {
+      /* rollback after failed mesh clear */
+    }
+    throw error;
+  }
 }
