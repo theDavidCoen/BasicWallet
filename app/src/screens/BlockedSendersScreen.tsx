@@ -72,11 +72,8 @@ export function BlockedSendersScreen() {
               else await unblockMeshPeer(row.peerIdHex);
               pulseConfirmSuccess();
               await reload();
-            } catch (e) {
-              Alert.alert(
-                t("chat.unblockFailed"),
-                e instanceof Error ? e.message : t("common.unknownError"),
-              );
+            } catch {
+              Alert.alert(t("chat.unblockFailed"));
             }
           })();
         },

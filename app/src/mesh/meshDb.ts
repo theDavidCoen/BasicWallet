@@ -1,9 +1,11 @@
 /**
  * Standalone fail-closed SQLCipher opener for basic-mesh.db.
  * Reads only basic.mesh.db.key.v1. Opens SQLCipher without the account DB helper.
+ * Concurrent first opens share one operation. Open failures never delete the file.
  */
 
 import { ensureMeshDbKey, requireMeshDbKeyHex } from "./meshDbKey";
+import { createMeshDbSession } from "./meshDbOpen";
 import {
   MESH_CLEARED_RETENTION_MS,
   MESH_MODERATION_SCHEMA_SQL,
@@ -60,8 +62,12 @@ type MeshSqliteDb = {
   closeSync: () => void;
 };
 
+type SqliteOpenOptions = {
+  useNewConnection?: boolean;
+};
+
 type SqliteModule = {
-  openDatabaseSync: (name: string) => MeshSqliteDb;
+  openDatabaseSync: (name: string, options?: SqliteOpenOptions) => MeshSqliteDb;
   deleteDatabaseSync: (name: string) => void;
 };
 
@@ -89,52 +95,79 @@ function applyCommonPragmas(db: MeshSqliteDb): void {
   db.execSync("PRAGMA busy_timeout = 5000;");
 }
 
-function openWithKey(keyHex: string): MeshSqliteDb {
-  const db = sqlite().openDatabaseSync(MESH_DB_NAME);
-  db.execSync(pragmaKeySql(keyHex));
-  assertCipherEngaged(db);
-  applyCommonPragmas(db);
-  db.execSync("CREATE TABLE IF NOT EXISTS __mesh_cipher_probe (i INTEGER PRIMARY KEY);");
-  db.execSync("INSERT OR IGNORE INTO __mesh_cipher_probe (i) VALUES (1);");
-  db.execSync(SCHEMA);
+function closeQuiet(db: MeshSqliteDb): void {
+  try {
+    db.closeSync();
+  } catch {
+    /* closed or already released */
+  }
+}
+
+function openWithKey(keyHex: string, useNewConnection: boolean): MeshSqliteDb {
+  const db = sqlite().openDatabaseSync(
+    MESH_DB_NAME,
+    useNewConnection ? { useNewConnection: true } : undefined,
+  );
+  try {
+    db.execSync(pragmaKeySql(keyHex));
+    assertCipherEngaged(db);
+    applyCommonPragmas(db);
+    db.execSync("CREATE TABLE IF NOT EXISTS __mesh_cipher_probe (i INTEGER PRIMARY KEY);");
+    db.execSync("INSERT OR IGNORE INTO __mesh_cipher_probe (i) VALUES (1);");
+    db.execSync(SCHEMA);
+    return db;
+  } catch (error) {
+    closeQuiet(db);
+    throw error;
+  }
+}
+
+function openExistingEncrypted(keyHex: string): MeshSqliteDb {
+  try {
+    return openWithKey(keyHex, false);
+  } catch (firstError) {
+    // Reopen the existing encrypted file on a second native connection.
+    // Never delete or recreate the database to recover from an open error.
+    try {
+      return openWithKey(keyHex, true);
+    } catch {
+      throw firstError;
+    }
+  }
+}
+
+function probeMeshDb(db: MeshSqliteDb): void {
+  db.getFirstSync<{ ok: number }>("SELECT 1 AS ok");
+}
+
+const session = createMeshDbSession<MeshSqliteDb>({
+  ensureKey: ensureMeshDbKey,
+  openWithKey: (keyHex) => openExistingEncrypted(keyHex || requireMeshDbKeyHex()),
+  close: closeQuiet,
+  probe: probeMeshDb,
+});
+
+export async function openMeshDatabase(): Promise<MeshSqliteDb> {
+  const db = await session.open();
+  applyMeshRetention(db, Date.now());
   return db;
 }
 
-let meshDb: MeshSqliteDb | null = null;
-
-export async function openMeshDatabase(): Promise<MeshSqliteDb> {
-  if (meshDb) return meshDb;
-  await ensureMeshDbKey();
-  const keyHex = requireMeshDbKeyHex();
-  try {
-    meshDb = openWithKey(keyHex);
-  } catch {
-    try {
-      sqlite().deleteDatabaseSync(MESH_DB_NAME);
-    } catch {
-      /* ok */
-    }
-    meshDb = openWithKey(keyHex);
-  }
-  applyMeshRetention(meshDb, Date.now());
-  return meshDb;
-}
-
 export function getOpenMeshDatabase(): MeshSqliteDb | null {
-  return meshDb;
+  return session.getCurrent();
 }
 
 export function closeMeshDatabase(): void {
-  try {
-    meshDb?.closeSync();
-  } catch {
-    /* ok */
-  }
-  meshDb = null;
+  session.close();
 }
 
-export function deleteMeshDatabase(): void {
+export async function waitMeshDatabaseIdle(): Promise<void> {
+  await session.waitForIdle();
+}
+
+export async function deleteMeshDatabase(): Promise<void> {
   closeMeshDatabase();
+  await waitMeshDatabaseIdle();
   try {
     sqlite().deleteDatabaseSync(MESH_DB_NAME);
   } catch {

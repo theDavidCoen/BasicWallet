@@ -292,10 +292,18 @@ function attachEvents(): void {
           direction: "in",
           message_key: ev.messageKey,
         };
-        void insertPublicMessage(msg).then(async () => {
-          messages = await listPublicMessages();
+        void (async () => {
+          try {
+            await insertPublicMessage(msg);
+            messages = await listPublicMessages();
+          } catch {
+            console.warn("[basic] mesh inbound local save failed");
+            if (!messages.some((row) => row.message_key === msg.message_key)) {
+              messages = [...messages, msg];
+            }
+          }
           notify();
-        });
+        })();
       },
     ),
   );
@@ -539,20 +547,26 @@ async function enableMeshInternal(): Promise<void> {
 }
 
 export async function setMeshEnabled(next: boolean): Promise<void> {
-  await writeMeshEnabled(next);
-  if (next) {
-    setMeshPairReleaseHandler(resumeDeferredMeshAfterPair);
-    // Hold starting before the enabled flag is visible to pair acquire.
-    setMeshStartingFlag(true);
-    enabled = true;
-    setMeshEnabledFlag(true);
-    started = true;
-    await enableMeshInternal();
-  } else {
+  if (!next) {
     enabled = false;
     setMeshEnabledFlag(false);
     await stopMeshRuntime();
+    try {
+      await writeMeshEnabled(false);
+    } catch {
+      console.warn("[basic] mesh disable persist failed");
+      throw new Error("Could not save the mesh setting.");
+    }
+    return;
   }
+  await writeMeshEnabled(true);
+  setMeshPairReleaseHandler(resumeDeferredMeshAfterPair);
+  // Hold starting before the enabled flag is visible to pair acquire.
+  setMeshStartingFlag(true);
+  enabled = true;
+  setMeshEnabledFlag(true);
+  started = true;
+  await enableMeshInternal();
 }
 
 export async function saveMeshNickname(next: string): Promise<"ok" | "NICKNAME_TOO_LONG" | "error"> {
@@ -576,7 +590,13 @@ export async function saveMeshNickname(next: string): Promise<"ok" | "NICKNAME_T
     }
   }
   nickname = trimmed;
-  await writeMeshSetting("nickname", trimmed);
+  try {
+    await writeMeshSetting("nickname", trimmed);
+  } catch {
+    console.warn("[basic] mesh nickname persist failed");
+    notify();
+    return "error";
+  }
   notify();
   return "ok";
 }
@@ -591,19 +611,6 @@ export async function sendMeshPublic(
   await refreshNativeStatus();
   try {
     await mod.sendPublic(body);
-    const key = `out-${Date.now()}-${body.length}`;
-    await insertPublicMessage({
-      id: key,
-      peer_id_hex: "local",
-      nickname,
-      body,
-      timestamp_ms: Date.now(),
-      direction: "out",
-      message_key: key,
-    });
-    messages = await listPublicMessages();
-    notify();
-    return "ok";
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const code = (e as { code?: string })?.code ?? msg;
@@ -613,6 +620,27 @@ export async function sendMeshPublic(
     }
     return "error";
   }
+  const key = `out-${Date.now()}-${body.length}`;
+  const localMsg: MeshPublicMessage = {
+    id: key,
+    peer_id_hex: "local",
+    nickname,
+    body,
+    timestamp_ms: Date.now(),
+    direction: "out",
+    message_key: key,
+  };
+  try {
+    await insertPublicMessage(localMsg);
+    messages = await listPublicMessages();
+  } catch {
+    console.warn("[basic] mesh outbound local save failed");
+    if (!messages.some((row) => row.message_key === key)) {
+      messages = [...messages, localMsg];
+    }
+  }
+  notify();
+  return "ok";
 }
 
 export async function setMeshChannelsVisible(visible: boolean): Promise<void> {

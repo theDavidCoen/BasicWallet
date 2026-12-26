@@ -294,11 +294,8 @@ export function MeshBluetoothChatScreen() {
                         await reloadMeshRuntimeMessages();
                         pulseConfirmSuccess();
                         setSnap(getMeshRuntimeSnapshot());
-                      } catch (e) {
-                        Alert.alert(
-                          t("chat.deleteFailed"),
-                          e instanceof Error ? e.message : t("common.unknownError"),
-                        );
+                      } catch {
+                        Alert.alert(t("chat.deleteFailed"), t("chat.meshClearFailed"));
                       }
                     })();
                   },
@@ -395,13 +392,8 @@ export function MeshBluetoothChatScreen() {
                                             });
                                             pulseConfirmSuccess();
                                             reloadBlocked();
-                                          } catch (e) {
-                                            Alert.alert(
-                                              t("chat.blockFailed"),
-                                              e instanceof Error
-                                                ? e.message
-                                                : t("common.unknownError"),
-                                            );
+                                          } catch {
+                                            Alert.alert(t("chat.blockFailed"));
                                           }
                                         })();
                                       },

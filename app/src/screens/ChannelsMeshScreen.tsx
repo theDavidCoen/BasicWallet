@@ -65,6 +65,7 @@ export function ChannelsMeshScreen() {
   const savingNickRef = useRef(false);
   const mountedRef = useRef(true);
   const [busy, setBusy] = useState(false);
+  const [toggleError, setToggleError] = useState<string | null>(null);
 
   useEffect(() => () => {
     mountedRef.current = false;
@@ -95,8 +96,13 @@ export function ChannelsMeshScreen() {
 
   async function onToggle(next: boolean) {
     setBusy(true);
+    setToggleError(null);
     try {
       await setMeshEnabled(next);
+    } catch {
+      if (mountedRef.current) {
+        setToggleError(t(next ? "chat.meshEnableFailed" : "chat.meshDisableFailed"));
+      }
     } finally {
       setBusy(false);
       setSnap(getMeshRuntimeSnapshot());
@@ -173,6 +179,7 @@ export function ChannelsMeshScreen() {
             <View style={[styles.statusDot, snap.status === "active" && styles.statusDotOn]} />
             <Text style={styles.statusText}>{t(statusKey(snap.status))}</Text>
           </View>
+          {toggleError ? <Text style={styles.error}>{toggleError}</Text> : null}
         </View>
 
         <View style={styles.card}>

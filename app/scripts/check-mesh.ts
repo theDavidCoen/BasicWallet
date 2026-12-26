@@ -8,6 +8,10 @@ import { fileURLToPath } from "node:url";
 import { isBasicAlertImportOnlyChange } from "./basicAlertImportOnly";
 import { defaultMeshNickname, nicknameByteLength } from "../src/mesh/meshNickname";
 import {
+  createMeshDbSession,
+  MeshDbOpenCancelledError,
+} from "../src/mesh/meshDbOpen";
+import {
   RETENTION_MAX_AGE_MS,
   RETENTION_MAX_ROWS,
   retainPublicMessages,
@@ -279,6 +283,177 @@ async function runMutexContracts(): Promise<void> {
   assert("M3-CR-05 last pair release resumes deferred mesh start", deferredStarts === 1);
 }
 
+type FakeMeshDb = {
+  id: number;
+  closed: boolean;
+  closeSync: () => void;
+};
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function runMeshDbOpenContracts() {
+  let nextId = 0;
+  let opens = 0;
+  let closes = 0;
+  const handles: FakeMeshDb[] = [];
+
+  function makeHandle(): FakeMeshDb {
+    nextId += 1;
+    const handle: FakeMeshDb = {
+      id: nextId,
+      closed: false,
+      closeSync: () => {
+        if (!handle.closed) {
+          handle.closed = true;
+          closes += 1;
+        }
+      },
+    };
+    handles.push(handle);
+    return handle;
+  }
+
+  const concurrent = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => {
+      await delay(20);
+      return "aa".repeat(32);
+    },
+    openWithKey: () => {
+      opens += 1;
+      return makeHandle();
+    },
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      if (db.closed) throw new Error("closed");
+    },
+  });
+  const [first, second] = await Promise.all([concurrent.open(), concurrent.open()]);
+  assert("concurrent first opens share one handle", first === second && first.id === second.id);
+  assert("concurrent first opens call openWithKey once", opens === 1);
+  concurrent.close();
+
+  opens = 0;
+  let failOnce = true;
+  const retry = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => "bb".repeat(32),
+    openWithKey: () => {
+      opens += 1;
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("transient open failure");
+      }
+      return makeHandle();
+    },
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      if (db.closed) throw new Error("closed");
+    },
+  });
+  let openFailed = false;
+  try {
+    await retry.open();
+  } catch {
+    openFailed = true;
+  }
+  assert("failed first open rejects", openFailed);
+  assert("failed first open does not keep a handle", retry.getCurrent() === null);
+  const retried = await retry.open();
+  assert("retry after failed open succeeds", retried.closed === false && opens === 2);
+  retry.close();
+
+  opens = 0;
+  closes = 0;
+  let releaseKey: () => void = () => undefined;
+  const keyGate = new Promise<void>((resolve) => {
+    releaseKey = resolve;
+  });
+  const closing = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => {
+      await keyGate;
+      return "cc".repeat(32);
+    },
+    openWithKey: () => {
+      opens += 1;
+      return makeHandle();
+    },
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      if (db.closed) throw new Error("closed");
+    },
+  });
+  const inFlight = closing.open();
+  closing.close();
+  releaseKey();
+  let cancelled = false;
+  try {
+    await inFlight;
+  } catch (error) {
+    cancelled = error instanceof MeshDbOpenCancelledError;
+  }
+  await closing.waitForIdle();
+  assert("close during in-flight open cancels the stale open", cancelled);
+  assert("close during in-flight open publishes no handle", closing.getCurrent() === null);
+  const afterClose = await closing.open();
+  assert("open after close during in-flight succeeds", afterClose.closed === false && opens === 1);
+
+  opens = 0;
+  let releaseResetKey: () => void = () => undefined;
+  const resetKeyGate = new Promise<void>((resolve) => {
+    releaseResetKey = resolve;
+  });
+  const resetDuringOpen = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => {
+      await resetKeyGate;
+      return "dd".repeat(32);
+    },
+    openWithKey: () => {
+      opens += 1;
+      return makeHandle();
+    },
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      if (db.closed) throw new Error("closed");
+    },
+  });
+  const resetFlight = resetDuringOpen.open();
+  resetDuringOpen.close();
+  releaseResetKey();
+  let resetCancelled = false;
+  try {
+    await resetFlight;
+  } catch (error) {
+    resetCancelled = error instanceof MeshDbOpenCancelledError;
+  }
+  await resetDuringOpen.waitForIdle();
+  assert("reset during in-flight open cancels the stale open", resetCancelled);
+  assert("reset during in-flight open publishes no handle", resetDuringOpen.getCurrent() === null);
+  const afterReset = await resetDuringOpen.open();
+  assert("open after reset during in-flight succeeds", afterReset.closed === false && opens === 1);
+
+  let probes = 0;
+  const recover = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => "ee".repeat(32),
+    openWithKey: () => makeHandle(),
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      probes += 1;
+      if (db.closed) throw new Error("closed");
+      if (probes === 2) {
+        db.closed = true;
+        throw new Error("invalidated");
+      }
+    },
+  });
+  const live = await recover.open();
+  const reopened = await recover.open();
+  assert("invalidated connection reopens without keeping the dead handle", live !== reopened && live.closed);
+  recover.close();
+}
+
 async function main() {
   console.log("check:mesh");
 
@@ -373,6 +548,20 @@ async function main() {
   assert("meshDbKey reads basic.mesh.db.key.v1", meshDbKey.includes("basic.mesh.db.key.v1"));
   assert("meshDb does not call requireAccountDbKeyHex", !meshDb.includes("requireAccountDbKeyHex"));
   assert("meshDb does not call openNetworkDatabase", !meshDb.includes("openNetworkDatabase"));
+  assert("meshDb open uses a single-flight session", meshDb.includes("createMeshDbSession"));
+  const meshDbOpenFn = meshDb.slice(
+    meshDb.indexOf("export async function openMeshDatabase"),
+    meshDb.indexOf("export function getOpenMeshDatabase"),
+  );
+  assert("meshDb open does not delete the database file", !meshDbOpenFn.includes("deleteDatabaseSync"));
+  assert(
+    "meshDb open failure path never deletes or recreates basic-mesh.db",
+    !meshDb.includes("wipe + rematerialize") &&
+      (meshDb.match(/sqlite\(\)\.deleteDatabaseSync/g) || []).length === 1 &&
+      meshDb.includes("export async function deleteMeshDatabase"),
+  );
+  const meshDbKeySrc = read("app/src/mesh/meshDbKey.ts");
+  assert("meshDbKey single-flights concurrent first key creation", meshDbKeySrc.includes("if (ensuring) return ensuring"));
 
   const meshKeys = [
     "meshEnable",
@@ -411,6 +600,9 @@ async function main() {
     "meshNicknameTooLong",
     "meshNicknameSaved",
     "meshNicknameSaveFailed",
+    "meshClearFailed",
+    "meshEnableFailed",
+    "meshDisableFailed",
     "transportMeshActive",
     "transportMeshStarting",
     "transportMeshPaused",
@@ -652,6 +844,7 @@ async function main() {
   assert("retention drops rows older than 7 days", old.length === 1);
 
   await runMutexContracts();
+  await runMeshDbOpenContracts();
 
   const pairTs = read("app/src/pair/pairBleTransport.ts");
   assert("pairBleTransport acquires pair-scan", pairTs.includes('acquirePairReason("pair-scan")'));
@@ -744,6 +937,33 @@ async function main() {
     "M3-CR-05 setMeshEnabled(true) holds starting before the enabled flag is visible",
     setEnabledFn.indexOf("setMeshStartingFlag(true)") >= 0 &&
       setEnabledFn.indexOf("setMeshStartingFlag(true)") < setEnabledFn.indexOf("setMeshEnabledFlag(true)"),
+  );
+  assert(
+    "disable stops the radio before persisting the mesh setting",
+    setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await writeMeshEnabled(false)"),
+  );
+  const sendFn = runtime.slice(
+    runtime.indexOf("export async function sendMeshPublic"),
+    runtime.indexOf("export async function setMeshChannelsVisible"),
+  );
+  assert(
+    "sendMeshPublic transmits before local save and does not retransmit after a save failure",
+    sendFn.indexOf("await mod.sendPublic(body)") < sendFn.indexOf("await insertPublicMessage") &&
+      sendFn.includes("mesh outbound local save failed") &&
+      sendFn.includes('return "ok"'),
+  );
+  assert(
+    "inbound persistence failures are logged without message contents",
+    runtime.includes("mesh inbound local save failed") &&
+      !runtime.includes("console.warn(\"[basic] mesh inbound local save failed\", msg") &&
+      !runtime.includes("console.warn(\"[basic] mesh inbound local save failed\", ev"),
+  );
+  const meshChatSrc = read("app/src/screens/MeshBluetoothChatScreen.tsx");
+  assert(
+    "clear history shows a clear error instead of raw native text",
+    meshChatSrc.includes('t("chat.meshClearFailed")') &&
+      !meshChatSrc.includes("e.message") &&
+      !read("app/src/screens/BlockedSendersScreen.tsx").includes("e.message"),
   );
   assert(
     "M3-CR-05 mesh start defers radio while a pair mutex reason is held",
