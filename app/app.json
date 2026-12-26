@@ -53,7 +53,9 @@
         "android.permission.BLUETOOTH_SCAN",
         "android.permission.BLUETOOTH_ADVERTISE",
         "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.ACCESS_COARSE_LOCATION"
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"
       ],
       "googleServicesFile": "./google-services.json"
     },
@@ -110,7 +112,7 @@
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
             "useLegacyPackaging": true,
-            "extraProguardRules": "-keep class com.facebook.react.** { *; }\n-keep class com.facebook.hermes.** { *; }\n-keep class com.facebook.jni.** { *; }\n-keep class com.swmansion.reanimated.** { *; }\n-keep class com.swmansion.worklets.** { *; }\n-keep class com.swmansion.rnscreens.** { *; }\n-keep class com.th3rdwave.safeareacontext.** { *; }\n-keep class expo.modules.** { *; }\n-keep class net.zetetic.** { *; }\n-keep class net.sqlcipher.** { *; }\n-keep class org.bouncycastle.** { *; }\n-keep class androidx.credentials.** { *; }\n-keep class androidx.biometric.** { *; }\n-keep class com.google.mlkit.** { *; }\n-keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }\n-keep class com.bleplx.** { *; }\n-keep class app.basic.wallet.PairGattServer** { *; }\n-dontwarn net.sqlcipher.**\n-dontwarn org.bouncycastle.**\n-dontwarn com.google.mlkit.**"
+            "extraProguardRules": "-keep class com.facebook.react.** { *; }\n-keep class com.facebook.hermes.** { *; }\n-keep class com.facebook.jni.** { *; }\n-keep class com.swmansion.reanimated.** { *; }\n-keep class com.swmansion.worklets.** { *; }\n-keep class com.swmansion.rnscreens.** { *; }\n-keep class com.th3rdwave.safeareacontext.** { *; }\n-keep class expo.modules.** { *; }\n-keep class net.zetetic.** { *; }\n-keep class net.sqlcipher.** { *; }\n-keep class org.bouncycastle.** { *; }\n-keep class androidx.credentials.** { *; }\n-keep class androidx.biometric.** { *; }\n-keep class com.google.mlkit.** { *; }\n-keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }\n-keep class com.bleplx.** { *; }\n-keep class app.basic.wallet.PairGattServer** { *; }\n-keep class app.basic.wallet.BitchatMesh** { *; }\n-keep class app.basic.wallet.BitchatMeshNative { *; }\n-dontwarn net.sqlcipher.**\n-dontwarn org.bouncycastle.**\n-dontwarn com.google.mlkit.**"
           },
           "ios": {
             "deploymentTarget": "16.4"

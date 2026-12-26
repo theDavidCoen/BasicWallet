@@ -88,6 +88,8 @@ export type RootStackParamList = {
   PayHub: undefined;
   /** 1:1 Pay in Chat thread (Penpot 15 / 15f) */
   ChatThread: { contactId: string; focusRequestId?: string; seedDraft?: string };
+  /** Public nearby #bluetooth conversation. Does not enable mesh. */
+  MeshBluetoothChat: { returnTo?: "chats-mesh" | "channels" } | undefined;
   /** Settings → Cursor agent (API key only; bot activation) */
   CursorAgentSettings: undefined;
   /** Full-screen amount: Request / Send use POS; Pay is biometrics-only from the card. */

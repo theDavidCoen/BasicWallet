@@ -174,6 +174,31 @@ fi
 if [[ -x "$APP/scripts/patch-android-ble-permissions.sh" ]]; then
   bash "$APP/scripts/patch-android-ble-permissions.sh"
 fi
+# Rust mesh JNI .so for every ABI in this release.
+if [[ -x "$APP/scripts/build-bitchat-mesh-jni.sh" ]]; then
+  bash "$APP/scripts/build-bitchat-mesh-jni.sh"
+else
+  echo "missing app/scripts/build-bitchat-mesh-jni.sh" >&2
+  exit 1
+fi
+if [[ -x "$APP/scripts/patch-bitchat-mesh.sh" ]]; then
+  bash "$APP/scripts/patch-bitchat-mesh.sh"
+else
+  echo "missing app/scripts/patch-bitchat-mesh.sh" >&2
+  exit 1
+fi
+if [[ "$ABI_MODE" == "universal" ]]; then
+  JNI_ABIS=(arm64-v8a armeabi-v7a x86 x86_64)
+else
+  JNI_ABIS=("$ABI_MODE")
+fi
+for abi in "${JNI_ABIS[@]}"; do
+  so="$ANDROID/app/src/main/jniLibs/$abi/libbitchat_mesh_jni.so"
+  if [[ ! -f "$so" ]]; then
+    echo "missing $so after JNI build" >&2
+    exit 1
+  fi
+done
 cd "$ANDROID"
 GRADLE_ARGS=(:app:assembleRelease --no-daemon)
 if [[ "$ABI_MODE" != "universal" ]]; then

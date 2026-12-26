@@ -19,6 +19,7 @@
     "check:lnurl-timeout": "npx tsx scripts/check-lnurl-timeout.ts",
     "check:wallet-guards": "npm run check:catch-up-credit && npm run check:post-send-balance && npm run check:activity-refresh && npm run check:chat-pay-settle && npm run check:false-inbound-rollback && npm run check:arkade-ln-invoice && npm run check:bip21-receive && npm run check:ln-claim-wallet && npm run check:lnurl-timeout",
     "check:bitchat1": "npx tsx scripts/check-bitchat1.ts",
+    "check:mesh": "npx tsx scripts/check-mesh.ts",
     "prebuild:android": "expo prebuild --platform android --clean"
   },
   "dependencies": {

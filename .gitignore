@@ -42,3 +42,7 @@ Gemini_Generated_*.png
 *.pyc
 
 .gradle-home/
+
+# Rust mesh core build products
+native/rust/target/
+

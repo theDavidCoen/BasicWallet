@@ -43,6 +43,7 @@ import { ContactsListScreen } from "../screens/ContactsListScreen";
 import { ContactEditScreen } from "../screens/ContactEditScreen";
 import { ContactShareOfferScreen } from "../screens/ContactShareOfferScreen";
 import { ChatThreadScreen } from "../screens/ChatThreadScreen";
+import { MeshBluetoothChatScreen } from "../screens/MeshBluetoothChatScreen";
 import { ChatAmountScreen } from "../screens/ChatAmountScreen";
 import { ExportNsecWarningScreen } from "../screens/ExportNsecWarningScreen";
 import { ExportNsecRevealScreen } from "../screens/ExportNsecRevealScreen";
@@ -185,6 +186,11 @@ export function RootNavigator() {
             <Stack.Screen name="ContactShareOffer" component={ContactShareOfferScreen} />
             <Stack.Screen name="PayHub" component={PayHubRedirectScreen} />
             <Stack.Screen name="ChatThread" component={ChatThreadScreen} />
+            <Stack.Screen
+              name="MeshBluetoothChat"
+              component={MeshBluetoothChatScreen}
+              options={{ animation: "slide_from_right" }}
+            />
             <Stack.Screen name="ChatAmount" component={ChatAmountScreen} />
             <Stack.Screen name="ExportNsecWarning" component={ExportNsecWarningScreen} />
             <Stack.Screen name="ExportNsecReveal" component={ExportNsecRevealScreen} />

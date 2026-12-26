@@ -1,0 +1,31 @@
+[package]
+name = "bitchat-protocol"
+description = "The bitchat BLE mesh wire protocol: packet framing, TLVs, Noise transport framing, signing, byte-compatible with permissionlesstech/bitchat and bitchat-android"
+version = "0.0.1"
+edition = "2021"
+license = "Unlicense"
+rust-version = "1.85"
+repository = "https://github.com/hedwig-corp/bitchat-to-sonar"
+readme = "README.md"
+keywords = ["bitchat", "mesh", "bluetooth", "noise", "p2p"]
+categories = ["network-programming", "encoding", "cryptography"]
+exclude = ["upstream/"]
+
+[lib]
+name = "bitchat_protocol"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib"] }
+libz-sys = { version = "1", default-features = false, features = ["static"] }
+sha2 = "0.10"
+ed25519-dalek = "2"
+snow = { version = "0.9", features = ["risky-raw-split"] }
+chacha20poly1305 = "0.10"
+getrandom = "0.2"
+hex = "0.4"
+base64 = "0.22"
+thiserror = "2"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -32,6 +32,13 @@ Universal APKs (all ABIs) are optional: `BASIC_WALLET_ABI=universal ./scripts/bu
 | minSdk | 26 |
 | Node | whatever `package-lock.json` was installed with (commit the lockfile) |
 | Expo | ~57 (see `app/package.json`) |
+| rustc | 1.85.0 (`native/rust/rust-toolchain.toml`) |
+| cargo | matching the 1.85.0 toolchain |
+| Android NDK | 27.1.12297006 (React Native 0.86 / Expo 57) |
+| Rust lock and vendor | committed `native/rust/Cargo.lock` and `native/rust/vendor/` |
+| crates.io replacement | `native/rust/.cargo/config.toml` points at `vendor/` |
+| Rust `.so` build | `cargo build --locked --offline --release -p bitchat-mesh-jni` |
+| `CARGO_HOME` | stays a normal Cargo home and is never pointed at `vendor/` |
 
 Set `SOURCE_DATE_EPOCH` to the Unix time of the release git commit so archives
 and some Gradle stamps stay stable:
@@ -78,8 +85,16 @@ The script:
 1. Syncs `versionName` / `versionCode` into `android/app/build.gradle`
 2. Wires the release signing config from env (never commits secrets)
 3. Sets ABI filters for arm64-v8a (or disables splits for universal)
-4. Runs `./gradlew :app:assembleRelease`
-5. Copies APK to `dist/`, writes `.sha256`, detaches-signs with PGP `5351632C…`
+4. Patches pair GATT, BLE permissions, then builds `libbitchat_mesh_jni.so`
+5. Patches the bitchat mesh Kotlin package, foreground service, and ProGuard keeps
+6. Runs `./gradlew :app:assembleRelease`
+7. Copies APK to `dist/`, writes `.sha256`, detaches-signs with PGP `5351632C…`
+
+Set `ANDROID_NDK_HOME` to NDK `27.1.12297006` before the release script. The JNI
+step fails closed if rustc, cargo, the NDK, `Cargo.lock`, or `vendor/` is missing.
+`SOURCE_DATE_EPOCH` is already exported by the APK script. The Rust release
+profile must not embed wall-clock paths. Default ABI is `arm64-v8a`.
+`BASIC_WALLET_ABI=universal` also builds `armeabi-v7a`, `x86`, and `x86_64`.
 
 Release size knobs (set via `expo-build-properties` / `gradle.properties`): R8 minify,
 resource shrink, legacy `.so` packaging, Hermes bundle compression.
