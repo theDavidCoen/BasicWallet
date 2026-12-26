@@ -53,7 +53,12 @@ import {
   getBottomBannerStackHeight,
   subscribeBottomBannerInset,
 } from "../navigation/bottomBannerInsetStore";
-import { MAIN_TAB_BAR_HEIGHT, requestMainTab } from "../navigation/mainTabsStore";
+import { MAIN_TAB_BAR_HEIGHT } from "../navigation/mainTabsStore";
+import {
+  getPayHubChatFilter,
+  setPayHubChatFilter,
+  subscribePayHubChatFilter,
+} from "../navigation/payHubChatFilterStore";
 import type { MeshPublicMessage } from "../mesh/meshStore";
 import { Button, EmptyStateCard, ScreenTitle } from "../components/ui";
 import { colors } from "../theme/colors";
@@ -242,7 +247,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const { t, locale } = useI18n();
   const mountedRef = useRef(true);
   const suggestionChips = suggestionChipsFor(locale);
-  const [filter, setFilter] = useState<ChatFilter>("all");
+  const [filter, setFilter] = useState<ChatFilter>(() => getPayHubChatFilter());
   const [identityPresent, setIdentityPresent] = useState<boolean | null>(null);
   const [meshSnap, setMeshSnap] = useState(() => getMeshRuntimeSnapshot());
   const [bannerStackHeight, setBannerStackHeight] = useState(() =>
@@ -326,6 +331,13 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   }, []);
 
   useEffect(() => subscribeChatStore(reload), [reload]);
+
+  useEffect(() => {
+    setFilter(getPayHubChatFilter());
+    return subscribePayHubChatFilter(() => {
+      setFilter(getPayHubChatFilter());
+    });
+  }, []);
 
   useEffect(() => {
     return subscribeMeshRuntime(() => {
@@ -436,6 +448,13 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   function openThread(contactId: string) {
     startTransition(() => {
       navigation.navigate("ChatThread", { contactId });
+    });
+  }
+
+  function openMeshBluetoothChat() {
+    setPayHubChatFilter("mesh");
+    startTransition(() => {
+      navigation.navigate("MeshBluetoothChat", { returnTo: "chats-mesh" });
     });
   }
 
@@ -624,7 +643,10 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
                 return (
                   <Pressable
                     key={id}
-                    onPress={() => setFilter(id)}
+                    onPress={() => {
+                      setPayHubChatFilter(id);
+                      setFilter(id);
+                    }}
                     accessibilityRole="button"
                     accessibilityState={{ selected }}
                     accessibilityLabel={t(FILTER_LABEL_KEYS[id])}
@@ -659,7 +681,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
               ) : showMeshRoom ? (
                 <Pressable
                   style={styles.row}
-                  onPress={() => requestMainTab("channels")}
+                  onPress={openMeshBluetoothChat}
                   accessibilityRole="button"
                   accessibilityLabel={t("chat.filterMeshOpenA11y")}
                 >

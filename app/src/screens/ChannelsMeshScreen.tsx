@@ -1,7 +1,8 @@
-import { useFocusEffect } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Keyboard,
+  Pressable,
   ScrollView,
   StyleSheet,
   Switch,
@@ -15,13 +16,13 @@ import { useI18n } from "../i18n";
 import {
   getMeshRuntimeSnapshot,
   saveMeshNickname,
-  sendMeshPublic,
   setMeshChannelsVisible,
   setMeshEnabled,
   setMeshFgsCopy,
   subscribeMeshRuntime,
   type MeshRuntimeStatus,
 } from "../mesh/meshRuntime";
+import type { RootNav } from "../navigation/types";
 import { fonts } from "../theme/typography";
 
 function displayNpub(npubHex: string): string {
@@ -54,6 +55,7 @@ function statusKey(status: MeshRuntimeStatus): string {
 }
 
 export function ChannelsMeshScreen() {
+  const navigation = useNavigation<RootNav>();
   const { t } = useI18n();
   const [snap, setSnap] = useState(() => getMeshRuntimeSnapshot());
   const [nickDraft, setNickDraft] = useState(snap.nickname);
@@ -62,8 +64,6 @@ export function ChannelsMeshScreen() {
   const [savingNick, setSavingNick] = useState(false);
   const savingNickRef = useRef(false);
   const mountedRef = useRef(true);
-  const [composer, setComposer] = useState("");
-  const [sendError, setSendError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => () => {
@@ -95,7 +95,6 @@ export function ChannelsMeshScreen() {
 
   async function onToggle(next: boolean) {
     setBusy(true);
-    setSendError(null);
     try {
       await setMeshEnabled(next);
     } finally {
@@ -151,25 +150,8 @@ export function ChannelsMeshScreen() {
     }
   }
 
-  async function onSend() {
-    const text = composer.trim();
-    if (!text) return;
-    setSendError(null);
-    const result = await sendMeshPublic(text);
-    if (result === "NO_READY_LINK") {
-      setSendError(t("chat.meshSendNoReadyLink"));
-      return;
-    }
-    if (result === "FRAME_TOO_LARGE") {
-      setSendError(t("chat.meshSendTooLong"));
-      return;
-    }
-    if (result === "error") {
-      setSendError(t("chat.meshSendFailed"));
-      return;
-    }
-    if (result === "ok") setComposer("");
-    setSnap(getMeshRuntimeSnapshot());
+  function openBluetoothChat() {
+    navigation.navigate("MeshBluetoothChat", { returnTo: "channels" });
   }
 
   return (
@@ -237,27 +219,16 @@ export function ChannelsMeshScreen() {
           )}
         </View>
 
-        <View style={styles.card}>
+        <Pressable
+          style={styles.card}
+          onPress={openBluetoothChat}
+          accessibilityRole="button"
+          accessibilityLabel={t("chat.meshOpenChatA11y")}
+        >
           <Text style={styles.title}>{t("chat.meshRoomTitle")}</Text>
-          {snap.messages.map((msg) => (
-            <View key={msg.id} style={styles.msgRow}>
-              <Text style={styles.peerMeta}>
-                {msg.nickname} · {msg.direction}
-              </Text>
-              <Text style={styles.msgBody}>{msg.body}</Text>
-            </View>
-          ))}
-          <TextField
-            value={composer}
-            onChangeText={setComposer}
-            placeholder={t("chat.meshComposerPlaceholder")}
-            editable={snap.enabled}
-          />
-          {sendError ? <Text style={styles.error}>{sendError}</Text> : null}
-          <Button onPress={() => void onSend()} disabled={!snap.enabled}>
-            {t("chat.meshSend")}
-          </Button>
-        </View>
+          <Text style={styles.body}>{t("chat.meshPublicNotice")}</Text>
+          <Text style={styles.openChat}>{t("chat.meshOpenChat")}</Text>
+        </Pressable>
       </ScrollView>
     </ScreenChrome>
   );
@@ -334,13 +305,11 @@ const styles = StyleSheet.create({
     color: "#999",
     marginTop: 2,
   },
-  msgRow: {
-    marginBottom: 10,
-  },
-  msgBody: {
-    fontFamily: fonts.regular,
+  openChat: {
+    fontFamily: fonts.bold,
     fontSize: 13,
-    color: "#eee",
+    color: "#fff",
+    marginTop: 12,
   },
   error: {
     fontFamily: fonts.regular,

@@ -367,6 +367,12 @@ async function main() {
     "meshBadgeSonar",
     "meshNpubLabel",
     "meshRoomTitle",
+    "meshPublicNotice",
+    "meshChatOffBody",
+    "meshChatEmptyBody",
+    "meshOpenChannels",
+    "meshOpenChat",
+    "meshOpenChatA11y",
     "meshComposerPlaceholder",
     "meshSend",
     "meshSendTooLong",
@@ -423,6 +429,10 @@ async function main() {
 
   const channels = read("app/src/screens/ChannelsMeshScreen.tsx");
   const payHub = read("app/src/screens/PayHubScreen.tsx");
+  const meshChat = read("app/src/screens/MeshBluetoothChatScreen.tsx");
+  const rootNav = read("app/src/navigation/RootNavigator.tsx");
+  const navTypes = read("app/src/navigation/types.ts");
+  const filterStore = read("app/src/navigation/payHubChatFilterStore.ts");
   assert("ChannelsMeshScreen does not read chat.transportMeshInactive", !channels.includes("chat.transportMeshInactive"));
   assert(
     "ChannelsMeshScreen shows nickname save feedback in the nickname card",
@@ -435,6 +445,17 @@ async function main() {
       !channels.includes('setSendError(t("chat.meshNicknameTooLong"))'),
   );
   assert(
+    "ChannelsMeshScreen keeps mesh controls, nickname, radar, and opens the dedicated chat",
+    channels.includes("setMeshEnabled") &&
+      channels.includes('t("chat.meshNicknameLabel")') &&
+      channels.includes('t("chat.meshRadarTitle")') &&
+      channels.includes('navigation.navigate("MeshBluetoothChat"') &&
+      channels.includes('returnTo: "channels"') &&
+      channels.includes('t("chat.meshOpenChat")') &&
+      !channels.includes("sendMeshPublic") &&
+      !channels.includes("meshComposerPlaceholder"),
+  );
+  assert(
     "PayHubScreen mesh pill follows live mesh runtime status",
     payHub.includes("subscribeMeshRuntime") &&
       payHub.includes("getMeshRuntimeSnapshot") &&
@@ -444,10 +465,13 @@ async function main() {
       !payHub.includes('t("chat.transportMeshInactive")'),
   );
   assert(
-    "PayHubScreen Mesh filter opens the live #bluetooth room",
+    "PayHubScreen Mesh filter opens the dedicated #bluetooth conversation",
     payHub.includes('filterComingSoon = filter === "groups"') &&
       payHub.includes("showMeshRoom") &&
-      payHub.includes('requestMainTab("channels")') &&
+      payHub.includes("openMeshBluetoothChat") &&
+      payHub.includes('navigation.navigate("MeshBluetoothChat"') &&
+      payHub.includes('returnTo: "chats-mesh"') &&
+      payHub.includes('setPayHubChatFilter("mesh")') &&
       payHub.includes("latestMeshMessage") &&
       payHub.includes("meshSnap.messages") &&
       payHub.includes('t("chat.meshRoomTitle")') &&
@@ -455,8 +479,39 @@ async function main() {
       payHub.includes('t("chat.filterMeshPreview"') &&
       payHub.includes("meshStatusKey") &&
       payHub.includes('t("chat.filterGroupsEmptyTitle")') &&
+      payHub.includes('"chat.filterAll"') &&
+      payHub.includes('"chat.filterDirect"') &&
+      !payHub.includes('requestMainTab("channels")') &&
       !payHub.includes("setMeshEnabled") &&
+      !payHub.includes("sendMeshPublic") &&
       !payHub.includes("Mesh coming soon"),
+  );
+  assert(
+    "dedicated #bluetooth chat reuses mesh send and storage without enabling mesh",
+    meshChat.includes("sendMeshPublic") &&
+      meshChat.includes("subscribeMeshRuntime") &&
+      meshChat.includes("getMeshRuntimeSnapshot") &&
+      meshChat.includes('t("chat.meshPublicNotice")') &&
+      meshChat.includes('t("chat.meshSendNoReadyLink")') &&
+      meshChat.includes('t("chat.meshSendTooLong")') &&
+      meshChat.includes('t("chat.meshSendFailed")') &&
+      meshChat.includes('t("chat.meshOpenChannels")') &&
+      meshChat.includes("KeyboardAvoidingView") &&
+      meshChat.includes("beforeRemove") &&
+      meshChat.includes('setPayHubChatFilter("mesh")') &&
+      meshChat.includes('requestMainTab("chat")') &&
+      !meshChat.includes("setMeshEnabled") &&
+      !meshChat.includes("chatStore") &&
+      !meshChat.includes("accountDb"),
+  );
+  assert(
+    "MeshBluetoothChat is registered and back restores Chats Mesh",
+    rootNav.includes('name="MeshBluetoothChat"') &&
+      navTypes.includes("MeshBluetoothChat") &&
+      filterStore.includes('PayHubChatFilter') &&
+      meshChat.includes("leaveConversation") &&
+      meshChat.includes("restoreReturnTarget") &&
+      meshChat.includes('returnTo === "channels"'),
   );
   assert(
     "PayHubScreen Mesh runtime subscription still cleans up",
