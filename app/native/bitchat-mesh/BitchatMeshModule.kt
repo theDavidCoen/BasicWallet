@@ -29,6 +29,8 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   @Volatile private var started = false
   @Volatile private var starting = false
   private var peerId: ByteArray = ByteArray(8)
+  private var noisePubHex: String = ""
+  private var signingPubHex: String = ""
   private var fgsChannel = "Basic mesh"
   private var fgsTitle = "Basic mesh"
   private var fgsBody = "Nearby mesh is active"
@@ -79,6 +81,28 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
       return null
     }
     return obj
+  }
+
+  private fun bytesToHex(bytes: ByteArray): String {
+    val out = StringBuilder(bytes.size * 2)
+    for (b in bytes) {
+      out.append(String.format("%02x", b.toInt() and 0xff))
+    }
+    return out.toString()
+  }
+
+  private fun isLocalPeer(peer: JSONObject): Boolean {
+    val id = peer.optString("peerIdHex")
+    if (id.isNotEmpty() && id.equals(bytesToHex(peerId), ignoreCase = true)) return true
+    val noise = peer.optString("noisePubHex")
+    if (noise.isNotEmpty() && noisePubHex.isNotEmpty() && noise.equals(noisePubHex, ignoreCase = true)) {
+      return true
+    }
+    val signing = peer.optString("signingPubHex")
+    if (signing.isNotEmpty() && signingPubHex.isNotEmpty() && signing.equals(signingPubHex, ignoreCase = true)) {
+      return true
+    }
+    return false
   }
 
   private fun hexToBytes(hex: String): ByteArray {
@@ -149,7 +173,11 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
         reactContext,
         executor,
         emitStatus = { emitStatusNow() },
-        emitPeer = { emit("BasicBitchatMesh_onPeer", jsonToMap(it)) },
+        emitPeer = { peer ->
+          if (!isLocalPeer(peer)) {
+            emit("BasicBitchatMesh_onPeer", jsonToMap(peer))
+          }
+        },
         emitPublic = { emit("BasicBitchatMesh_onPublicMessage", jsonToMap(it)) },
         emitError = { code, msg -> emitRadioError(code, msg) },
       )
@@ -230,6 +258,8 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
           return@Thread
         }
         peerId = hexToBytes(init.getString("peerIdHex"))
+        noisePubHex = init.optString("noisePubHex")
+        signingPubHex = init.optString("signingPubHex")
         val startErr =
           onMesh {
             try {

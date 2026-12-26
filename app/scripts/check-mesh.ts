@@ -27,6 +27,7 @@ import {
   trackDevice1GattClient,
 } from "../src/mesh/meshRadioMutex";
 import { classifySendCap, linkFrameCap, originateCapBytes } from "../src/mesh/meshTxCap";
+import { isLocalMeshPeer } from "../src/mesh/meshSelf";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = join(here, "..");
@@ -354,6 +355,10 @@ async function main() {
     "meshStatusBtOff",
     "meshStatusNativeMissing",
     "meshStatusRadioError",
+    "filterMeshEmptyTitle",
+    "filterMeshEmptyBody",
+    "filterMeshPreview",
+    "filterMeshOpenA11y",
     "meshNicknameLabel",
     "meshNicknameSave",
     "meshRadarTitle",
@@ -391,6 +396,16 @@ async function main() {
     for (const key of meshKeys) {
       assert(`${loc} chat.json has ${key}`, typeof chat[key] === "string" && chat[key].length > 0);
     }
+    const meshFilterCopy = `${chat.filterMeshEmptyTitle} ${chat.filterMeshEmptyBody}`.toLowerCase();
+    assert(
+      `${loc} Mesh filter copy is live and not coming soon`,
+      !meshFilterCopy.includes("coming soon") &&
+        !meshFilterCopy.includes("in arrivo") &&
+        !meshFilterCopy.includes("em breve") &&
+        !meshFilterCopy.includes("later update") &&
+        !meshFilterCopy.includes("prossimo aggiornamento") &&
+        !meshFilterCopy.includes("próxima atualização"),
+    );
     const body = `${chat.channelsComingSoonTitle} ${chat.channelsComingSoonBody}`.toLowerCase();
     assert(
       `${loc} Channels copy drops location-channel promises`,
@@ -427,6 +442,69 @@ async function main() {
       payHub.includes("meshSnap.status === \"active\"") &&
       payHub.includes("styles.transportDotOn") &&
       !payHub.includes('t("chat.transportMeshInactive")'),
+  );
+  assert(
+    "PayHubScreen Mesh filter opens the live #bluetooth room",
+    payHub.includes('filterComingSoon = filter === "groups"') &&
+      payHub.includes("showMeshRoom") &&
+      payHub.includes('requestMainTab("channels")') &&
+      payHub.includes("latestMeshMessage") &&
+      payHub.includes("meshSnap.messages") &&
+      payHub.includes('t("chat.meshRoomTitle")') &&
+      payHub.includes('t("chat.filterMeshEmptyTitle")') &&
+      payHub.includes('t("chat.filterMeshPreview"') &&
+      payHub.includes("meshStatusKey") &&
+      payHub.includes('t("chat.filterGroupsEmptyTitle")') &&
+      !payHub.includes("setMeshEnabled") &&
+      !payHub.includes("Mesh coming soon"),
+  );
+  assert(
+    "PayHubScreen Mesh runtime subscription still cleans up",
+    payHub.includes("return subscribeMeshRuntime(() => {"),
+  );
+  const meshRuntime = read("app/src/mesh/meshRuntime.ts");
+  const meshSelf = read("app/src/mesh/meshSelf.ts");
+  const meshStore = read("app/src/mesh/meshStore.ts");
+  const engineRs = read("native/rust/bitchat-mesh-jni/src/engine.rs");
+  const meshModule = read("app/native/bitchat-mesh/BitchatMeshModule.kt");
+  assert(
+    "local mesh peer is identified by peer ID or keys, never nickname",
+    meshSelf.includes("peerIdHex") &&
+      meshSelf.includes("noisePubHex") &&
+      meshSelf.includes("signingPubHex") &&
+      !meshSelf.includes("nickname") &&
+      !meshSelf.toLowerCase().includes("nick"),
+  );
+  assert(
+    "mesh runtime drops local peers and previously persisted self pins",
+    meshRuntime.includes("isLocalMeshPeer") &&
+      meshRuntime.includes("purgeLocalSelfPins") &&
+      meshRuntime.includes("deleteTofuPin") &&
+      meshStore.includes("DELETE FROM mesh_tofu_pin"),
+  );
+  assert(
+    "Rust engine drops self packets and skips local TOFU import",
+    engineRs.includes("self packet") &&
+      engineRs.includes("self announce") &&
+      engineRs.includes("is_local_pin") &&
+      engineRs.includes("tofu_import"),
+  );
+  assert(
+    "Kotlin peer events skip the local device by peer ID and keys",
+    meshModule.includes("isLocalPeer") &&
+      meshModule.includes("noisePubHex") &&
+      meshModule.includes("signingPubHex"),
+  );
+  assert(
+    "same nickname on a remote peer is not treated as self",
+    isLocalMeshPeer(
+      { peerIdHex: "aaaaaaaaaaaaaaaa" },
+      { peerIdHex: "bbbbbbbbbbbbbbbb" },
+    ) === false &&
+      isLocalMeshPeer(
+        { peerIdHex: "bbbbbbbbbbbbbbbb", noisePubHex: "11".repeat(32) },
+        { peerIdHex: "bbbbbbbbbbbbbbbb" },
+      ) === true,
   );
 
   const cargoCfg = read("native/rust/.cargo/config.toml");

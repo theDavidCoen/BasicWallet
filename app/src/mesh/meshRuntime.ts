@@ -17,7 +17,10 @@ import {
   setMeshPairReleaseHandler,
   setMeshStartingFlag,
 } from "./meshRadioMutex";
+import { isLocalMeshPeer, type MeshSelfIdentity } from "./meshSelf";
 import {
+  deleteNpubLink,
+  deleteTofuPin,
   insertPublicMessage,
   listPublicMessages,
   listTofuPins,
@@ -69,6 +72,7 @@ let nickname = "";
 let peers: MeshPeerRow[] = [];
 let messages: MeshPublicMessage[] = [];
 let cachedNostrPubHex: string | null = null;
+let localSelf: MeshSelfIdentity = {};
 let originateCapBytes: number | null = null;
 let readyLinkCount = 0;
 let fgsCopy: MeshFgsCopy = {
@@ -99,7 +103,9 @@ export function getMeshRuntimeSnapshot() {
     enabled,
     status,
     nickname,
-    peers: peers.map(({ lastSeenMs: _last, ...row }) => row),
+    peers: peers
+      .filter((row) => !isLocalMeshPeer({ peerIdHex: row.peerIdHex }, localSelf))
+      .map(({ lastSeenMs: _last, ...row }) => row),
     messages: [...messages],
     originateCapBytes,
     readyLinkCount,
@@ -231,6 +237,18 @@ function attachEvents(): void {
         noisePubHex?: string;
       }) => {
         if (!ev?.peerIdHex) return;
+        if (
+          isLocalMeshPeer(
+            {
+              peerIdHex: ev.peerIdHex,
+              noisePubHex: ev.noisePubHex,
+              signingPubHex: ev.signingPubHex,
+            },
+            localSelf,
+          )
+        ) {
+          return;
+        }
         const row: MeshPeerRow = {
           peerIdHex: ev.peerIdHex,
           nickname: ev.nickname ?? "",
@@ -354,6 +372,8 @@ export async function startMeshRuntime(): Promise<void> {
   setMeshStartingFlag(true);
   try {
     await openMeshDatabase();
+    await loadStoredLocalSelf();
+    await purgeLocalSelfPins();
     enabled = await readMeshEnabled();
     if (!enabled) {
       setMeshEnabledFlag(false);
@@ -442,7 +462,17 @@ async function enableMeshInternal(): Promise<void> {
       return;
     }
     await cacheNostrPublicKey();
-    const pins = await listTofuPins();
+    const pins = (await listTofuPins()).filter(
+      (p) =>
+        !isLocalMeshPeer(
+          {
+            peerIdHex: p.peer_id_hex,
+            noisePubHex: p.noise_pub_hex,
+            signingPubHex: p.signing_pub_hex,
+          },
+          localSelf,
+        ),
+    );
     const tofuPinsJson = JSON.stringify(
       pins.map((p) => ({ peerIdHex: p.peer_id_hex, signingPubHex: p.signing_pub_hex })),
     );
@@ -471,6 +501,15 @@ async function enableMeshInternal(): Promise<void> {
         fgsPausedPair: fgsCopy.pausedPair,
       });
       const peerIdHex = String(startedNative.peerIdHex ?? "0000");
+      localSelf = {
+        peerIdHex,
+        noisePubHex: String(startedNative.noisePubHex ?? ""),
+        signingPubHex: String(startedNative.signingPubHex ?? ""),
+      };
+      await writeMeshSetting("peerId", peerIdHex);
+      if (localSelf.noisePubHex) await writeMeshSetting("noisePub", localSelf.noisePubHex);
+      if (localSelf.signingPubHex) await writeMeshSetting("signingPub", localSelf.signingPubHex);
+      await purgeLocalSelfPins();
       nickname = await resolveNickname(peerIdHex);
       await mod.setNickname(nickname);
       if (!appStateSub) {
@@ -591,8 +630,39 @@ export async function tickMeshRetention(): Promise<void> {
   notify();
 }
 
+async function loadStoredLocalSelf(): Promise<void> {
+  const peerIdHex = (await readMeshSetting("peerId")) ?? "";
+  const noisePubHex = (await readMeshSetting("noisePub")) ?? "";
+  const signingPubHex = (await readMeshSetting("signingPub")) ?? "";
+  if (peerIdHex || noisePubHex || signingPubHex) {
+    localSelf = { peerIdHex, noisePubHex, signingPubHex };
+  }
+}
+
+async function purgeLocalSelfPins(): Promise<void> {
+  if (!localSelf.peerIdHex && !localSelf.noisePubHex && !localSelf.signingPubHex) return;
+  const pins = await listTofuPins();
+  for (const pin of pins) {
+    if (
+      isLocalMeshPeer(
+        {
+          peerIdHex: pin.peer_id_hex,
+          noisePubHex: pin.noise_pub_hex,
+          signingPubHex: pin.signing_pub_hex,
+        },
+        localSelf,
+      )
+    ) {
+      await deleteTofuPin(pin.peer_id_hex);
+      await deleteNpubLink(pin.peer_id_hex);
+    }
+  }
+  peers = peers.filter((row) => !isLocalMeshPeer({ peerIdHex: row.peerIdHex }, localSelf));
+}
+
 export function clearMeshRuntimeMemory(): void {
   cachedNostrPubHex = null;
+  localSelf = {};
   peers = [];
   messages = [];
   nickname = "";

@@ -74,6 +74,16 @@ export async function upsertNpubLink(peerIdHex: string, npubHex: string, nowMs: 
   );
 }
 
+export async function deleteTofuPin(peerIdHex: string): Promise<void> {
+  const db = await openMeshDatabase();
+  db.runSync("DELETE FROM mesh_tofu_pin WHERE peer_id_hex = ?", [peerIdHex]);
+}
+
+export async function deleteNpubLink(peerIdHex: string): Promise<void> {
+  const db = await openMeshDatabase();
+  db.runSync("DELETE FROM mesh_npub_link WHERE peer_id_hex = ?", [peerIdHex]);
+}
+
 export async function insertPublicMessage(msg: MeshPublicMessage): Promise<void> {
   const db = await openMeshDatabase();
   db.runSync(

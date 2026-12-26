@@ -53,7 +53,8 @@ import {
   getBottomBannerStackHeight,
   subscribeBottomBannerInset,
 } from "../navigation/bottomBannerInsetStore";
-import { MAIN_TAB_BAR_HEIGHT } from "../navigation/mainTabsStore";
+import { MAIN_TAB_BAR_HEIGHT, requestMainTab } from "../navigation/mainTabsStore";
+import type { MeshPublicMessage } from "../mesh/meshStore";
 import { Button, EmptyStateCard, ScreenTitle } from "../components/ui";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
@@ -82,6 +83,32 @@ function meshPillKey(status: MeshRuntimeStatus): string {
     default:
       return "chat.transportMeshOff";
   }
+}
+
+function meshStatusKey(status: MeshRuntimeStatus): string {
+  switch (status) {
+    case "starting":
+      return "chat.meshStatusStarting";
+    case "active":
+      return "chat.meshStatusActive";
+    case "paused":
+      return "chat.meshStatusPausedPair";
+    case "permission":
+      return "chat.meshStatusPermission";
+    case "btOff":
+      return "chat.meshStatusBtOff";
+    case "nativeMissing":
+      return "chat.meshStatusNativeMissing";
+    case "radioError":
+      return "chat.meshStatusRadioError";
+    default:
+      return "chat.meshStatusOff";
+  }
+}
+
+function latestMeshMessage(messages: MeshPublicMessage[]): MeshPublicMessage | null {
+  if (messages.length === 0) return null;
+  return messages[messages.length - 1] ?? null;
 }
 
 function NostrIdentity({ size = 22 }: { size?: number }) {
@@ -131,6 +158,20 @@ function formatDay(ms: number | null): string {
     return new Date(ms).toLocaleDateString(undefined, {
       month: "short",
       day: "numeric",
+    });
+  } catch {
+    return "";
+  }
+}
+
+function formatMeshTime(ms: number): string {
+  if (!ms) return "";
+  try {
+    return new Date(ms).toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
     });
   } catch {
     return "";
@@ -276,6 +317,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
       reload();
       void readIdentity();
       void refreshNotifChrome();
+      setMeshSnap(getMeshRuntimeSnapshot());
     }, [reload, readIdentity, refreshNotifChrome]),
   );
 
@@ -413,9 +455,11 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const aiCaption = t("chat.aiConcierge");
 
   const showBotSection = filter === "all" && botContact;
-  const filterComingSoon = filter === "groups" || filter === "mesh";
-  const showThreadList = identityPresent === true && !filterComingSoon;
+  const filterComingSoon = filter === "groups";
+  const showMeshRoom = filter === "mesh";
+  const showThreadList = identityPresent === true && !filterComingSoon && !showMeshRoom;
   const identityLoading = identityPresent === null;
+  const latestMesh = latestMeshMessage(meshSnap.messages);
 
   const nostrTransportLabel =
     identityPresent === true
@@ -609,21 +653,50 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
             >
               {filterComingSoon ? (
                 <EmptyStateCard variant="muted" style={styles.emptyCard}>
-                  <Text style={styles.emptyTitle}>
-                    {t(
-                      filter === "groups"
-                        ? "chat.filterGroupsEmptyTitle"
-                        : "chat.filterMeshEmptyTitle",
-                    )}
-                  </Text>
-                  <Text style={styles.emptyBody}>
-                    {t(
-                      filter === "groups"
-                        ? "chat.filterGroupsEmptyBody"
-                        : "chat.filterMeshEmptyBody",
-                    )}
-                  </Text>
+                  <Text style={styles.emptyTitle}>{t("chat.filterGroupsEmptyTitle")}</Text>
+                  <Text style={styles.emptyBody}>{t("chat.filterGroupsEmptyBody")}</Text>
                 </EmptyStateCard>
+              ) : showMeshRoom ? (
+                <Pressable
+                  style={styles.row}
+                  onPress={() => requestMainTab("channels")}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("chat.filterMeshOpenA11y")}
+                >
+                  <View style={styles.avatar}>
+                    <Text style={styles.avatarText}>#</Text>
+                  </View>
+                  <View style={styles.rowMeta}>
+                    <Text style={styles.rowName} numberOfLines={1}>
+                      {t("chat.meshRoomTitle")}
+                    </Text>
+                    <Text style={styles.rowSub} numberOfLines={1}>
+                      {t(meshStatusKey(meshSnap.status))}
+                    </Text>
+                    {latestMesh ? (
+                      <Text style={styles.rowSub} numberOfLines={1}>
+                        {t("chat.filterMeshPreview", {
+                          sender: latestMesh.nickname || latestMesh.peer_id_hex,
+                          text: latestMesh.body,
+                        })}
+                      </Text>
+                    ) : (
+                      <>
+                        <Text style={styles.rowSub} numberOfLines={1}>
+                          {t("chat.filterMeshEmptyTitle")}
+                        </Text>
+                        <Text style={styles.rowSub} numberOfLines={2}>
+                          {t("chat.filterMeshEmptyBody")}
+                        </Text>
+                      </>
+                    )}
+                  </View>
+                  <View style={styles.rowRight}>
+                    <Text style={styles.rowDate}>
+                      {latestMesh ? formatMeshTime(latestMesh.timestamp_ms) : ""}
+                    </Text>
+                  </View>
+                </Pressable>
               ) : (
                 <>
                   {showBotSection ? (

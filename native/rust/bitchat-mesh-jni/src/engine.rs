@@ -356,6 +356,14 @@ impl Engine {
             }];
         }
 
+        // Echoed local frames must never become radar peers, TOFU pins, or held 0x53.
+        // Identify self by peer ID, never by nickname.
+        if packet.sender_id == self.identity.peer_id() {
+            return vec![Action::Drop {
+                reason: "self packet".into(),
+            }];
+        }
+
         let mut actions = self.apply_typed(&packet, now_ms);
         if let Some(relay) = self.maybe_relay(&packet, frame, &actions) {
             actions.push(relay);
@@ -472,6 +480,11 @@ impl Engine {
         signing.copy_from_slice(&announce.signing_public_key);
         let mut noise = [0u8; 32];
         noise.copy_from_slice(&announce.noise_public_key);
+        if self.is_local_announce(packet.sender_id, &noise, &signing) {
+            return vec![Action::Drop {
+                reason: "self announce".into(),
+            }];
+        }
 
         if let Some(pin) = self.tofu.get(&packet.sender_id) {
             if pin.signing_pub != signing {
@@ -552,6 +565,11 @@ impl Engine {
         if packet.version != 1 {
             return vec![Action::Drop {
                 reason: "sonar version".into(),
+            }];
+        }
+        if packet.sender_id == self.identity.peer_id() {
+            return vec![Action::Drop {
+                reason: "self sonar announce".into(),
             }];
         }
         if SonarAnnounce::decode(&packet.payload).is_err() {
@@ -762,6 +780,7 @@ impl Engine {
     pub fn peer_snapshot(&self) -> Vec<Action> {
         self.peers
             .iter()
+            .filter(|(id, p)| !self.is_local_announce(**id, &p.noise_pub, &p.signing_pub))
             .map(|(id, p)| {
                 peer_action(
                     *id,
@@ -777,19 +796,41 @@ impl Engine {
 
     pub fn tofu_import(&mut self, pins: &[([u8; 8], [u8; 32])]) {
         for (peer, signing) in pins {
+            if self.is_local_pin(*peer, signing) {
+                continue;
+            }
             self.tofu.entry(*peer).or_insert(TofuPin {
                 signing_pub: *signing,
                 noise_pub: [0u8; 32],
                 nickname: String::new(),
             });
         }
+        let local_peer = self.identity.peer_id();
+        let local_signing = self.identity.signing_public();
+        let local_noise = self.identity.noise_public();
+        self.tofu
+            .retain(|peer, pin| *peer != local_peer && pin.signing_pub != local_signing);
+        self.peers.retain(|peer, state| {
+            *peer != local_peer && state.noise_pub != local_noise && state.signing_pub != local_signing
+        });
     }
 
     pub fn tofu_export(&self) -> Vec<([u8; 8], [u8; 32])> {
         self.tofu
             .iter()
+            .filter(|(id, pin)| !self.is_local_pin(**id, &pin.signing_pub))
             .map(|(id, pin)| (*id, pin.signing_pub))
             .collect()
+    }
+
+    fn is_local_announce(&self, sender_id: [u8; 8], noise: &[u8; 32], signing: &[u8; 32]) -> bool {
+        sender_id == self.identity.peer_id()
+            || noise == &self.identity.noise_public()
+            || signing == &self.identity.signing_public()
+    }
+
+    fn is_local_pin(&self, peer_id: [u8; 8], signing: &[u8; 32]) -> bool {
+        peer_id == self.identity.peer_id() || signing == &self.identity.signing_public()
     }
 
     fn is_duplicate(&mut self, packet: &Packet, now_ms: u64) -> bool {
