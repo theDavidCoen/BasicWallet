@@ -9,7 +9,8 @@
  */
 
 import { useEffect, useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { StyleSheet, Text, View } from "react-native";
 import { InteractiveBottomSheet } from "./sheet/InteractiveBottomSheet";
 import { Button, Caption, ScreenTitle } from "./ui";
 import { PassphraseInput } from "./PassphraseInput";

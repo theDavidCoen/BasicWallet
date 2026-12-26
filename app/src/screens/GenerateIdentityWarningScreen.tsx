@@ -1,6 +1,7 @@
 import { useNavigation } from "@react-navigation/native";
 import { useState } from "react";
-import { Alert, ScrollView } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { ScrollView } from "react-native";
 import type { RootNav } from "../navigation/types";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button, Caption, EmptyStateCard, ScreenTitle } from "../components/ui";

@@ -1,6 +1,7 @@
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import { useState } from "react";
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import type { RootNav, RootStackParamList } from "../navigation/types";
 import { requestMainTab } from "../navigation/mainTabsStore";
 import { ScreenChrome } from "../components/ScreenChrome";

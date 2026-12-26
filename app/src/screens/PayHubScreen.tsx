@@ -4,9 +4,9 @@
 
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { startTransition, useCallback, useEffect, useRef, useState } from "react";
+import { Alert } from "../ui/basicAlert";
 import {
   ActivityIndicator,
-  Alert,
   Platform,
   Pressable,
   ScrollView,

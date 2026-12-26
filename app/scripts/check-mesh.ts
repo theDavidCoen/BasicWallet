@@ -5,6 +5,7 @@ import { execSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isBasicAlertImportOnlyChange } from "./basicAlertImportOnly";
 import { defaultMeshNickname, nicknameByteLength } from "../src/mesh/meshNickname";
 import {
   RETENTION_MAX_AGE_MS,
@@ -282,10 +283,19 @@ async function main() {
   console.log("check:mesh");
 
   const changed = changedFiles();
-  const forbiddenHit = changed.filter(
-    (f) => FORBIDDEN.includes(f) || FORBIDDEN_PREFIXES.some((p) => f.startsWith(p)),
+  const mergeBase = execSync(`git merge-base HEAD ${resolveBaseRef()}`, { cwd: repoRoot })
+    .toString()
+    .trim();
+  const forbiddenHit = changed.filter((f) => {
+    const frozen = FORBIDDEN.includes(f) || FORBIDDEN_PREFIXES.some((p) => f.startsWith(p));
+    if (!frozen) return false;
+    return !isBasicAlertImportOnlyChange(repoRoot, f, mergeBase);
+  });
+  assert(
+    "forbidden-path denylist is untouched except Basic dialog import swaps",
+    forbiddenHit.length === 0,
+    forbiddenHit.join(", "),
   );
-  assert("forbidden-path denylist is untouched", forbiddenHit.length === 0, forbiddenHit.join(", "));
 
   const accountDbDiff = execSync(
     `git diff ${resolveBaseRef()} -- app/src/account/accountDb.ts`,

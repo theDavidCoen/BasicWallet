@@ -3,7 +3,8 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert } from "../../ui/basicAlert";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { filterContacts } from "../../contacts/contactSearch";
 import { shareContactToRecipient } from "../../contacts/contactShare";
 import { listContacts } from "../../contacts/contactStore";

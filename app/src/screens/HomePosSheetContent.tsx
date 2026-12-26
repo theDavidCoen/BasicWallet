@@ -4,7 +4,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { getNetworkConfig } from "../config/network";
 import { useFiatMode } from "../fiat/FiatModeProvider";
 import { depixAssetIdForNetwork } from "../fiat/depixAssets";

@@ -1,7 +1,7 @@
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert } from "../ui/basicAlert";
 import {
-  Alert,
   AppState,
   type AppStateStatus,
   ScrollView,

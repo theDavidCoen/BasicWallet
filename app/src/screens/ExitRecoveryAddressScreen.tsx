@@ -4,8 +4,8 @@
  */
 
 import { useCallback, useState } from "react";
+import { Alert } from "../ui/basicAlert";
 import {
-  Alert,
   ScrollView,
   StyleSheet,
   Text,

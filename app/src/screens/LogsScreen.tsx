@@ -4,9 +4,9 @@
  */
 
 import { useState } from "react";
+import { Alert } from "../ui/basicAlert";
 import {
   ActivityIndicator,
-  Alert,
   Pressable,
   Share,
   StyleSheet,

@@ -1,5 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useEffect, useRef, useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";

@@ -1,9 +1,9 @@
 import * as Clipboard from "expo-clipboard";
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert } from "../ui/basicAlert";
 import {
   ActivityIndicator,
-  Alert,
   AppState,
   type AppStateStatus,
   ScrollView,

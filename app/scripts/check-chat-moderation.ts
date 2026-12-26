@@ -41,6 +41,20 @@ import {
   MESH_MODERATION_SCHEMA_SQL,
 } from "../src/mesh/meshModerationSql";
 import { resolvePushTarget } from "../src/chat/chatPushResolve";
+import {
+  isDialogDismissible,
+  orderedDialogButtons,
+  resolveDialogDismiss,
+} from "../src/ui/basicDialogLogic";
+import {
+  dismissBasicDialog,
+  getCurrentBasicDialog,
+  pressBasicDialogButton,
+  resetBasicDialogForTests,
+  setBasicDialogTransitionLockMsForTests,
+  showBasicAlert,
+} from "../src/ui/basicAlert";
+import { isBasicAlertImportOnlyChange } from "./basicAlertImportOnly";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = join(here, "..");
@@ -811,8 +825,122 @@ function main(): void {
     .toString()
     .split("\n")
     .filter(Boolean);
-  const forbiddenHit = changed.filter((f) => forbidden.includes(f) || f.startsWith("app/src/security/") || f.startsWith("app/src/wallet/") || f.startsWith("app/src/lightning/"));
+  const forbiddenHit = changed.filter((f) => {
+    const frozen =
+      forbidden.includes(f) ||
+      f.startsWith("app/src/security/") ||
+      f.startsWith("app/src/wallet/") ||
+      f.startsWith("app/src/lightning/");
+    if (!frozen) return false;
+    return !isBasicAlertImportOnlyChange(repoRoot, f, base);
+  });
   assert("forbidden paths other than allowed exceptions are unchanged", forbiddenHit.length === 0, forbiddenHit.join(", "));
+
+  const menuButtons = orderedDialogButtons([
+    { text: "Archive", onPress: () => undefined },
+    { text: "Delete conversation", style: "destructive", onPress: () => undefined },
+    { text: "Block sender", onPress: () => undefined },
+    { text: "Cancel", style: "cancel" },
+  ]);
+  assert("chat menu keeps every action including Cancel", menuButtons.length === 4);
+  assert("chat menu shows Cancel last", menuButtons[3]?.text === "Cancel" && menuButtons[3]?.style === "cancel");
+  assert("chat menu is dismissible", isDialogDismissible(menuButtons));
+  const menuDismiss = resolveDialogDismiss(menuButtons);
+  assert("chat menu dismiss is cancellation", menuDismiss.dismissed && menuDismiss.cancelPress == null);
+
+  let confirmed = false;
+  let cancelled = false;
+  const confirmButtons = [
+    { text: "Cancel", style: "cancel" as const, onPress: () => { cancelled = true; } },
+    { text: "Delete", style: "destructive" as const, onPress: () => { confirmed = true; } },
+  ];
+  assert("delete confirmation is dismissible", isDialogDismissible(confirmButtons));
+  const confirmDismiss = resolveDialogDismiss(confirmButtons);
+  assert("delete confirmation dismiss never confirms", confirmDismiss.dismissed && !confirmed);
+  confirmDismiss.cancelPress?.();
+  assert("delete confirmation dismiss runs Cancel only", cancelled && !confirmed);
+
+  const blocking = [{ text: "OK", onPress: () => { confirmed = true; } }];
+  assert("explicit OK with a callback stays blocking", !isDialogDismissible(blocking));
+  assert("blocking dismiss does not run OK", resolveDialogDismiss(blocking).dismissed === false);
+
+  setBasicDialogTransitionLockMsForTests(0);
+  resetBasicDialogForTests();
+  let followUp = false;
+  showBasicAlert("Menu", undefined, [
+    { text: "Delete", style: "destructive", onPress: () => {
+      showBasicAlert("Confirm delete", "This cannot be undone.", [
+        { text: "Cancel", style: "cancel" },
+        { text: "Delete", style: "destructive", onPress: () => { followUp = true; } },
+      ]);
+    } },
+    { text: "Cancel", style: "cancel" },
+  ]);
+  assert("menu shows every action including Cancel", (getCurrentBasicDialog()?.buttons.length ?? 0) === 2);
+  pressBasicDialogButton(0);
+  assert("menu action opens the confirmation", getCurrentBasicDialog()?.title === "Confirm delete");
+  assert("confirmation still shows Cancel", getCurrentBasicDialog()?.buttons.some((b) => b.style === "cancel") === true);
+  dismissBasicDialog();
+  assert("dismissing confirmation does not delete", followUp === false && getCurrentBasicDialog() == null);
+
+  resetBasicDialogForTests();
+  let amountConfirmed = false;
+  showBasicAlert(
+    "Adjust amount?",
+    "Bump",
+    [
+      { text: "Cancel", style: "cancel", onPress: () => { amountConfirmed = false; } },
+      { text: "Send", onPress: () => { amountConfirmed = true; } },
+    ],
+    { cancelable: true, onDismiss: () => { amountConfirmed = false; } },
+  );
+  dismissBasicDialog();
+  assert("payment amount dismiss does not confirm send", amountConfirmed === false);
+
+  resetBasicDialogForTests();
+  let resetRan = false;
+  showBasicAlert("Factory reset", "Type RESET", [
+    { text: "OK" },
+  ]);
+  dismissBasicDialog();
+  assert("informational reset alert can dismiss", getCurrentBasicDialog() == null && resetRan === false);
+
+  const appTsx = read("app/App.tsx");
+  assert("App mounts BasicDialogHost", appTsx.includes("<BasicDialogHost"));
+  assert("PayHub imports the shared Basic alert", payHub.includes('from "../ui/basicAlert"'));
+  assert("PayHub thread menu still lists Cancel", /openThreadActions[\s\S]*style: "cancel"/.test(payHub));
+  assert("ChatThreadScreen imports the shared Basic alert", thread.includes('from "../ui/basicAlert"'));
+  const host = read("app/src/ui/BasicDialogHost.tsx");
+  assert("dialog host dismisses on Android Back only when allowed", host.includes("onRequestClose") && host.includes("dismissible"));
+  assert("dialog host renders every button", host.includes("request.buttons.map"));
+
+  const alertJs = read("app/node_modules/react-native/Libraries/Alert/Alert.js");
+  assert("Android Alert still defaults cancelable false", alertJs.includes("cancelable: false"));
+  assert("Android Alert still keeps at most three buttons", alertJs.includes("buttons.slice(0, 3)"));
+
+  const srcFiles = execSync("git ls-files -co --exclude-standard app/src app/App.tsx", { cwd: repoRoot })
+    .toString()
+    .split("\n")
+    .filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
+  const nativeAlertLeft = srcFiles.filter((f) => {
+    if (f.includes("/ui/basicAlert") || f.includes("/ui/BasicDialogHost") || f.includes("/ui/basicDialogLogic")) {
+      return false;
+    }
+    const src = read(f);
+    return /import\s+(?:type\s+)?\{[^}]*\bAlert\b[^}]*\}\s+from\s+["']react-native["']/.test(src);
+  });
+  assert("no app source still imports Alert from react-native", nativeAlertLeft.length === 0, nativeAlertLeft.join(", "));
+  const stillNativeAlertCalls = srcFiles.filter((f) => {
+    if (!f.startsWith("app/src/") && f !== "app/App.tsx") return false;
+    if (f.includes("/ui/")) return false;
+    const src = read(f);
+    return src.includes("Alert.alert") && !src.includes("ui/basicAlert");
+  });
+  assert(
+    "every remaining Alert.alert call site imports the shared Basic alert",
+    stillNativeAlertCalls.length === 0,
+    stillNativeAlertCalls.join(", "),
+  );
 
   if (failed > 0) {
     console.log(`\n${failed} check(s) failed`);

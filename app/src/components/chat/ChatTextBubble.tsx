@@ -1,7 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import { useMemo } from "react";
+import { Alert } from "../../ui/basicAlert";
 import {
-  Alert,
   Linking,
   Pressable,
   StyleSheet,

@@ -5,9 +5,9 @@
  */
 
 import { useEffect, useState } from "react";
+import { Alert } from "../ui/basicAlert";
 import {
   ActivityIndicator,
-  Alert,
   BackHandler,
   StyleSheet,
   Text,

@@ -4,7 +4,8 @@
 
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { RootNav } from "../navigation/types";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Button, Caption, EmptyStateCard, ScreenTitle } from "../components/ui";
