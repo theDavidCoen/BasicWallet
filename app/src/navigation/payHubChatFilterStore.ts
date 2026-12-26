@@ -23,6 +23,12 @@ export function setPayHubChatFilter(next: PayHubChatFilter): void {
   notify();
 }
 
+export function resetPayHubChatFilter(): void {
+  if (filter === "all") return;
+  filter = "all";
+  notify();
+}
+
 export function subscribePayHubChatFilter(fn: () => void): () => void {
   listeners.add(fn);
   return () => {

@@ -1,6 +1,6 @@
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BackHandler, Platform, StyleSheet, ToastAndroid, View } from "react-native";
 import { isHomeTourUiOpen } from "../home/homeTour";
 import { useI18n } from "../i18n";
@@ -19,6 +19,7 @@ import {
   subscribeMainTabs,
   type MainTab,
 } from "./mainTabsStore";
+import { resetPayHubChatFilter } from "./payHubChatFilterStore";
 
 export { requestMainTab };
 
@@ -45,6 +46,11 @@ export function HomeTabsScreen() {
   const navigation = useNavigation<RootNav>();
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<MainTab>(() => getActiveMainTab());
+  const remountResetRef = useRef(false);
+  if (!remountResetRef.current) {
+    remountResetRef.current = true;
+    resetPayHubChatFilter();
+  }
 
   useLayoutEffect(() => {
     setMainTabsShellMounted(true);

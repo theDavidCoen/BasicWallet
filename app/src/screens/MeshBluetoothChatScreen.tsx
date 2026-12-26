@@ -97,6 +97,15 @@ export function MeshBluetoothChatScreen() {
     setPayHubChatFilter("mesh");
   }, [returnTo]);
 
+  const isBackRemoval = useCallback((actionType: string | undefined) => {
+    return (
+      actionType === "GO_BACK" ||
+      actionType === "POP" ||
+      actionType === "POP_TO" ||
+      actionType === "POP_TO_TOP"
+    );
+  }, []);
+
   const leaveConversation = useCallback(() => {
     restoreReturnTarget();
     if (navigation.canGoBack()) {
@@ -128,10 +137,11 @@ export function MeshBluetoothChatScreen() {
   }, []);
 
   useEffect(() => {
-    return navigation.addListener("beforeRemove", () => {
+    return navigation.addListener("beforeRemove", (event) => {
+      if (!isBackRemoval(event.data.action.type)) return;
       restoreReturnTarget();
     });
-  }, [navigation, restoreReturnTarget]);
+  }, [isBackRemoval, navigation, restoreReturnTarget]);
 
   useFocusEffect(
     useCallback(() => {
@@ -163,13 +173,18 @@ export function MeshBluetoothChatScreen() {
     };
   }, [windowHeight]);
 
+  const latestMessage = snap.messages[snap.messages.length - 1];
+  const latestMessageKey = latestMessage
+    ? `${latestMessage.id}:${latestMessage.timestamp_ms}`
+    : "";
+
   useEffect(() => {
-    if (!snap.messages.length) return;
+    if (!latestMessageKey) return;
     const timer = setTimeout(() => {
       listRef.current?.scrollToEnd({ animated: true });
     }, 80);
     return () => clearTimeout(timer);
-  }, [snap.messages.length]);
+  }, [latestMessageKey]);
 
   useEffect(() => {
     if (keyboardTopY == null) return;
@@ -214,15 +229,7 @@ export function MeshBluetoothChatScreen() {
   }
 
   return (
-    <ScreenChrome
-      logoScale={0.77}
-      onLogoPress={() => {
-        if (returnTo !== "channels") {
-          requestMainTab("chat");
-          setPayHubChatFilter("mesh");
-        }
-      }}
-    >
+    <ScreenChrome logoScale={0.77}>
       <KeyboardAvoidingView
         style={[
           styles.flex,

@@ -28,6 +28,11 @@ import {
 } from "../src/mesh/meshRadioMutex";
 import { classifySendCap, linkFrameCap, originateCapBytes } from "../src/mesh/meshTxCap";
 import { isLocalMeshPeer } from "../src/mesh/meshSelf";
+import {
+  getPayHubChatFilter,
+  resetPayHubChatFilter,
+  setPayHubChatFilter,
+} from "../src/navigation/payHubChatFilterStore";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = join(here, "..");
@@ -426,6 +431,10 @@ async function main() {
   const resetScreen = read("app/src/screens/ResetAppScreen.tsx");
   assert("ResetAppScreen lists reset.bullet11", resetScreen.includes('t("reset.bullet11")'));
   assert("ResetAppScreen wipes mesh before factory reset", resetScreen.includes("wipeMeshForFactoryReset"));
+  assert(
+    "ResetAppScreen clears the Chats filter store on factory reset",
+    resetScreen.includes("resetPayHubChatFilter"),
+  );
 
   const channels = read("app/src/screens/ChannelsMeshScreen.tsx");
   const payHub = read("app/src/screens/PayHubScreen.tsx");
@@ -498,21 +507,35 @@ async function main() {
       meshChat.includes('t("chat.meshOpenChannels")') &&
       meshChat.includes("KeyboardAvoidingView") &&
       meshChat.includes("beforeRemove") &&
+      meshChat.includes("isBackRemoval") &&
+      meshChat.includes('actionType === "GO_BACK"') &&
+      meshChat.includes('actionType === "POP"') &&
       meshChat.includes('setPayHubChatFilter("mesh")') &&
       meshChat.includes('requestMainTab("chat")') &&
+      meshChat.includes("latestMessageKey") &&
+      meshChat.includes("latestMessage.timestamp_ms") &&
+      !meshChat.includes("snap.messages.length]);") &&
+      !meshChat.includes("onLogoPress") &&
       !meshChat.includes("setMeshEnabled") &&
       !meshChat.includes("chatStore") &&
       !meshChat.includes("accountDb"),
   );
+  const homeTabs = read("app/src/navigation/HomeTabsScreen.tsx");
   assert(
     "MeshBluetoothChat is registered and back restores Chats Mesh",
     rootNav.includes('name="MeshBluetoothChat"') &&
       navTypes.includes("MeshBluetoothChat") &&
-      filterStore.includes('PayHubChatFilter') &&
+      filterStore.includes("PayHubChatFilter") &&
+      filterStore.includes("resetPayHubChatFilter") &&
+      homeTabs.includes("resetPayHubChatFilter") &&
       meshChat.includes("leaveConversation") &&
       meshChat.includes("restoreReturnTarget") &&
       meshChat.includes('returnTo === "channels"'),
   );
+  setPayHubChatFilter("mesh");
+  assert("Chats filter store keeps Mesh during the session", getPayHubChatFilter() === "mesh");
+  resetPayHubChatFilter();
+  assert("Chats filter store resets to All", getPayHubChatFilter() === "all");
   assert(
     "PayHubScreen Mesh runtime subscription still cleans up",
     payHub.includes("return subscribeMeshRuntime(() => {"),
