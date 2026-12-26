@@ -55,6 +55,11 @@ import {
   showBasicAlert,
 } from "../src/ui/basicAlert";
 import { isBasicAlertImportOnlyChange } from "./basicAlertImportOnly";
+import {
+  clampDialogDragY,
+  dialogDragDismissThreshold,
+  shouldDismissDialogDrag,
+} from "../src/ui/basicDialogDrag";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = join(here, "..");
@@ -913,6 +918,37 @@ function main(): void {
   const host = read("app/src/ui/BasicDialogHost.tsx");
   assert("dialog host dismisses on Android Back only when allowed", host.includes("onRequestClose") && host.includes("dismissible"));
   assert("dialog host renders every button", host.includes("request.buttons.map"));
+  assert("dialog host wraps the modal in GestureHandlerRootView", host.includes("GestureHandlerRootView"));
+  assert("dialog host drags from the grabber and header", host.includes("GestureDetector") && host.includes("headerHit"));
+  assert("dialog host keeps long content in a ScrollView", host.includes("<ScrollView"));
+  assert("dialog drag dismiss uses the cancel path", host.includes("dismissBasicDialog()") && host.includes("shouldDismissDialogDrag"));
+  assert("dialog drag does not play a success haptic", !host.includes("pulseConfirmSuccess") && !host.includes("haptics"));
+  assert("non-dismissible dialogs disable the drag gesture", host.includes(".enabled(dismissible)"));
+
+  assert("upward dialog drag never dismisses", shouldDismissDialogDrag(-20, 900, 240) === false);
+  assert("small dialog drag springs back", shouldDismissDialogDrag(40, 100, 240) === false);
+  assert("sufficient dialog drag dismisses", shouldDismissDialogDrag(dialogDragDismissThreshold(240), 0, 240) === true);
+  assert("downward dialog flick dismisses", shouldDismissDialogDrag(32, 700, 240) === true);
+  assert("tiny flick travel does not dismiss", shouldDismissDialogDrag(10, 900, 240) === false);
+  assert("dialog drag clamp ignores upward movement", clampDialogDragY(-12) === 0);
+
+  setBasicDialogTransitionLockMsForTests(0);
+  resetBasicDialogForTests();
+  const dragState = { confirmed: false, cancelled: false };
+  showBasicAlert("Delete conversation", "This stays local.", [
+    { text: "Cancel", style: "cancel", onPress: () => { dragState.cancelled = true; } },
+    { text: "Delete", style: "destructive", onPress: () => { dragState.confirmed = true; } },
+  ]);
+  dismissBasicDialog();
+  assert("grabber drag cancel never confirms delete", dragState.confirmed === false && dragState.cancelled === true);
+
+  resetBasicDialogForTests();
+  const blockingState = { ok: false };
+  showBasicAlert("Saved", "Continue", [{ text: "OK", onPress: () => { blockingState.ok = true; } }]);
+  dismissBasicDialog();
+  assert("non-dismissible dialog ignores drag cancel", getCurrentBasicDialog() != null && blockingState.ok === false);
+  pressBasicDialogButton(0);
+  assert("non-dismissible dialog still closes from OK", blockingState.ok === true && getCurrentBasicDialog() == null);
 
   const alertJs = read("app/node_modules/react-native/Libraries/Alert/Alert.js");
   assert("Android Alert still defaults cancelable false", alertJs.includes("cancelable: false"));
