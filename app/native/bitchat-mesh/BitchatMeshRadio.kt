@@ -890,8 +890,9 @@ class BitchatMeshRadio(
     prunePendingOsDisconnects(nowMs)
     for (addr in peripheralPendingOsDisconnects.keys.toList()) {
       val queue = peripheralPendingOsDisconnects[addr] ?: continue
-      for (i in queue.indices) {
-        if (queue[i] != Long.MAX_VALUE) queue[i] = Long.MAX_VALUE
+      repeat(queue.size) {
+        val expiresAt = queue.removeFirst()
+        queue.addLast(if (expiresAt != Long.MAX_VALUE) Long.MAX_VALUE else expiresAt)
       }
     }
   }
@@ -900,8 +901,9 @@ class BitchatMeshRadio(
     val stamped = nowMs + PENDING_OS_DISCONNECT_TTL_MS
     for (addr in peripheralPendingOsDisconnects.keys.toList()) {
       val queue = peripheralPendingOsDisconnects[addr] ?: continue
-      for (i in queue.indices) {
-        if (queue[i] == Long.MAX_VALUE) queue[i] = stamped
+      repeat(queue.size) {
+        val expiresAt = queue.removeFirst()
+        queue.addLast(if (expiresAt == Long.MAX_VALUE) stamped else expiresAt)
       }
     }
   }

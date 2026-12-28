@@ -2222,6 +2222,24 @@ async function main() {
     /if\s*\(\s*links\.containsKey\(id\)\s*\)\s*return/.test(peripheralConnectedFn) &&
       !/if\s*\(\s*links\.containsKey\(id\)\s*\)[^\n]*cancelPeripheralConnection/.test(peripheralConnectedFn),
   );
+  const promotePausedFn = radioKt.slice(
+    radioKt.indexOf("private fun promotePausedPendingOsDisconnects"),
+    radioKt.indexOf("private fun stampPausedPendingOsDisconnects"),
+  );
+  const stampPausedFn = radioKt.slice(
+    radioKt.indexOf("private fun stampPausedPendingOsDisconnects"),
+    radioKt.indexOf("private fun consumePendingOsDisconnect"),
+  );
+  assert(
+    "pending OS disconnect ArrayDeque updates use deque operations instead of index access",
+    promotePausedFn.includes("removeFirst") &&
+      promotePausedFn.includes("addLast") &&
+      stampPausedFn.includes("removeFirst") &&
+      stampPausedFn.includes("addLast") &&
+      !promotePausedFn.includes("queue[") &&
+      !stampPausedFn.includes("queue[") &&
+      !radioKt.includes("queue[i]"),
+  );
   assert(
     "pauseForPair promotes already queued finite pending tokens to Long.MAX_VALUE",
     radioPauseFn.includes("onMesh") &&
