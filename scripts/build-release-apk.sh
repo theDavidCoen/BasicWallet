@@ -495,6 +495,55 @@ for night in (False, True):
     print(f"AppTheme windowBackground ({label}) {resolved}")
 PY
 
+python3 - "$APK_SRC" "$AAPT2" <<'PY'
+import re
+import subprocess
+import sys
+
+apk, aapt2 = sys.argv[1], sys.argv[2]
+dump = subprocess.check_output([aapt2, "dump", "permissions", apk], text=True, errors="replace")
+
+def fail(msg: str) -> None:
+    print(msg, file=sys.stderr)
+    raise SystemExit(1)
+
+perms = []
+for line in dump.splitlines():
+    m = re.search(r"name='([^']+)'", line)
+    if not m:
+        continue
+    max_sdk = None
+    mm = re.search(r"maxSdkVersion='([^']+)'", line)
+    if mm:
+        max_sdk = mm.group(1)
+    perms.append((m.group(1), max_sdk))
+
+if any(name == "android.permission.RECORD_AUDIO" for name, _ in perms):
+    fail("APK permission list contains android.permission.RECORD_AUDIO")
+
+storage_names = {
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VIDEO",
+    "android.permission.READ_MEDIA_AUDIO",
+    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+}
+found = [(name, max_sdk) for name, max_sdk in perms if name in storage_names or name.startswith("android.permission.READ_MEDIA_")]
+expected = {
+    ("android.permission.READ_EXTERNAL_STORAGE", "32"),
+    ("android.permission.WRITE_EXTERNAL_STORAGE", "32"),
+    ("android.permission.READ_MEDIA_IMAGES", "33"),
+}
+if set(found) != expected or len(found) != 3:
+    fail(
+        "APK storage permissions must be exactly "
+        "READ_EXTERNAL_STORAGE maxSdk 32, WRITE_EXTERNAL_STORAGE maxSdk 32, "
+        f"READ_MEDIA_IMAGES maxSdk 33; got {found}"
+    )
+print("APK permissions: no RECORD_AUDIO; storage permissions match the expected maxSdk set")
+PY
+
 cp -f "$APK_SRC" "$DIST/$OUT_NAME"
 (
   cd "$DIST"

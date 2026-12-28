@@ -60,7 +60,8 @@
         "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"
       ],
       "blockedPermissions": [
-        "android.permission.VIBRATE"
+        "android.permission.VIBRATE",
+        "android.permission.RECORD_AUDIO"
       ],
       "googleServicesFile": "./google-services.json"
     },
@@ -99,6 +100,12 @@
         {
           "cameraPermission": "Scan Arkade addresses and payment QR codes.",
           "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "microphonePermission": false
         }
       ],
       [
