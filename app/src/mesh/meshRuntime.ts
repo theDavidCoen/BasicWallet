@@ -9,6 +9,11 @@ import { ensureBlePermissions } from "../pair/pairBleTransport";
 import { subscribeAppUnlocked } from "../security/appLockEvents";
 import { keepMeshMessagesAfterInboundPersistFailure } from "./meshChatFailClosed";
 import { meshDisabledLatchAfterDisable, meshRadioMayStart } from "./meshDisabledLatch";
+import {
+  clearMeshDisabledOverride,
+  persistMeshDisabledOverride,
+  readMeshDisabledOverride,
+} from "./meshDisabledOverrideStore";
 import { applyMeshRetention, openMeshDatabase } from "./meshDb";
 import { readMeshSecretsForHandoff } from "./meshIdentityStore";
 import { meshEventEmitter, meshNativeModule, meshNativePresent } from "./meshNative";
@@ -373,6 +378,16 @@ async function refreshNativeStatus(): Promise<void> {
   }
 }
 
+export async function isMeshEnabled(): Promise<boolean> {
+  try {
+    if (await readMeshDisabledOverride()) return false;
+  } catch {
+    return false;
+  }
+  if (disabledLatch) return false;
+  return readMeshEnabled();
+}
+
 export async function startMeshRuntime(): Promise<void> {
   if (started) return;
   started = true;
@@ -384,9 +399,30 @@ export async function startMeshRuntime(): Promise<void> {
     await openMeshDatabase();
     await loadStoredLocalSelf();
     await purgeLocalSelfPins();
+    let overridePresent = false;
+    let overrideReadFailed = false;
+    try {
+      overridePresent = await readMeshDisabledOverride();
+    } catch {
+      overrideReadFailed = true;
+    }
     const storedEnabled = await readMeshEnabled();
-    enabled = meshRadioMayStart({ disabledLatch, storedEnabled });
+    enabled = meshRadioMayStart({
+      disabledLatch,
+      storedEnabled,
+      overridePresent,
+      overrideReadFailed,
+    });
     if (!enabled) {
+      if (overridePresent) {
+        try {
+          await writeMeshEnabled(false);
+          await clearMeshDisabledOverride();
+          disabledLatch = false;
+        } catch {
+          /* keep the durable override until enabled=0 persists */
+        }
+      }
       setMeshEnabledFlag(false);
       messages = await listPublicMessages();
       status = "off";
@@ -553,9 +589,11 @@ export async function setMeshEnabled(next: boolean): Promise<void> {
     enabled = false;
     disabledLatch = true;
     setMeshEnabledFlag(false);
+    await persistMeshDisabledOverride();
     await stopMeshRuntime();
     try {
       await writeMeshEnabled(false);
+      await clearMeshDisabledOverride();
       disabledLatch = meshDisabledLatchAfterDisable(true);
     } catch {
       disabledLatch = meshDisabledLatchAfterDisable(false);
@@ -565,6 +603,7 @@ export async function setMeshEnabled(next: boolean): Promise<void> {
     return;
   }
   await writeMeshEnabled(true);
+  await clearMeshDisabledOverride();
   disabledLatch = false;
   setMeshPairReleaseHandler(resumeDeferredMeshAfterPair);
   // Hold starting before the enabled flag is visible to pair acquire.

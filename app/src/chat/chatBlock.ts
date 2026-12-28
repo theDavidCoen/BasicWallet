@@ -24,8 +24,9 @@ import {
   PENDING_IDENTITY_WIPE_SLOT,
   applyIdentityChangeOrQueuePendingWipe,
   identityChangeNeedsPendingWipe,
-  moderationTablesPresent,
+  pendingIdentityWipeMarkerGone,
   planNostrModerationWipe,
+  probeModerationTables,
   runPendingIdentityWipeOnDb,
   shouldDeferOwnerFirstPersist,
   wipeNostrChatModerationOnDbStrict,
@@ -69,14 +70,37 @@ export function mainnetSqlAdapter(): SqlAdapter | null {
 
 async function persistPendingIdentityWipe(pubkey: string): Promise<void> {
   const hex = normalizePubkeyHex(pubkey);
-  if (!hex) return;
+  if (!hex) throw new Error("Chat identity is not ready.");
   pendingIdentityWipePubkey = hex;
   await SecureStore.setItemAsync(PENDING_IDENTITY_WIPE_SLOT, hex, SECURE_OPTIONS);
+  const stored = await SecureStore.getItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+  if (normalizePubkeyHex(stored) !== hex) {
+    throw new Error("Could not persist the pending identity wipe marker.");
+  }
+}
+
+export async function persistPendingIdentityWipeMarker(pubkey: string): Promise<void> {
+  await persistPendingIdentityWipe(pubkey);
+}
+
+export async function pendingIdentityWipeMarkerMatches(pubkey: string): Promise<boolean> {
+  const hex = normalizePubkeyHex(pubkey);
+  if (!hex) return false;
+  try {
+    const stored = await SecureStore.getItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+    return normalizePubkeyHex(stored) === hex;
+  } catch {
+    return pendingIdentityWipePubkey === hex;
+  }
 }
 
 async function clearPendingIdentityWipe(): Promise<void> {
   pendingIdentityWipePubkey = null;
   await SecureStore.deleteItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+  const leftover = await SecureStore.getItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+  if (!pendingIdentityWipeMarkerGone(leftover)) {
+    throw new Error("Could not clear the pending identity wipe marker.");
+  }
 }
 
 async function readPendingIdentityWipe(): Promise<string | null> {
@@ -96,6 +120,38 @@ async function consumePendingIdentityWipeBeforeOwnerPersist(db: SqlAdapter): Pro
   if (!shouldDeferOwnerFirstPersist(marker) || !marker) return;
   runPendingIdentityWipeOnDb(db, marker);
   await clearPendingIdentityWipe();
+}
+
+export async function applyIdentityChangeAfterStore(opts: {
+  previousNsecPresent: boolean;
+  previousPubkey: string | null;
+  newPubkey: string;
+  storeSucceeded: boolean;
+}): Promise<void> {
+  if (!opts.storeSucceeded) return;
+  const needsWipe = identityChangeNeedsPendingWipe(opts);
+  if (!needsWipe) {
+    const db = mainnetSqlAdapter();
+    if (!db) return;
+    applyIdentityChangeOrQueuePendingWipe(db, opts);
+    return;
+  }
+  const db = mainnetSqlAdapter();
+  if (!db) {
+    if (!(await pendingIdentityWipeMarkerMatches(opts.newPubkey))) {
+      await persistPendingIdentityWipe(opts.newPubkey);
+    }
+    return;
+  }
+  try {
+    applyIdentityChangeOrQueuePendingWipe(db, opts);
+    await clearPendingIdentityWipe();
+  } catch (error) {
+    if (!(await pendingIdentityWipeMarkerMatches(opts.newPubkey))) {
+      await persistPendingIdentityWipe(opts.newPubkey);
+    }
+    throw error instanceof Error ? error : new Error("Identity-change moderation wipe did not finish.");
+  }
 }
 
 export function readStoredModerationOwner(): string | null {
@@ -124,35 +180,6 @@ export async function ensureChatModerationOwner(): Promise<void> {
     await applyChatModerationOwner(pubkey);
   } catch (e) {
     console.warn("[basic] ensureChatModerationOwner failed", e);
-  }
-}
-
-export async function applyIdentityChangeAfterStore(opts: {
-  previousNsecPresent: boolean;
-  previousPubkey: string | null;
-  newPubkey: string;
-  storeSucceeded: boolean;
-}): Promise<void> {
-  if (!opts.storeSucceeded) return;
-  const needsWipe = identityChangeNeedsPendingWipe(opts);
-  const db = mainnetSqlAdapter();
-  if (!db) {
-    if (needsWipe) await persistPendingIdentityWipe(opts.newPubkey);
-    return;
-  }
-  const run = () => applyIdentityChangeOrQueuePendingWipe(db, opts);
-  try {
-    run();
-    if (needsWipe) await clearPendingIdentityWipe();
-  } catch (e) {
-    console.warn("[basic] identity-change moderation wipe failed, retrying", e);
-    try {
-      run();
-      if (needsWipe) await clearPendingIdentityWipe();
-    } catch (retryError) {
-      console.warn("[basic] identity-change moderation wipe retry failed", retryError);
-      if (needsWipe) await persistPendingIdentityWipe(opts.newPubkey);
-    }
   }
 }
 
@@ -260,11 +287,12 @@ export async function wipeNostrChatModerationLocal(): Promise<void> {
   } catch {
     openFailed = true;
   }
-  const tablesPresent = db ? moderationTablesPresent(db) : false;
+  const probe = db ? probeModerationTables(db) : "error";
   const plan = planNostrModerationWipe({
     dbFileExists: true,
     openFailed,
-    tablesPresent,
+    tablesPresent: probe === "present",
+    probeFailed: !openFailed && probe === "error",
   });
   if (plan === "fail" || (plan === "wipe" && !db)) {
     throw new Error("Could not wipe chat moderation.");

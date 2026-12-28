@@ -92,27 +92,43 @@ export function writeModerationOwner(db: SqlAdapter, pubkey: string): void {
 
 export function deleteOtherOwnerBlocks(db: SqlAdapter, ownerPubkey: string): void {
   const hex = normalizePubkeyHex(ownerPubkey);
-  if (!hex) return;
-  try {
-    db.run(`DELETE FROM chat_nostr_block WHERE owner_pubkey != ?`, [hex]);
-  } catch {
-    /* table may be absent */
-  }
+  if (!hex) throw new Error("Chat identity is not ready.");
+  db.run(`DELETE FROM chat_nostr_block WHERE owner_pubkey != ?`, [hex]);
 }
 
 export function deleteAllNostrBlocks(db: SqlAdapter): void {
-  try {
-    db.run(`DELETE FROM chat_nostr_block`);
-  } catch {
-    /* table may be absent */
-  }
+  db.run(`DELETE FROM chat_nostr_block`);
 }
 
 export function deleteAllSeenWraps(db: SqlAdapter): void {
-  try {
-    db.run(`DELETE FROM chat_seen_wrap`);
-  } catch {
-    /* table may be absent */
+  db.run(`DELETE FROM chat_seen_wrap`);
+}
+
+export function countSeenWrapsOnDb(db: SqlAdapter): number {
+  const row = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM chat_seen_wrap`);
+  return row?.n ?? 0;
+}
+
+export function countOtherOwnerBlocksOnDb(db: SqlAdapter, ownerPubkey: string): number {
+  const hex = normalizePubkeyHex(ownerPubkey);
+  if (!hex) throw new Error("Chat identity is not ready.");
+  const row = db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM chat_nostr_block WHERE owner_pubkey != ?`,
+    [hex],
+  );
+  return row?.n ?? 0;
+}
+
+export function verifyIdentityChangeWipeOnDb(
+  db: SqlAdapter,
+  opts: { newPubkey: string; deleteAllBlocks: boolean },
+): void {
+  const wrapsLeft = countSeenWrapsOnDb(db);
+  const blocksLeft = opts.deleteAllBlocks
+    ? countNostrBlocksOnDb(db)
+    : countOtherOwnerBlocksOnDb(db, opts.newPubkey);
+  if (wrapsLeft > 0 || blocksLeft > 0) {
+    throw new Error("Identity-change moderation wipe did not finish.");
   }
 }
 
@@ -132,9 +148,10 @@ export function applyChatModerationOwnerRules(
     return;
   }
   if (stored === current) return;
-  writeModerationOwner(db, current);
   deleteOtherOwnerBlocks(db, current);
   deleteAllSeenWraps(db);
+  verifyIdentityChangeWipeOnDb(db, { newPubkey: current, deleteAllBlocks: false });
+  writeModerationOwner(db, current);
 }
 
 export function countNostrBlocksOnDb(db: SqlAdapter): number {
@@ -356,13 +373,22 @@ export function deleteChatContentOnDb(
 }
 
 export function wipeNostrChatModerationOnDb(db: SqlAdapter): void {
+  try {
+    const block = db.get<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
+      ["chat_nostr_block"],
+    );
+    const seen = db.get<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
+      ["chat_seen_wrap"],
+    );
+    if (!block?.name && !seen?.name) return;
+  } catch (error) {
+    throw error instanceof Error ? error : new Error("Could not wipe chat moderation.");
+  }
   deleteAllNostrBlocks(db);
   deleteAllSeenWraps(db);
-  try {
-    kvDelete(db, CHAT_MODERATION_OWNER_KV_KEY);
-  } catch {
-    /* kv may be absent */
-  }
+  kvDelete(db, CHAT_MODERATION_OWNER_KV_KEY);
 }
 
 export function listChatMessagesOldestOnDb(
@@ -469,12 +495,15 @@ export function applyIdentityStoreAfterSuccessfulWrite(
     if (!readModerationOwner(db)) writeModerationOwner(db, next);
     return;
   }
-  writeModerationOwner(db, next);
   if (!prev) {
     deleteAllNostrBlocks(db);
     deleteAllSeenWraps(db);
+    verifyIdentityChangeWipeOnDb(db, { newPubkey: next, deleteAllBlocks: true });
+    writeModerationOwner(db, next);
     return;
   }
   deleteOtherOwnerBlocks(db, next);
   deleteAllSeenWraps(db);
+  verifyIdentityChangeWipeOnDb(db, { newPubkey: next, deleteAllBlocks: false });
+  writeModerationOwner(db, next);
 }

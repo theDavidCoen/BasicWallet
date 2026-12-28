@@ -36,6 +36,7 @@ import {
   writeNostrBlock,
   deleteNostrBlock,
   countNostrBlocksOnDb,
+  countSeenWrapsOnDb,
   type SqlAdapter,
 } from "../src/chat/chatModerationSql";
 import { decideInboundModeration } from "../src/chat/chatIngestDecision";
@@ -43,6 +44,7 @@ import {
   applyProductionInboundModeration,
   identityChangeNeedsPendingWipe,
   planNostrModerationWipe,
+  probeModerationTables,
   readInboundBlockState,
   runFactoryResetAfterModerationWipe,
   pendingIdentityWipeMarkerGone,
@@ -936,6 +938,26 @@ function main(): void {
     "open failure plans a failed wipe",
     planNostrModerationWipe({ dbFileExists: true, openFailed: true, tablesPresent: false }) === "fail",
   );
+  const probeErrorAdapter: SqlAdapter = {
+    exec: () => undefined,
+    run: () => undefined,
+    get: () => {
+      throw new Error("sqlite_master probe failed");
+    },
+    all: () => [],
+  };
+  assert("sqlite_master probe error is not treated as absent tables", probeModerationTables(probeErrorAdapter) === "error");
+  assert(
+    "sqlite_master probe error plans a failed wipe",
+    planNostrModerationWipe({
+      dbFileExists: true,
+      openFailed: false,
+      tablesPresent: false,
+      probeFailed: true,
+    }) === "fail",
+  );
+  const absentTablesDb = new DatabaseSync(":memory:");
+  assert("confirmed-absent moderation tables probe as absent", probeModerationTables(adapterFor(absentTablesDb)) === "absent");
 
   const fence = createMeshDbKeyFenceState();
   const startEpoch = fence.epoch;
@@ -974,7 +996,37 @@ function main(): void {
     "pending identity-change wipe runs before the new owner keeps old blocks",
     readModerationOwner(pendingAdapter) === OWNER_B &&
       !isNostrPeerBlockedOnDb(pendingAdapter, PEER) &&
-      !hasSeenWrapOnDb(pendingAdapter, "pending-seen"),
+      !hasSeenWrapOnDb(pendingAdapter, "pending-seen") &&
+      countNostrBlocksOnDb(pendingAdapter) === 0 &&
+      countSeenWrapsOnDb(pendingAdapter) === 0,
+  );
+  const q7FailDb = new DatabaseSync(":memory:");
+  applyM3Schema(q7FailDb);
+  q7FailDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  const q7FailBase = adapterFor(q7FailDb);
+  writeModerationOwner(q7FailBase, OWNER_A);
+  writeNostrBlock(q7FailBase, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  markWrapSeenOnDb(q7FailBase, "q7-fail-seen");
+  const q7FailAdapter: SqlAdapter = {
+    exec: (sql) => q7FailBase.exec(sql),
+    run: (sql, params = []) => {
+      if (sql.includes("DELETE FROM chat_nostr_block") || sql.includes("DELETE FROM chat_seen_wrap")) {
+        throw new Error("q7 delete failed");
+      }
+      q7FailBase.run(sql, params);
+    },
+    get: (sql, params = []) => q7FailBase.get(sql, params),
+    all: (sql, params = []) => q7FailBase.all(sql, params),
+  };
+  let q7Threw = false;
+  try {
+    runPendingIdentityWipeOnDb(q7FailAdapter, OWNER_B);
+  } catch {
+    q7Threw = true;
+  }
+  assert(
+    "Q7 wipe throws on delete failure and does not write the new owner",
+    q7Threw && readModerationOwner(q7FailBase) === OWNER_A && hasSeenWrapOnDb(q7FailBase, "q7-fail-seen"),
   );
 
   const tombDb = new DatabaseSync(":memory:");
@@ -1007,6 +1059,14 @@ function main(): void {
   assert("atomic mesh tombstone insert skips a cleared message_key", !lateRow);
 
   assert("disabled latch blocks radio start while persist failed", !meshRadioMayStart({ disabledLatch: true, storedEnabled: true }));
+  assert(
+    "durable disabled override blocks radio start on cold start",
+    !meshRadioMayStart({ disabledLatch: false, storedEnabled: true, overridePresent: true }),
+  );
+  assert(
+    "disabled override read failure keeps the radio off",
+    !meshRadioMayStart({ disabledLatch: false, storedEnabled: true, overrideReadFailed: true }),
+  );
   assert("disabled latch clears only after a successful disable persist", meshDisabledLatchAfterDisable(true) === false);
   assert("disabled latch stays set when disable persist fails", meshDisabledLatchAfterDisable(false) === true);
   assert("explicit enable is allowed after the latch is cleared", meshRadioMayStart({ disabledLatch: false, storedEnabled: true }));
@@ -1072,6 +1132,8 @@ function main(): void {
     "factory reset wipe deletes and verifies the pending identity wipe marker",
     chatBlockSrc.includes("PENDING_IDENTITY_WIPE_SLOT") &&
       chatBlockSrc.includes("wipePendingIdentityWipeMarker") &&
+      chatBlockSrc.includes("probeModerationTables") &&
+      chatBlockSrc.includes("probeFailed") &&
       chatBlockSrc.includes("deleteItemAsync") &&
       chatBlockSrc.includes("getItemAsync") &&
       reset.includes("await wipeNostrChatModerationLocal()"),
@@ -1095,6 +1157,16 @@ function main(): void {
   const storeFn = identity.slice(identity.indexOf("export async function storeNostrKeyPair"));
   assert("storeNostrKeyPair reads previous nsec before overwrite", storeFn.indexOf("getItemAsync") < storeFn.indexOf("setItemAsync"));
   assert("storeNostrKeyPair does not wipe before store", storeFn.indexOf("setItemAsync") < storeFn.indexOf("applyIdentityChangeAfterStore"));
+  assert(
+    "storeNostrKeyPair persists the pending wipe marker before writing a different nsec",
+    storeFn.includes("persistPendingIdentityWipeMarker") &&
+      storeFn.indexOf("persistPendingIdentityWipeMarker") < storeFn.indexOf("setItemAsync(NSEC_KEY"),
+  );
+  assert(
+    "storeNostrKeyPair does not swallow a wipe failure without a verified pending marker",
+    storeFn.includes("pendingIdentityWipeMarkerMatches") &&
+      !storeFn.includes("identity-change moderation update failed"),
+  );
   const chatBlockRead = read("app/src/chat/chatBlockRead.ts");
   assert(
     "block reads use mainnet owner key",

@@ -24,7 +24,12 @@ import {
   meshDbKeyPublishAllowed,
   meshDbKeyStillPresent,
 } from "../src/mesh/meshDbKeyFence";
-import { meshDisabledLatchAfterDisable, meshRadioMayStart } from "../src/mesh/meshDisabledLatch";
+import {
+  MESH_DISABLED_OVERRIDE_SLOT,
+  meshDisabledLatchAfterDisable,
+  meshDisabledOverridePresent,
+  meshRadioMayStart,
+} from "../src/mesh/meshDisabledLatch";
 import {
   RETENTION_MAX_AGE_MS,
   RETENTION_MAX_ROWS,
@@ -1063,6 +1068,23 @@ async function main() {
   );
   assert("disabled latch blocks start while stored enabled is still true", !meshRadioMayStart({ disabledLatch: true, storedEnabled: true }));
   assert("failed disable persist keeps the latch", meshDisabledLatchAfterDisable(false) === true);
+  assert("durable disabled override slot is mesh.enabled.disabled_override.v1", MESH_DISABLED_OVERRIDE_SLOT === "mesh.enabled.disabled_override.v1");
+  assert("durable disabled override is present only for value 1", meshDisabledOverridePresent("1") && !meshDisabledOverridePresent(null));
+  assert(
+    "durable disabled override blocks cold start even when stored enabled is true",
+    !meshRadioMayStart({ disabledLatch: false, storedEnabled: true, overridePresent: true }),
+  );
+  assert(
+    "startMeshRuntime and isMeshEnabled read the SecureStore disabled override first",
+    runtime.includes("readMeshDisabledOverride") &&
+      runtime.includes("export async function isMeshEnabled") &&
+      runtime.includes("persistMeshDisabledOverride") &&
+      runtime.includes("overrideReadFailed"),
+  );
+  assert(
+    "factory reset clears the durable mesh disabled override",
+    read("app/src/mesh/meshWipe.ts").includes("clearMeshDisabledOverride"),
+  );
   const sendFn = runtime.slice(
     runtime.indexOf("export async function sendMeshPublic"),
     runtime.indexOf("export async function setMeshChannelsVisible"),

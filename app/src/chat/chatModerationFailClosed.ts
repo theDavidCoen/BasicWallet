@@ -9,6 +9,7 @@ import {
   deleteAllNostrBlocks,
   deleteAllSeenWraps,
   readModerationOwner,
+  verifyIdentityChangeWipeOnDb,
   writeModerationOwner,
   type SqlAdapter,
 } from "./chatModerationSql";
@@ -20,20 +21,22 @@ export function pendingIdentityWipeMarkerGone(value: string | null | undefined):
 }
 
 export type ModerationWipePlan = "noop" | "wipe" | "fail";
+export type ModerationTableProbe = "present" | "absent" | "error";
 
-/** Missing DB file or missing moderation tables is a successful no-op. */
+/** Missing DB file or confirmed-absent moderation tables is a successful no-op. */
 export function planNostrModerationWipe(opts: {
   dbFileExists: boolean;
   openFailed: boolean;
   tablesPresent: boolean;
+  probeFailed?: boolean;
 }): ModerationWipePlan {
   if (!opts.dbFileExists) return "noop";
-  if (opts.openFailed) return "fail";
+  if (opts.openFailed || opts.probeFailed) return "fail";
   if (!opts.tablesPresent) return "noop";
   return "wipe";
 }
 
-export function moderationTablesPresent(db: SqlAdapter): boolean {
+export function probeModerationTables(db: SqlAdapter): ModerationTableProbe {
   try {
     const block = db.get<{ name: string }>(
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
@@ -43,10 +46,16 @@ export function moderationTablesPresent(db: SqlAdapter): boolean {
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
       ["chat_seen_wrap"],
     );
-    return !!block?.name && !!seen?.name;
+    if (block?.name && seen?.name) return "present";
+    if (!block?.name && !seen?.name) return "absent";
+    return "error";
   } catch {
-    return false;
+    return "error";
   }
+}
+
+export function moderationTablesPresent(db: SqlAdapter): boolean {
+  return probeModerationTables(db) === "present";
 }
 
 export function wipeNostrChatModerationOnDbStrict(db: SqlAdapter): void {
@@ -88,6 +97,7 @@ export function runPendingIdentityWipeOnDb(db: SqlAdapter, newPubkey: string): v
   if (!next) throw new Error("Chat identity is not ready.");
   deleteAllNostrBlocks(db);
   deleteAllSeenWraps(db);
+  verifyIdentityChangeWipeOnDb(db, { newPubkey: next, deleteAllBlocks: true });
   writeModerationOwner(db, next);
 }
 

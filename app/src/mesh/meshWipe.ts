@@ -10,6 +10,7 @@ import { closeMeshDatabase, deleteMeshDatabase, waitMeshDatabaseIdle } from "./m
 import { deleteMeshIdentitySecrets } from "./meshIdentityStore";
 import { clearMeshRuntimeMemory, stopMeshRuntime } from "./meshRuntime";
 import { setMeshEnabledFlag } from "./meshRadioMutex";
+import { clearMeshDisabledOverride } from "./meshDisabledOverrideStore";
 
 export async function wipeMeshForFactoryReset(): Promise<void> {
   await beginMeshDbWipeFence();
@@ -27,6 +28,7 @@ export async function wipeMeshForFactoryReset(): Promise<void> {
     clearMeshDbKeyCache();
     clearMeshRuntimeMemory();
     setMeshEnabledFlag(false);
+    await clearMeshDisabledOverride();
   } finally {
     endMeshDbWipeFence();
   }

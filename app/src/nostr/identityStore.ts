@@ -133,6 +133,14 @@ export async function storeNostrKeyPair(pair: NostrKeyPair): Promise<void> {
       previousPubkey = null;
     }
   }
+  const previousHex = previousPubkey;
+  const nextHex = pair.pubkey.trim().toLowerCase();
+  const needsWipe =
+    previousNsecPresent && (previousHex == null || previousHex.trim().toLowerCase() !== nextHex);
+  if (needsWipe) {
+    const { persistPendingIdentityWipeMarker } = await import("../chat/chatBlock");
+    await persistPendingIdentityWipeMarker(pair.pubkey);
+  }
   await SecureStore.setItemAsync(NSEC_KEY, pair.nsec, SECURE_OPTIONS);
   try {
     const { applyIdentityChangeAfterStore } = await import("../chat/chatBlock");
@@ -143,7 +151,11 @@ export async function storeNostrKeyPair(pair: NostrKeyPair): Promise<void> {
       storeSucceeded: true,
     });
   } catch (e) {
-    console.warn("[basic] identity-change moderation update failed", e);
+    if (!needsWipe) throw e;
+    const { pendingIdentityWipeMarkerMatches } = await import("../chat/chatBlock");
+    if (!(await pendingIdentityWipeMarkerMatches(pair.pubkey))) {
+      throw e instanceof Error ? e : new Error("Identity-change moderation wipe did not finish.");
+    }
   }
 }
 
