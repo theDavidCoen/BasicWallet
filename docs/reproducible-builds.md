@@ -118,8 +118,30 @@ Framework. `app.json` does not add `READ_MEDIA_*` or `READ_EXTERNAL_STORAGE`.
 
 ## Icon
 
-Launcher icon = hollow white Bitcoin **B** (same path as in-app `BasicLogo`),
-tilted, on pure black — **no** “asic” wordmark. Sources:
+Store-facing Android launcher, adaptive layer, monochrome, notification, and
+cold-start splash art use committed **PNG masters** (silver speech-bubble
+silhouette with hollow tilted Bitcoin **B**, on `#000000`). Regenerate only by
+byte-copying approved store masters; do not re-encode in CI.
+
+**PNG masters (ship in `app/assets/`):**
+
+| Role | Path |
+|------|------|
+| Launcher / legacy mipmap source | `app/assets/icon.png` (`1024×1024` RGB) |
+| Adaptive foreground | `app/assets/android-icon-foreground.png` (`1024×1024` RGB, 660 px safe zone) |
+| Adaptive background | `app/assets/android-icon-background.png` (unchanged; `#000000` via `app.json`) |
+| Android 13+ monochrome | `app/assets/android-icon-monochrome.png` (`1024×1024` RGBA, black silhouette) |
+| Status-bar notification small icon | `app/assets/notification-icon.png` (`96×96` RGBA white on transparent) |
+| Expo splash | `app/assets/splash.png` (`1284×1284` RGB) |
+| Per-density splash logos | `app/assets/android-splash/splashscreen_logo-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}.png` |
+
+`expo-notifications` in `app/app.json` points at `./assets/notification-icon.png`
+with `"color": "#FFFFFF"`. After `expo prebuild`, run `scripts/sync-android-icons.sh`
+(ImageMagick `magick`) to push masters into gitignored `app/android/.../res`
+(`mipmap-*/ic_launcher*.webp`, `drawable-*/splashscreen_logo.png`,
+`drawable-*/notification_icon.png` at 24–96 px).
+
+**Legacy vector sources** (kept in-tree, not used for store PNGs):
 
 - `app/assets/icon-mark.svg`
 - `app/assets/android-icon-foreground-mark.svg`
