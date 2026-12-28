@@ -1,7 +1,11 @@
 /** Private mesh DM rows in basic-mesh.db. Public 7-day retention does not apply. */
 
 import { openMeshDatabase } from "./meshDb";
-import { meshSplitReceiptComplete } from "./meshDmSplit";
+import {
+  meshOutboundSplitDelivered,
+  meshOutboundSplitReceiptComplete,
+  meshSplitReceiptComplete,
+} from "./meshDmSplit";
 import { readMeshSetting, writeMeshSetting } from "./meshStore";
 
 export const MESH_DM_ROW_CAP = 2000;
@@ -23,6 +27,7 @@ export type MeshDmMessage = {
   asset: string | null;
   pay_to_json: string | null;
   rail: string | null;
+  split_part_count?: number;
 };
 
 export type MeshDmDisplay = MeshDmMessage & {
@@ -87,8 +92,8 @@ export async function insertMeshDmMessage(row: MeshDmMessage): Promise<boolean> 
   db.runSync(
     `INSERT INTO mesh_dm_message
       (id, peer_id_hex, wire_id, base_id, part_index, kind, direction, body, status, timestamp_ms,
-       request_id, payment_id, amount_sats, asset, pay_to_json, rail)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       request_id, payment_id, amount_sats, asset, pay_to_json, rail, split_part_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       row.id,
       row.peer_id_hex,
@@ -106,6 +111,7 @@ export async function insertMeshDmMessage(row: MeshDmMessage): Promise<boolean> 
       row.asset,
       row.pay_to_json,
       row.rail,
+      row.split_part_count && row.split_part_count > 0 ? row.split_part_count : 1,
     ],
   );
   await enforceMeshDmCap();
@@ -169,8 +175,14 @@ export async function listMeshDmDisplay(peerIdHex: string): Promise<MeshDmDispla
       ...head,
       displayBody: contiguous ? parts.map((part) => part.body ?? "").join("") : head.body ?? "",
       pendingParts: !contiguous,
-      delivered: meshSplitReceiptComplete(parts, receipts, "delivered"),
-      read: meshSplitReceiptComplete(parts, receipts, "read"),
+      delivered:
+        head.direction === "out" && (head.split_part_count ?? 1) > 1
+          ? meshOutboundSplitDelivered(head.wire_id, head.split_part_count ?? 1, receipts)
+          : meshSplitReceiptComplete(parts, receipts, "delivered"),
+      read:
+        head.direction === "out" && (head.split_part_count ?? 1) > 1
+          ? meshOutboundSplitReceiptComplete(head.wire_id, head.split_part_count ?? 1, receipts, "read")
+          : meshSplitReceiptComplete(parts, receipts, "read"),
     });
   }
   return out;
@@ -244,19 +256,21 @@ export async function listPendingOutboundMeshDm(): Promise<MeshDmMessage[]> {
 
 export async function listRetryableOutboundMeshDm(): Promise<MeshDmMessage[]> {
   const db = await openMeshDatabase();
-  return db.getAllSync<MeshDmMessage>(
+  const rows = db.getAllSync<MeshDmMessage>(
     `SELECT m.* FROM mesh_dm_message m
      WHERE m.direction = 'out'
        AND m.kind IN ('text', 'pay', 'file')
        AND m.status IN ('pending', 'sent')
-       AND NOT EXISTS (
-         SELECT 1 FROM mesh_dm_receipt r
-         WHERE r.peer_id_hex = m.peer_id_hex
-           AND r.message_id = m.wire_id
-           AND r.kind = 'delivered'
-       )
      ORDER BY m.timestamp_ms ASC`,
   );
+  const receipts = db.getAllSync<{ peer_id_hex: string; message_id: string; kind: string }>(
+    "SELECT peer_id_hex, message_id, kind FROM mesh_dm_receipt WHERE kind = 'delivered'",
+  );
+  return rows.filter((row) => {
+    const partCount = row.split_part_count && row.split_part_count > 0 ? row.split_part_count : 1;
+    const peerReceipts = receipts.filter((receipt) => receipt.peer_id_hex === row.peer_id_hex);
+    return !meshOutboundSplitDelivered(row.wire_id, partCount, peerReceipts);
+  });
 }
 
 export async function markOutboundMeshDmPending(): Promise<void> {

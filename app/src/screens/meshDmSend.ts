@@ -9,8 +9,16 @@ import {
   updateMeshDmMessage,
 } from "../mesh/meshDmStore";
 import { meshMessageIdOk, meshPeerIdOk, sanitizeChatFileName, sanitizeChatMime } from "../mesh/meshFileSanitize";
+import { meshLegacySplitPartCount } from "../mesh/meshDmSplit";
+import { getMeshRuntimeSnapshot } from "../mesh/meshRuntime";
 import { evaluateMeshPayGate } from "./meshPayEligibility";
 import { isChatEnvelopeJson } from "../chat/chatEnvelope";
+
+function meshPeerSendsExtendedDm(peerIdHex: string, npubHex: string | null): boolean {
+  if ((npubHex ?? "").trim()) return true;
+  const peer = getMeshRuntimeSnapshot().peers.find((row) => row.peerIdHex === peerIdHex);
+  return !!peer && (peer.badge === "sonar" || !!(peer.npubHex ?? "").trim());
+}
 
 export function newMeshMessageId(): string {
   return `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
@@ -48,6 +56,7 @@ export async function sendMeshDmText(
     asset: null,
     pay_to_json: null,
     rail: null,
+    split_part_count: meshPeerSendsExtendedDm(peer, npubHex) ? 1 : meshLegacySplitPartCount(text),
   });
   const mod = meshNativeModule();
   if (!mod?.sendPrivateText) {
@@ -100,6 +109,7 @@ export async function sendMeshDmFile(opts: {
     asset: null,
     pay_to_json: null,
     rail: null,
+    split_part_count: 1,
   });
   await insertMeshMedia({
     message_id: messageId,

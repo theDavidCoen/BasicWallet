@@ -32,7 +32,6 @@ impl Engine {
 
     pub fn reset_peer_session(&mut self, peer: [u8; 8]) -> Vec<Action> {
         self.drop_peer_session(&peer, "reset");
-        self.no_session_drops.remove(&peer);
         vec![Action::Session {
             peer_id_hex: hex::encode(peer),
             up: false,
@@ -42,7 +41,6 @@ impl Engine {
     pub fn drop_sessions(&mut self) -> Vec<Action> {
         self.noise.drop_all();
         self.queued_private_text.clear();
-        self.no_session_drops.clear();
         let ids: Vec<String> = self.transfers.keys().cloned().collect();
         let mut actions = Vec::new();
         for id in ids {
@@ -94,6 +92,11 @@ impl Engine {
         if let Some(session) = self.noise.sessions.get_mut(&peer) {
             session.nonce_override = Some(MAX_NONCE + 1);
         }
+    }
+
+    /// Host-test hook: drop the live session while leaving proven peer state.
+    pub fn forget_session_keep_proven_for_test(&mut self, peer: [u8; 8]) {
+        self.noise.sessions.remove(&peer);
     }
 
     pub fn session_in_flight(&self, peer: [u8; 8]) -> bool {
@@ -430,7 +433,7 @@ impl Engine {
             }];
         }
         if !self.noise.sessions.contains_key(&peer) {
-            return self.recover_missing_session(peer);
+            return self.recover_missing_session(peer, now_ms);
         }
         let plain = {
             let session = self.noise.sessions.get_mut(&peer).unwrap();
@@ -482,26 +485,21 @@ impl Engine {
 
     fn drop_peer_session(&mut self, peer: &[u8; 8], _reason: &str) {
         self.noise.drop_peer(peer);
-        self.no_session_drops.remove(peer);
     }
 
-    fn recover_missing_session(&mut self, peer: [u8; 8]) -> Vec<Action> {
-        let count = self.no_session_drops.entry(peer).or_insert(0);
-        *count = count.saturating_add(1);
-        let mut actions = vec![Action::Drop {
-            reason: "no session".into(),
-        }];
-        if *count >= NO_SESSION_RESET_AFTER {
-            self.noise.handshakes.remove(&peer);
-            self.noise.sessions.remove(&peer);
-            self.noise.proven.remove(&peer);
-            self.no_session_drops.remove(&peer);
-            actions.push(Action::Session {
-                peer_id_hex: hex::encode(peer),
-                up: false,
-            });
+    fn recover_missing_session(&mut self, peer: [u8; 8], now_ms: u64) -> Vec<Action> {
+        // 0x11 frames are unsigned. Never tear down handshakes or proven state
+        // from an unauthenticated no-session drop.
+        if self.noise.handshakes.get(&peer).is_some_and(|slot| {
+            slot.phase == HandshakePhase::SentM2
+                && now_ms.saturating_sub(slot.last_tx_ms) >= HANDSHAKE_RETRY_MS
+                && !slot.last_payload.is_empty()
+        }) {
+            let _ = self.retransmit_handshake_payload(peer, now_ms);
         }
-        actions
+        vec![Action::Drop {
+            reason: "no session".into(),
+        }]
     }
 
     fn retransmit_handshake_payload(&mut self, peer: [u8; 8], now_ms: u64) -> Vec<Action> {
@@ -705,7 +703,6 @@ impl Engine {
             },
         );
         let _ = self.send_local_peer_state(peer, now_ms);
-        self.no_session_drops.remove(&peer);
         self.flush_queued_private_text(peer, now_ms);
         self.advance_pending_files(now_ms);
         vec![Action::Session {

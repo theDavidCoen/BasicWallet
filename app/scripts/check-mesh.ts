@@ -1495,6 +1495,21 @@ async function main() {
         "delivered",
       ),
   );
+  assert(
+    "legacy split part count matches 255-byte UTF-8 chunks",
+    split.meshLegacySplitPartCount("a".repeat(255)) === 1 &&
+      split.meshLegacySplitPartCount("a".repeat(256)) === 2 &&
+      split.meshLegacySplitPartCount("a".repeat(300)) >= 2,
+  );
+  assert(
+    "outbound split retry stays open until every split wire id is delivered",
+    split.meshSplitWireIds("id", 2).join(",") === "id,id#2" &&
+      !split.meshOutboundSplitDelivered("id", 2, [{ message_id: "id", kind: "delivered" }]) &&
+      split.meshOutboundSplitDelivered("id", 2, [
+        { message_id: "id", kind: "delivered" },
+        { message_id: "id#2", kind: "delivered" },
+      ]),
+  );
   const settleSrc = read("app/src/screens/meshPaySettle.ts");
   assert("Arkade settle passes onLateSuccess", settleSrc.includes("onLateSuccess"));
   assert(
@@ -1524,6 +1539,46 @@ async function main() {
   assert(
     "retryable outbound mesh DMs include sent rows without a delivered receipt",
     storeSrc.includes("listRetryableOutboundMeshDm") && storeSrc.includes("mesh_dm_receipt"),
+  );
+  assert(
+    "retryable outbound split DMs wait for every split wire id delivered receipt",
+    storeSrc.includes("split_part_count") &&
+      storeSrc.includes("meshOutboundSplitDelivered") &&
+      storeSrc.includes("listRetryableOutboundMeshDm"),
+  );
+  const sendSrc = read("app/src/screens/meshDmSend.ts");
+  const meshDbSrc = read("app/src/mesh/meshDb.ts");
+  assert(
+    "outbound mesh DM send persists expected split part count",
+    sendSrc.includes("split_part_count") && sendSrc.includes("meshLegacySplitPartCount"),
+  );
+  assert(
+    "mesh DM schema persists split_part_count for existing databases",
+    meshDbSrc.includes("split_part_count") && meshDbSrc.includes("ALTER TABLE mesh_dm_message"),
+  );
+  const inboundDmFn = runtimeSrc.slice(
+    runtimeSrc.indexOf("async function handleInboundDm"),
+    runtimeSrc.indexOf("async function handleInboundFile"),
+  );
+  const inboundFileFn = runtimeSrc.slice(
+    runtimeSrc.indexOf("async function handleInboundFile"),
+    runtimeSrc.indexOf("function retryBackoffMs"),
+  );
+  assert(
+    "duplicate inbound DM text re-sends delivered and focused read receipts",
+    inboundDmFn.includes("if (!inserted)") &&
+      inboundDmFn.includes("sendDeliveredIfAllowed") &&
+      inboundDmFn.includes("sendMeshReadIfAllowed") &&
+      !/if \(!inserted\) return;/.test(inboundDmFn),
+  );
+  assert(
+    "duplicate inbound DM file re-sends delivered and focused read receipts",
+    inboundFileFn.includes("if (!inserted)") &&
+      inboundFileFn.includes("sendDeliveredIfAllowed") &&
+      inboundFileFn.includes("sendMeshReadIfAllowed") &&
+      !/if \(!inserted\) \{\s*await deleteMeshMediaFile\(copied\.path\);\s*destPath = null;\s*await discardInboundCache\(ev\.path\);\s*return;/.test(
+        inboundFileFn,
+      ),
   );
   const meshPayGate = await import("../src/mesh/meshPayGate");
   const { meshPeerDisplayBadge } = meshPayGate;

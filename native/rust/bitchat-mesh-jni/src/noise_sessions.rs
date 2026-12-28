@@ -12,7 +12,6 @@ pub const HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
 pub const HANDSHAKE_RETRY_MS: u64 = 2_500;
 pub const SESSION_IDLE_EVICT_MS: u64 = 60_000;
 pub const QUEUED_PRIVATE_TEXT_CAP: usize = 32;
-pub const NO_SESSION_RESET_AFTER: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandshakePhase {

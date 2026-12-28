@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS mesh_dm_message (
   asset TEXT,
   pay_to_json TEXT,
   rail TEXT,
+  split_part_count INTEGER NOT NULL DEFAULT 1,
   UNIQUE (peer_id_hex, wire_id)
 );
 CREATE TABLE IF NOT EXISTS mesh_dm_receipt (
@@ -155,6 +156,12 @@ function closeQuiet(db: MeshSqliteDb): void {
   }
 }
 
+function ensureMeshDmSplitPartCount(db: MeshSqliteDb): void {
+  const cols = db.getAllSync<{ name: string }>("PRAGMA table_info(mesh_dm_message)");
+  if (cols.some((col) => col.name === "split_part_count")) return;
+  db.execSync("ALTER TABLE mesh_dm_message ADD COLUMN split_part_count INTEGER NOT NULL DEFAULT 1");
+}
+
 function openWithKey(keyHex: string, useNewConnection: boolean): MeshSqliteDb {
   const db = sqlite().openDatabaseSync(
     MESH_DB_NAME,
@@ -167,6 +174,7 @@ function openWithKey(keyHex: string, useNewConnection: boolean): MeshSqliteDb {
     db.execSync("CREATE TABLE IF NOT EXISTS __mesh_cipher_probe (i INTEGER PRIMARY KEY);");
     db.execSync("INSERT OR IGNORE INTO __mesh_cipher_probe (i) VALUES (1);");
     db.execSync(SCHEMA);
+    ensureMeshDmSplitPartCount(db);
     return db;
   } catch (error) {
     closeQuiet(db);

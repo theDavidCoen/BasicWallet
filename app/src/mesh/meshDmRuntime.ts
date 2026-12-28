@@ -170,7 +170,13 @@ async function handleInboundDm(ev: {
       pay_to_json: null,
       rail: null,
     });
-    if (!inserted) return;
+    if (!inserted) {
+      await sendDeliveredIfAllowed(peerIdHex, messageId);
+      if (focusedPeerId === peerIdHex && meshLockLatch.isUnlocked()) {
+        await sendMeshReadIfAllowed(peerIdHex, messageId);
+      }
+      return;
+    }
     const { classifyInboundMeshDmText } = await import("../screens/meshDmIngest");
     await classifyInboundMeshDmText(peerIdHex, messageId, ev.text);
     await bumpMeshDmUnread(peerIdHex);
@@ -239,6 +245,10 @@ async function handleInboundFile(ev: {
       await deleteMeshMediaFile(copied.path);
       destPath = null;
       await discardInboundCache(ev.path);
+      await sendDeliveredIfAllowed(peerIdHex, messageId);
+      if (focusedPeerId === peerIdHex && meshLockLatch.isUnlocked()) {
+        await sendMeshReadIfAllowed(peerIdHex, messageId);
+      }
       return;
     }
     try {
