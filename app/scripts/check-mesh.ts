@@ -2086,7 +2086,17 @@ async function main() {
       dropLinkIdFn.includes("fromOsDisconnect") &&
       dropLinkIdFn.includes("!fromOsDisconnect") &&
       serverDisconnectFn.includes("fromOsDisconnect = true") &&
-      radioKt.includes("peripheralDisconnectExpected.remove"),
+      radioKt.includes("peripheralPendingOsDisconnects") &&
+      !radioKt.includes("peripheralDisconnectExpected"),
+  );
+  assert(
+    "proactive peripheral drop increments pending OS disconnects until stop",
+    dropLinkIdFn.includes("peripheralPendingOsDisconnects") &&
+      dropLinkIdFn.includes("!fromOsDisconnect") &&
+      serverDisconnectFn.includes("peripheralPendingOsDisconnects") &&
+      !peripheralConnectedFn.includes("peripheralPendingOsDisconnects") &&
+      !peripheralSubscribedFn.includes("peripheralPendingOsDisconnects") &&
+      radioStopFn.includes("peripheralPendingOsDisconnects.clear"),
   );
   assert(
     "Chats tab surfaces a Nostr transport tag without editing PayHubScreen",
@@ -2317,6 +2327,19 @@ async function main() {
       assert(
         "peripheral OS disconnect reconnect then second disconnect frees the slot",
         firstDropped && peri.live("p:ff") == null && peri.slotCount() === 0 && peri.nativeReadyCount() === 0,
+      );
+      const late = new MeshLinkGuardSim();
+      const late1 = late.addLink("p:gg", false);
+      late.markReady(late1);
+      late.dropLinkInstance(late1);
+      const late2 = late.addLink("p:gg", false);
+      late.markReady(late2);
+      late.onOsPeripheralDisconnected("gg");
+      const survived = late.live("p:gg") === late2 && late.slotCount() === 1 && late.nativeReadyCount() === 1;
+      late.onOsPeripheralDisconnected("gg");
+      assert(
+        "late OS disconnect after proactive drop keeps replacement then real disconnect drops it",
+        survived && late.live("p:gg") == null && late.slotCount() === 0 && late.nativeReadyCount() === 0,
       );
     }
   } else {
