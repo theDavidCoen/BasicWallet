@@ -1677,8 +1677,30 @@ async function main() {
   );
   assert(
     "radio discards write callbacks from a closed or replaced GATT link",
-    radioKt.includes("links[link.id]?.gatt !== gatt") &&
-      radioKt.includes("if (!links.containsKey(id)) return@post"),
+    radioKt.includes("links[link.id]?.gatt !== gatt"),
+  );
+  assert(
+    "peripheral notify completion is bound to the MeshLink that started the notify",
+    radioKt.includes("peripheralNotifyOwner") &&
+      radioKt.includes("current !== owner") &&
+      !radioKt.includes("if (!links.containsKey(id)) return@post"),
+  );
+  assert(
+    "peripheral timeout tracks the address until the stale notify drains",
+    radioKt.includes("peripheralNotifyDrain") &&
+      radioKt.includes("beginPeripheralNotifyDrain") &&
+      radioKt.includes("cancelConnection"),
+  );
+  assert(
+    "reconnected peripheral TX waits while a stale notify is draining",
+    radioKt.includes("peripheralNotifyDrain.containsKey") &&
+      radioKt.includes("peripheral wait stale notify"),
+  );
+  assert(
+    "peripheral notify drain ends on callback, disconnect, or a bounded safety timeout",
+    radioKt.includes("finishPeripheralNotifyDrain") &&
+      radioKt.includes("onPeripheralNotifyDisconnected") &&
+      radioKt.includes("PERIPHERAL_NOTIFY_DRAIN_MS"),
   );
   const bufferFn = radioKt.slice(
     radioKt.indexOf("private fun bufferUntilReady"),
@@ -1695,6 +1717,11 @@ async function main() {
     (radioStopFn.includes("clearPendingUntilReady") || radioStopFn.includes("pendingUntilReady.clear")) &&
       (radioPauseFn.includes("clearPendingUntilReady") || radioPauseFn.includes("pendingUntilReady.clear")) &&
       radioKt.includes("failPendingTransfer"),
+  );
+  assert(
+    "stop and pause clear peripheral notify drain state",
+    radioStopFn.includes("clearPeripheralNotifyDrain") &&
+      radioPauseFn.includes("clearPeripheralNotifyDrain"),
   );
   const cancelJni = read("native/rust/bitchat-mesh-jni/src/lib.rs");
   const cancelFn = cancelJni.slice(
