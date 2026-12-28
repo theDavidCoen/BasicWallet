@@ -44,6 +44,9 @@ import { ContactEditScreen } from "../screens/ContactEditScreen";
 import { ContactShareOfferScreen } from "../screens/ContactShareOfferScreen";
 import { ChatThreadScreen } from "../screens/ChatThreadScreen";
 import { MeshBluetoothChatScreen } from "../screens/MeshBluetoothChatScreen";
+import { MeshDmThreadScreen } from "../screens/MeshDmThreadScreen";
+import { MeshDmAmountScreen } from "../screens/MeshDmAmountScreen";
+import { consumePendingMeshDmOpen, setMeshDmOpenHandler } from "../mesh/meshDmRuntime";
 import { BlockedSendersScreen } from "../screens/BlockedSendersScreen";
 import { ChatAmountScreen } from "../screens/ChatAmountScreen";
 import { ExportNsecWarningScreen } from "../screens/ExportNsecWarningScreen";
@@ -106,6 +109,15 @@ export function RootNavigator() {
   useEffect(() => {
     if (!ready || !navMounted) return;
     return bindPushNotificationListeners(navigationRef);
+  }, [ready, navMounted, navigationRef]);
+
+  useEffect(() => {
+    if (!ready || !navMounted) return;
+    setMeshDmOpenHandler((peerIdHex) => {
+      navigationRef.navigate("MeshDmThread", { peerIdHex });
+    });
+    void consumePendingMeshDmOpen();
+    return () => setMeshDmOpenHandler(null);
   }, [ready, navMounted, navigationRef]);
 
   if (!ready) {
@@ -192,6 +204,8 @@ export function RootNavigator() {
               component={MeshBluetoothChatScreen}
               options={{ animation: "slide_from_right" }}
             />
+            <Stack.Screen name="MeshDmThread" component={MeshDmThreadScreen} />
+            <Stack.Screen name="MeshDmAmount" component={MeshDmAmountScreen} />
             <Stack.Screen name="BlockedSenders" component={BlockedSendersScreen} />
             <Stack.Screen name="ChatAmount" component={ChatAmountScreen} />
             <Stack.Screen name="ExportNsecWarning" component={ExportNsecWarningScreen} />

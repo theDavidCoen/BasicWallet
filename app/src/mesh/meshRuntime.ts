@@ -7,6 +7,9 @@ import { AppState, PermissionsAndroid, Platform } from "react-native";
 import { readNostrProfile, readPublicIdentity } from "../nostr/identityStore";
 import { ensureBlePermissions } from "../pair/pairBleTransport";
 import { subscribeAppUnlocked } from "../security/appLockEvents";
+import { startMeshLockLatch } from "./meshLockLatch";
+import { pushMeshBlockUnion } from "./meshBlockUnion";
+import { flushPendingMeshDm, markMeshDmPendingOnPause, startMeshDmRuntime } from "./meshDmRuntime";
 import { keepMeshMessagesAfterInboundPersistFailure } from "./meshChatFailClosed";
 import { meshDisablePersistOutcome, meshRadioMayStart } from "./meshDisabledLatch";
 import {
@@ -46,6 +49,7 @@ export type MeshPeerRow = {
   badge: "bitchat" | "sonar";
   npubHex: string | null;
   lastSeenMs: number;
+  rssi?: number | null;
 };
 
 export type MeshRuntimeStatus =
@@ -221,7 +225,10 @@ function attachEvents(): void {
         originateCapBytes?: number;
         readyLinkCount?: number;
       }) => {
-        if (ev?.pausedForPair || ev?.radio === "paused") status = "paused";
+        if (ev?.pausedForPair || ev?.radio === "paused") {
+          status = "paused";
+          void markMeshDmPendingOnPause();
+        }
         else if (ev?.radio === "active") status = "active";
         else if (ev?.radio === "starting") status = "starting";
         else if (ev?.radio === "off" && enabled) status = status === "starting" ? "starting" : status;
@@ -244,6 +251,7 @@ function attachEvents(): void {
         npubHex?: string | null;
         signingPubHex?: string;
         noisePubHex?: string;
+        rssi?: number;
       }) => {
         if (!ev?.peerIdHex) return;
         if (
@@ -258,12 +266,14 @@ function attachEvents(): void {
         ) {
           return;
         }
+        const previous = peers.find((p) => p.peerIdHex === ev.peerIdHex);
         const row: MeshPeerRow = {
           peerIdHex: ev.peerIdHex,
           nickname: ev.nickname ?? "",
           badge: ev.badge === "sonar" ? "sonar" : "bitchat",
           npubHex: ev.npubHex ?? null,
           lastSeenMs: Date.now(),
+          rssi: typeof ev.rssi === "number" ? ev.rssi : (previous?.rssi ?? null),
         };
         peers = [...peers.filter((p) => p.peerIdHex !== row.peerIdHex), row];
         void upsertTofuPin(
@@ -275,8 +285,27 @@ function attachEvents(): void {
           },
           Date.now(),
         );
-        if (row.npubHex) void upsertNpubLink(row.peerIdHex, row.npubHex, Date.now());
+        if (row.npubHex) {
+          void upsertNpubLink(row.peerIdHex, row.npubHex, Date.now()).then(() => pushMeshBlockUnion());
+        }
+        void flushPendingMeshDm(peers.map((p) => p.peerIdHex));
         notify();
+      },
+    ),
+  );
+  eventSubs.push(
+    emitter.addListener(
+      "BasicBitchatMesh_onPeerRssi",
+      (ev: { peerIdHex?: string; rssi?: number }) => {
+        const id = (ev.peerIdHex ?? "").trim().toLowerCase();
+        if (!id || typeof ev.rssi !== "number") return;
+        let changed = false;
+        peers = peers.map((row) => {
+          if (row.peerIdHex.toLowerCase() !== id) return row;
+          changed = true;
+          return { ...row, rssi: ev.rssi, lastSeenMs: Date.now() };
+        });
+        if (changed) notify();
       },
     ),
   );
@@ -343,6 +372,8 @@ function startMaintainTimer(): void {
     expirePeers(Date.now());
     void refreshNativeStatus();
     void applyCachedNpub();
+    void pushMeshBlockUnion();
+    void flushPendingMeshDm(peers.map((p) => p.peerIdHex));
   }, 8_000);
 }
 
@@ -389,6 +420,7 @@ export async function isMeshEnabled(): Promise<boolean> {
 }
 
 export async function startMeshRuntime(): Promise<void> {
+  startMeshLockLatch();
   if (started) return;
   started = true;
   ensureUnlockSubscription();
@@ -491,6 +523,7 @@ async function enableMeshInternal(): Promise<void> {
   status = "starting";
   notify();
   attachEvents();
+  startMeshDmRuntime();
   try {
     if (!meshNativePresent()) {
       status = "nativeMissing";
@@ -521,7 +554,11 @@ async function enableMeshInternal(): Promise<void> {
         ),
     );
     const tofuPinsJson = JSON.stringify(
-      pins.map((p) => ({ peerIdHex: p.peer_id_hex, signingPubHex: p.signing_pub_hex })),
+      pins.map((p) => ({
+        peerIdHex: p.peer_id_hex,
+        signingPubHex: p.signing_pub_hex,
+        noisePubHex: p.noise_pub_hex,
+      })),
     );
     const handoff = await readMeshSecretsForHandoff();
     const mod = meshNativeModule();
@@ -536,12 +573,36 @@ async function enableMeshInternal(): Promise<void> {
         deferMeshStartForPair();
         return;
       }
+      startMeshDmRuntime();
+      let blockedPeersJson = "[]";
+      let blockListLoaded = "0";
+      try {
+        const { listBlockedMeshPeers } = await import("./meshStore");
+        const { listMeshNpubLinks } = await import("./meshDmStore");
+        const { unionMeshAndNostrBlocks } = await import("./meshBlockUnion");
+        const { isNostrPeerBlocked } = await import("../chat/chatBlockRead");
+        const meshBlocked = await listBlockedMeshPeers();
+        const links = await listMeshNpubLinks();
+        blockedPeersJson = JSON.stringify(
+          unionMeshAndNostrBlocks(
+            meshBlocked.map((row) => row.peer_id_hex),
+            links.map((row) => ({ peerIdHex: row.peer_id_hex, npubHex: row.npub_hex })),
+            (npub) => isNostrPeerBlocked(npub),
+          ),
+        );
+        blockListLoaded = "1";
+      } catch {
+        blockedPeersJson = "[]";
+        blockListLoaded = "0";
+      }
       const startedNative = await mod.start({
         noiseSecretHex: handoff.noiseSecretHex,
         ed25519SeedHex: handoff.ed25519SeedHex,
         nickname: await provisionalNickname(),
         nostrPubHex: cachedNostrPubHex ?? "",
         tofuPinsJson,
+        blockedPeersJson,
+        blockListLoaded,
         fgsChannel: fgsCopy.channel,
         fgsTitle: fgsCopy.title,
         fgsBody: fgsCopy.body,
@@ -557,6 +618,7 @@ async function enableMeshInternal(): Promise<void> {
       if (localSelf.noisePubHex) await writeMeshSetting("noisePub", localSelf.noisePubHex);
       if (localSelf.signingPubHex) await writeMeshSetting("signingPub", localSelf.signingPubHex);
       await purgeLocalSelfPins();
+      await pushMeshBlockUnion();
       nickname = await resolveNickname(peerIdHex);
       await mod.setNickname(nickname);
       if (!appStateSub) {
@@ -621,6 +683,7 @@ export async function setMeshEnabled(next: boolean): Promise<void> {
     }
     return;
   }
+  startMeshLockLatch();
   await writeMeshEnabled(true);
   await clearMeshDisabledOverride();
   disabledLatch = false;

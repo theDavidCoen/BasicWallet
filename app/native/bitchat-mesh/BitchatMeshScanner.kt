@@ -11,7 +11,7 @@ import android.os.ParcelUuid
 
 class BitchatMeshScanner(
   private val adapter: BluetoothAdapter,
-  private val onDevice: (BluetoothDevice, ByteArray?) -> Unit,
+  private val onDevice: (BluetoothDevice, ByteArray?, Int) -> Unit,
   private val onError: (Int) -> Unit,
 ) {
   private var scanning = false
@@ -54,7 +54,7 @@ class BitchatMeshScanner(
           val device = result.device ?: return
           val data = result.scanRecord?.getServiceData(ParcelUuid(BitchatMeshUuids.SERVICE))
           val hint = if (data != null && data.size >= 8) data.copyOf(8) else null
-          onDevice(device, hint)
+          onDevice(device, hint, result.rssi)
         } catch (_: Exception) {
         }
       }

@@ -81,6 +81,8 @@ export function BlockedSendersScreen() {
             try {
               if (row.kind === "nostr") await unblockNostrPeer(row.peerPubkey);
               else await unblockMeshPeer(row.peerIdHex);
+              const { pushMeshBlockUnion } = await import("../mesh/meshBlockUnion");
+              await pushMeshBlockUnion();
               pulseConfirmSuccess();
               await reload();
             } catch {

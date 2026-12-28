@@ -10,8 +10,8 @@ import {
   View,
 } from "react-native";
 import { ScreenChrome } from "../components/ScreenChrome";
+import { MeshRadar } from "../components/mesh/MeshRadar";
 import { Button, ScreenTitle, TextField } from "../components/ui";
-import { npubEncode } from "nostr-tools/nip19";
 import { useI18n } from "../i18n";
 import {
   getMeshRuntimeSnapshot,
@@ -22,16 +22,12 @@ import {
   subscribeMeshRuntime,
   type MeshRuntimeStatus,
 } from "../mesh/meshRuntime";
+import { meshPeerDisplayBadge } from "../mesh/meshPayGate";
+import { meshPeerLabel } from "../mesh/meshPeerLabel";
+import { rssiBars } from "../mesh/meshRadarLayout";
+import { evaluateMeshBasicProof } from "./meshPayEligibility";
 import type { RootNav } from "../navigation/types";
 import { fonts } from "../theme/typography";
-
-function displayNpub(npubHex: string): string {
-  try {
-    return npubEncode(npubHex);
-  } catch {
-    return npubHex;
-  }
-}
 
 function statusKey(status: MeshRuntimeStatus): string {
   switch (status) {
@@ -66,6 +62,11 @@ export function ChannelsMeshScreen() {
   const mountedRef = useRef(true);
   const [busy, setBusy] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
+  const [basicProofs, setBasicProofs] = useState<Record<string, boolean>>({});
+  const peerProofKey = snap.peers
+    .map((peer) => `${peer.peerIdHex}:${peer.npubHex ?? ""}`)
+    .sort()
+    .join("|");
 
   useEffect(() => () => {
     mountedRef.current = false;
@@ -78,12 +79,30 @@ export function ChannelsMeshScreen() {
       body: t("chat.meshFgsBody"),
       pausedPair: t("chat.meshFgsPausedPair"),
     });
-    return subscribeMeshRuntime(() => {
+    const unsubRuntime = subscribeMeshRuntime(() => {
       const next = getMeshRuntimeSnapshot();
       setSnap(next);
       setNickDraft((prev) => (prev ? prev : next.nickname));
     });
+    return () => {
+      unsubRuntime();
+    };
   }, [t]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const next: Record<string, boolean> = {};
+      for (const peer of snap.peers) {
+        const proof = await evaluateMeshBasicProof(peer.peerIdHex, peer.npubHex);
+        next[peer.peerIdHex] = proof.basicProof;
+      }
+      if (!cancelled) setBasicProofs(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [peerProofKey]);
 
   useFocusEffect(
     useCallback(() => {
@@ -160,29 +179,50 @@ export function ChannelsMeshScreen() {
     navigation.navigate("MeshBluetoothChat", { returnTo: "channels" });
   }
 
+  function badgeLabel(peer: (typeof snap.peers)[number]): string {
+    const badge = meshPeerDisplayBadge({
+      basicProof: !!basicProofs[peer.peerIdHex],
+      sonarVerified: peer.badge === "sonar" || !!peer.npubHex,
+    });
+    if (badge === "basic") return t("chat.meshBadgeBasic");
+    if (badge === "sonar") return t("chat.meshBadgeSonar");
+    if (peer.badge === "bitchat" || peer.badge === "sonar") return t("chat.meshBadgeBitchat");
+    return t("chat.meshBadgeBle");
+  }
+
+  const radarActive = snap.enabled;
+  const radarEmpty = snap.enabled ? t("chat.meshRadarEmpty") : t("chat.meshRadarOff");
+  const radarPeers = snap.peers.map((peer) => ({
+    peerIdHex: peer.peerIdHex,
+    nickname: meshPeerLabel(peer.peerIdHex, peer.nickname),
+    badgeLabel: badgeLabel(peer),
+    rssi: peer.rssi ?? null,
+  }));
+
   return (
     <ScreenChrome logoScale={0.77} embedInTabShell>
       <ScreenTitle>{t("chat.channelsTitle")}</ScreenTitle>
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        <View style={styles.card}>
-          <Text style={styles.title}>{t("chat.channelsComingSoonTitle")}</Text>
-          <Text style={styles.body}>{t("chat.channelsComingSoonBody")}</Text>
-          <View style={styles.row}>
-            <Text style={styles.label}>{snap.enabled ? t("chat.meshDisable") : t("chat.meshEnable")}</Text>
-            <Switch
-              value={snap.enabled}
-              onValueChange={(v) => void onToggle(v)}
-              disabled={busy}
-            />
-          </View>
-          <View style={styles.statusRow}>
+        <View style={styles.statusBar}>
+          <View style={styles.statusMain}>
             <View style={[styles.statusDot, snap.status === "active" && styles.statusDotOn]} />
-            <Text style={styles.statusText}>{t(statusKey(snap.status))}</Text>
+            <View style={styles.statusCopy}>
+              <Text style={styles.statusText}>{t(statusKey(snap.status))}</Text>
+              <Text style={styles.statusMeta}>
+                {snap.peers.length} · {snap.nickname || t("chat.meshNicknameLabel")}
+              </Text>
+            </View>
           </View>
-          {toggleError ? <Text style={styles.error}>{toggleError}</Text> : null}
+          <Switch
+            value={snap.enabled}
+            onValueChange={(v) => void onToggle(v)}
+            disabled={busy}
+            accessibilityLabel={snap.enabled ? t("chat.meshDisable") : t("chat.meshEnable")}
+          />
         </View>
+        {toggleError ? <Text style={styles.error}>{toggleError}</Text> : null}
 
-        <View style={styles.card}>
+        <View style={styles.nickRow}>
           <Text style={styles.label}>{t("chat.meshNicknameLabel")}</Text>
           <TextField
             value={nickDraft}
@@ -202,30 +242,42 @@ export function ChannelsMeshScreen() {
           </Button>
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.title}>{t("chat.meshRadarTitle")}</Text>
+        <Text style={styles.sectionTitle}>{t("chat.meshRadarTitle")}</Text>
+        <MeshRadar
+          peers={radarPeers}
+          active={radarActive}
+          emptyLabel={radarEmpty}
+          onPeerPress={(peerIdHex) => navigation.navigate("MeshDmThread", { peerIdHex })}
+        />
+        <View
+          style={styles.chipWrap}
+          accessibilityRole="list"
+          accessibilityLabel={t("chat.meshRadarSweepA11y")}
+        >
           {snap.peers.length === 0 ? (
-            <Text style={styles.body}>{t("chat.meshRadarEmpty")}</Text>
+            <Text style={styles.body}>
+              {radarEmpty}
+            </Text>
           ) : (
             snap.peers.map((peer) => (
-              <View key={peer.peerIdHex} style={styles.peerRow}>
-                <Text style={styles.peerName}>{peer.nickname || peer.peerIdHex}</Text>
-                <Text style={styles.peerMeta}>
-                  {t("chat.meshPeerIdLabel")} {peer.peerIdHex}
+              <Pressable
+                key={peer.peerIdHex}
+                style={styles.chip}
+                onPress={() => navigation.navigate("MeshDmThread", { peerIdHex: peer.peerIdHex })}
+                accessibilityRole="button"
+                accessibilityLabel={t("chat.meshDmOpenA11y")}
+              >
+                <Text style={styles.chipName}>{meshPeerLabel(peer.peerIdHex, peer.nickname)}</Text>
+                <Text style={styles.chipMeta}>
+                  {badgeLabel(peer)} · {"▮".repeat(rssiBars(peer.rssi))}
+                  {typeof peer.rssi === "number" ? ` ${peer.rssi} dBm` : ""}
                 </Text>
-                <Text style={styles.peerMeta}>
-                  {peer.badge === "sonar" ? t("chat.meshBadgeSonar") : t("chat.meshBadgeBitchat")}
-                </Text>
-                {peer.npubHex ? (
-                  <Text style={styles.peerMeta}>
-                    {t("chat.meshNpubLabel")} {displayNpub(peer.npubHex)}
-                  </Text>
-                ) : null}
-              </View>
+              </Pressable>
             ))
           )}
         </View>
 
+        <Text style={styles.sectionTitle}>{t("chat.meshPublicChannelsTitle")}</Text>
         <Pressable
           style={styles.card}
           onPress={openBluetoothChat}
@@ -245,24 +297,26 @@ const styles = StyleSheet.create({
   scroll: {
     paddingBottom: 32,
   },
-  card: {
-    marginTop: 16,
-    backgroundColor: "#141414",
-    borderColor: "#333333",
-    borderWidth: 1,
+  statusBar: {
+    marginTop: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
     borderRadius: 12,
-    padding: 16,
-  },
-  row: {
-    marginTop: 14,
+    borderWidth: 1,
+    borderColor: "#333",
+    backgroundColor: "#141414",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 12,
   },
-  statusRow: {
+  statusMain: {
     flexDirection: "row",
     alignItems: "center",
-    marginTop: 12,
+    flex: 1,
+  },
+  statusCopy: {
+    flex: 1,
   },
   statusDot: {
     width: 7,
@@ -277,8 +331,53 @@ const styles = StyleSheet.create({
   statusText: {
     fontFamily: fonts.regular,
     fontSize: 12,
-    color: "#aaaaaa",
-    flexShrink: 1,
+    color: "#dddddd",
+  },
+  statusMeta: {
+    fontFamily: fonts.regular,
+    fontSize: 11,
+    color: "#888",
+    marginTop: 2,
+  },
+  nickRow: {
+    marginTop: 12,
+  },
+  sectionTitle: {
+    marginTop: 18,
+    marginBottom: 8,
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    color: "#9ad7b4",
+  },
+  chipWrap: {
+    marginTop: 10,
+    gap: 8,
+  },
+  chip: {
+    borderWidth: 1,
+    borderColor: "#2a2a2a",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: "#101010",
+  },
+  chipName: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    color: "#fff",
+  },
+  chipMeta: {
+    marginTop: 2,
+    fontFamily: fonts.regular,
+    fontSize: 11,
+    color: "#9ad7b4",
+  },
+  card: {
+    backgroundColor: "#141414",
+    borderColor: "#333333",
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 16,
   },
   title: {
     fontFamily: "JetBrainsMono_700Bold",
@@ -297,20 +396,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: "#ddd",
     marginBottom: 8,
-  },
-  peerRow: {
-    marginBottom: 12,
-  },
-  peerName: {
-    fontFamily: "JetBrainsMono_700Bold",
-    fontSize: 14,
-    color: "#fff",
-  },
-  peerMeta: {
-    fontFamily: fonts.regular,
-    fontSize: 12,
-    color: "#999",
-    marginTop: 2,
   },
   openChat: {
     fontFamily: fonts.bold,

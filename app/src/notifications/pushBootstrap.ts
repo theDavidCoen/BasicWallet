@@ -115,6 +115,7 @@ function readEventId(data: Record<string, unknown> | undefined): string {
 
 function isNostrWake(data: Record<string, unknown> | undefined): boolean {
   if (!data) return false;
+  if (data.meshDmPeerId && data["basic.wake"] !== "nostr" && !readEventId(data)) return false;
   const wake = data["basic.wake"] ?? data.basicWake ?? asRecord(data.basic)?.wake;
   if (wake === "nostr") return true;
   // Any push with our eventId is a chat wake even if wake flag is missing.

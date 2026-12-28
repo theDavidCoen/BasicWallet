@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 
 class BitchatMeshGattServer(
@@ -21,6 +22,8 @@ class BitchatMeshGattServer(
   private val onConnected: (BluetoothDevice) -> Unit,
   private val onDisconnected: (BluetoothDevice) -> Unit,
   private val onServiceReady: () -> Unit,
+  private val onNotifySent: (BluetoothDevice, Boolean) -> Unit = { _, _ -> },
+  private val onSubscribed: (BluetoothDevice, Boolean) -> Unit = { _, _ -> },
 ) {
   private var server: BluetoothGattServer? = null
   private var characteristic: BluetoothGattCharacteristic? = null
@@ -82,6 +85,8 @@ class BitchatMeshGattServer(
 
   fun connectedDevices(): List<BluetoothDevice> = connected.toList()
 
+  fun isSubscribed(device: BluetoothDevice): Boolean = subscribed.contains(device)
+
   @SuppressLint("MissingPermission")
   fun cancelConnection(device: BluetoothDevice) {
     try {
@@ -94,7 +99,10 @@ class BitchatMeshGattServer(
   fun notify(device: BluetoothDevice, payload: ByteArray): Boolean {
     val srv = server ?: return false
     val ch = characteristic ?: return false
-    if (!subscribed.contains(device)) return false
+    if (!subscribed.contains(device)) {
+      Log.d("BitchatMesh", "notify skipped before subscribe")
+      return false
+    }
     return try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         srv.notifyCharacteristicChanged(device, ch, false, payload) == BluetoothGatt.GATT_SUCCESS
@@ -127,10 +135,12 @@ class BitchatMeshGattServer(
         try {
           if (newState == BluetoothProfile.STATE_CONNECTED) {
             connected.add(device)
+            Log.d("BitchatMesh", "peripheral connect")
             onConnected(device)
           } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
             connected.remove(device)
             subscribed.remove(device)
+            Log.d("BitchatMesh", "peripheral disconnect")
             onDisconnected(device)
           }
         } catch (_: Exception) {
@@ -140,6 +150,13 @@ class BitchatMeshGattServer(
       override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
         try {
           onMtu(device, mtu)
+        } catch (_: Exception) {
+        }
+      }
+
+      override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+        try {
+          onNotifySent(device, status == BluetoothGatt.GATT_SUCCESS)
         } catch (_: Exception) {
         }
       }
@@ -206,6 +223,8 @@ class BitchatMeshGattServer(
               value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ||
                 value.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
             if (enable) subscribed.add(device) else subscribed.remove(device)
+            Log.d("BitchatMesh", if (enable) "peripheral subscribe" else "peripheral unsubscribe")
+            onSubscribed(device, enable)
             if (responseNeeded) {
               server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
             }

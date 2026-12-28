@@ -33,8 +33,18 @@ import {
   unblockNostrPeer,
 } from "../chat/chatBlock";
 import { deleteChatContentLocal } from "../chat/chatDelete";
+import { chatTransportBadge } from "../chat/chatTransportBadge";
+import {
+  filterUnifiedChats,
+  sortUnifiedChats,
+  visibleMeshInboxRows,
+} from "../chat/unifiedChatsList";
 import { pulseConfirmSuccess, pulseLongPressSurface } from "../ui/haptics";
-import { listBlockedMeshPeers } from "../mesh/meshStore";
+import { listBlockedMeshPeers, listTofuPins } from "../mesh/meshStore";
+import { meshDmPreviewText } from "../mesh/meshDmPreview";
+import { listMeshDmInbox, type MeshInboxRow } from "../mesh/meshDmStore";
+import { subscribeMeshDm } from "../mesh/meshDmRuntime";
+import { meshPeerLabel } from "../mesh/meshPeerLabel";
 import {
   latestMeshPreviewMessage,
   type MeshBlockedPeerLoadState,
@@ -193,6 +203,16 @@ function formatMeshTime(ms: number): string {
 
 type Row = { thread: ChatThread; contact: Contact };
 
+type UnifiedHubRow =
+  | { id: string; transport: "nostr"; activityAt: number; row: Row }
+  | { id: string; transport: "mesh"; activityAt: number; row: MeshInboxRow };
+
+function TransportTag({ kind }: { kind: "nostr" | "mesh" }) {
+  const { t } = useI18n();
+  const badge = kind === "mesh" ? chatTransportBadge("mesh") : chatTransportBadge("nostr");
+  return <Text style={styles.transportTag}>{t(badge.labelKey)}</Text>;
+}
+
 function ThreadRow({
   row,
   onOpen,
@@ -220,13 +240,16 @@ function ThreadRow({
         <Text style={styles.rowName} numberOfLines={1}>
           {name}
         </Text>
-        <Text style={styles.rowSub} numberOfLines={1}>
-          {row.thread.unreadCount > 0
-            ? t("chat.unread", { count: row.thread.unreadCount })
-            : row.thread.archived
-              ? t("chat.archivedLongPress")
-              : t("chat.privateChat")}
-        </Text>
+        <View style={styles.rowSubLine}>
+          <Text style={styles.rowSub} numberOfLines={1}>
+            {row.thread.unreadCount > 0
+              ? t("chat.unread", { count: row.thread.unreadCount })
+              : row.thread.archived
+                ? t("chat.archivedLongPress")
+                : t("chat.privateChat")}
+          </Text>
+          <TransportTag kind="nostr" />
+        </View>
       </View>
       <View style={styles.rowRight}>
         <Text style={styles.rowDate}>{formatDay(row.thread.lastMessageAt)}</Text>
@@ -234,6 +257,54 @@ function ThreadRow({
           <View style={styles.badge}>
             <Text style={styles.badgeText}>
               {row.thread.unreadCount > 9 ? "9+" : String(row.thread.unreadCount)}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    </Pressable>
+  );
+}
+
+function MeshDmRow({
+  row,
+  name,
+  preview,
+  onOpen,
+}: {
+  row: MeshInboxRow;
+  name: string;
+  preview: string;
+  onOpen: () => void;
+}) {
+  const { t } = useI18n();
+  const initial = name.trim() ? name.trim()[0]!.toUpperCase() : "?";
+  return (
+    <Pressable
+      style={styles.row}
+      onPress={onOpen}
+      accessibilityRole="button"
+      accessibilityLabel={t("chat.meshDmOpenA11y")}
+    >
+      <View style={styles.avatar}>
+        <Text style={styles.avatarText}>{initial}</Text>
+      </View>
+      <View style={styles.rowMeta}>
+        <Text style={styles.rowName} numberOfLines={1}>
+          {name}
+        </Text>
+        <View style={styles.rowSubLine}>
+          <Text style={styles.rowSub} numberOfLines={1}>
+            {preview.trim() ? preview : t("chat.privateChat")}
+          </Text>
+          <TransportTag kind="mesh" />
+        </View>
+      </View>
+      <View style={styles.rowRight}>
+        <Text style={styles.rowDate}>{formatDay(row.timestamp_ms)}</Text>
+        {row.unread_count > 0 ? (
+          <View style={styles.badge}>
+            <Text style={styles.badgeText}>
+              {row.unread_count > 9 ? "9+" : String(row.unread_count)}
             </Text>
           </View>
         ) : null}
@@ -271,6 +342,8 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const [showArchived, setShowArchived] = useState(false);
   const [contactCount, setContactCount] = useState(() => listContacts().length);
   const [botContact, setBotContact] = useState<Contact | null>(() => getCursorBotContact());
+  const [meshInbox, setMeshInbox] = useState<MeshInboxRow[]>([]);
+  const [meshNicks, setMeshNicks] = useState<Record<string, string>>({});
   const [showNotifPrompt, setShowNotifPrompt] = useState(false);
   const [showNotifOffBadge, setShowNotifOffBadge] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
@@ -316,15 +389,34 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
       });
   }, []);
 
+  const reloadMeshInbox = useCallback(() => {
+    void Promise.all([listMeshDmInbox(), listTofuPins()])
+      .then(([inboxRows, pins]) => {
+        if (!mountedRef.current) return;
+        startTransition(() => {
+          setMeshInbox(inboxRows);
+          const next: Record<string, string> = {};
+          for (const pin of pins) next[pin.peer_id_hex.toLowerCase()] = pin.nickname;
+          setMeshNicks(next);
+        });
+      })
+      .catch(() => {
+        if (!mountedRef.current) return;
+        setMeshInbox([]);
+      });
+  }, []);
+
   const reload = useCallback(() => {
     reloadChatLists();
     reloadBlockedPeers("load");
-  }, [reloadBlockedPeers, reloadChatLists]);
+    reloadMeshInbox();
+  }, [reloadBlockedPeers, reloadChatLists, reloadMeshInbox]);
 
   const retryBlockedLoad = useCallback(() => {
     reloadChatLists();
     reloadBlockedPeers("retry");
-  }, [reloadBlockedPeers, reloadChatLists]);
+    reloadMeshInbox();
+  }, [reloadBlockedPeers, reloadChatLists, reloadMeshInbox]);
 
   const readIdentity = useCallback(() => {
     void hasNostrIdentity().then((present) => {
@@ -390,6 +482,13 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
       setMeshSnap(getMeshRuntimeSnapshot());
     });
   }, []);
+
+  useEffect(() => {
+    reloadMeshInbox();
+    return subscribeMeshDm(() => {
+      reloadMeshInbox();
+    });
+  }, [reloadMeshInbox]);
 
   useEffect(() => {
     if (!chatTabActive) return;
@@ -504,6 +603,32 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
     });
   }
 
+  function openMeshDm(peerIdHex: string) {
+    startTransition(() => {
+      navigation.navigate("MeshDmThread", { peerIdHex });
+    });
+  }
+
+  function meshRowName(row: MeshInboxRow): string {
+    const live = meshSnap.peers.find(
+      (peer) => peer.peerIdHex.toLowerCase() === row.peer_id_hex.toLowerCase(),
+    );
+    return meshPeerLabel(row.peer_id_hex, live?.nickname, meshNicks[row.peer_id_hex.toLowerCase()]);
+  }
+
+  function meshRowPreview(row: MeshInboxRow): string {
+    return meshDmPreviewText(
+      row.preview,
+      {
+        payRequest: t("chat.meshPreviewPayRequest"),
+        payDecline: t("chat.meshPreviewPayDecline"),
+        payment: t("chat.meshPreviewPayment"),
+        file: t("chat.meshPreviewFile"),
+      },
+      row.kind,
+    );
+  }
+
   function openBotWithChip(chip: string) {
     startTransition(() => {
       navigation.navigate("ChatThread", {
@@ -523,6 +648,30 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const filterComingSoon = filter === "groups";
   const showMeshRoom = filter === "mesh";
   const showThreadList = identityPresent === true && !filterComingSoon && !showMeshRoom;
+  const nostrUnified: UnifiedHubRow[] =
+    identityPresent === true
+      ? rows.map((row) => ({
+          id: `nostr:${row.thread.contactId}`,
+          transport: "nostr" as const,
+          activityAt: row.thread.lastMessageAt ?? 0,
+          row,
+        }))
+      : [];
+  const meshUnified: UnifiedHubRow[] = visibleMeshInboxRows(
+    meshInbox,
+    blockedMeshIds,
+    blockedLoad,
+  ).map((row) => ({
+    id: `mesh:${row.peer_id_hex}`,
+    transport: "mesh" as const,
+    activityAt: row.timestamp_ms,
+    row,
+  }));
+  const unifiedRows = filterUnifiedChats(
+    sortUnifiedChats([...nostrUnified, ...meshUnified]),
+    filter,
+  );
+  const meshPrivateRows = unifiedRows.filter((row) => row.transport === "mesh");
   const identityLoading = identityPresent === null;
   const latestMesh = latestMeshPreviewMessage(meshSnap.messages, blockedMeshIds, blockedLoad);
 
@@ -776,6 +925,17 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
                 </Button>
               </View>
             </EmptyStateCard>
+            {meshPrivateRows.map((item) =>
+              item.transport === "mesh" ? (
+                <MeshDmRow
+                  key={item.id}
+                  row={item.row}
+                  name={meshRowName(item.row)}
+                  preview={meshRowPreview(item.row)}
+                  onOpen={() => openMeshDm(item.row.peer_id_hex)}
+                />
+              ) : null,
+            )}
           </View>
         ) : identityLoading ? null : (
           <>
@@ -825,67 +985,79 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
                   <Text style={styles.emptyTitle}>{t("chat.filterGroupsEmptyTitle")}</Text>
                   <Text style={styles.emptyBody}>{t("chat.filterGroupsEmptyBody")}</Text>
                 </EmptyStateCard>
-              ) : showMeshRoom ? (
-                <>
-                  <Pressable
-                    style={styles.row}
-                    onPress={openMeshBluetoothChat}
-                    accessibilityRole="button"
-                    accessibilityLabel={t("chat.filterMeshOpenA11y")}
-                  >
-                    <View style={styles.avatar}>
-                      <Text style={styles.avatarText}>#</Text>
-                    </View>
-                    <View style={styles.rowMeta}>
-                      <Text style={styles.rowName} numberOfLines={1}>
-                        {t("chat.meshRoomTitle")}
-                      </Text>
-                      <Text style={styles.rowSub} numberOfLines={1}>
-                        {t(meshStatusKey(meshSnap.status))}
-                      </Text>
-                      {blockedLoad === "ready" && latestMesh ? (
-                        <Text style={styles.rowSub} numberOfLines={1}>
-                          {t("chat.filterMeshPreview", {
-                            sender: latestMesh.nickname || latestMesh.peer_id_hex,
-                            text: latestMesh.body,
-                          })}
-                        </Text>
-                      ) : blockedLoad === "ready" ? (
-                        <>
-                          <Text style={styles.rowSub} numberOfLines={1}>
-                            {t("chat.filterMeshEmptyTitle")}
-                          </Text>
-                          <Text style={styles.rowSub} numberOfLines={2}>
-                            {t("chat.filterMeshEmptyBody")}
-                          </Text>
-                        </>
-                      ) : blockedLoad === "loading" ? (
-                        <ActivityIndicator color="#fff" />
-                      ) : null}
-                    </View>
-                    <View style={styles.rowRight}>
-                      <Text style={styles.rowDate}>
-                        {blockedLoad === "ready" && latestMesh
-                          ? formatMeshTime(latestMesh.timestamp_ms)
-                          : ""}
-                      </Text>
-                    </View>
-                  </Pressable>
-                  {blockedLoad === "error" ? (
-                    <View style={styles.meshBlockError}>
-                      <Text style={styles.rowSub}>{t("chat.meshBlockedLoadFailed")}</Text>
-                      <Button
-                        variant="secondary"
-                        onPress={retryBlockedLoad}
-                        accessibilityLabel={t("chat.meshBlockedLoadRetry")}
-                      >
-                        {t("chat.meshBlockedLoadRetry")}
-                      </Button>
-                    </View>
-                  ) : null}
-                </>
               ) : (
                 <>
+                  {showMeshRoom ? (
+                    <>
+                      <Pressable
+                        style={styles.row}
+                        onPress={openMeshBluetoothChat}
+                        accessibilityRole="button"
+                        accessibilityLabel={t("chat.filterMeshOpenA11y")}
+                      >
+                        <View style={styles.avatar}>
+                          <Text style={styles.avatarText}>#</Text>
+                        </View>
+                        <View style={styles.rowMeta}>
+                          <Text style={styles.rowName} numberOfLines={1}>
+                            {t("chat.meshRoomTitle")}
+                          </Text>
+                          <Text style={styles.rowSub} numberOfLines={1}>
+                            {t(meshStatusKey(meshSnap.status))}
+                          </Text>
+                          {blockedLoad === "ready" && latestMesh ? (
+                            <Text style={styles.rowSub} numberOfLines={1}>
+                              {t("chat.filterMeshPreview", {
+                                sender: latestMesh.nickname || latestMesh.peer_id_hex,
+                                text: latestMesh.body,
+                              })}
+                            </Text>
+                          ) : blockedLoad === "ready" ? (
+                            <>
+                              <Text style={styles.rowSub} numberOfLines={1}>
+                                {t("chat.filterMeshEmptyTitle")}
+                              </Text>
+                              <Text style={styles.rowSub} numberOfLines={2}>
+                                {t("chat.filterMeshEmptyBody")}
+                              </Text>
+                            </>
+                          ) : blockedLoad === "loading" ? (
+                            <ActivityIndicator color="#fff" />
+                          ) : null}
+                        </View>
+                        <View style={styles.rowRight}>
+                          <Text style={styles.rowDate}>
+                            {blockedLoad === "ready" && latestMesh
+                              ? formatMeshTime(latestMesh.timestamp_ms)
+                              : ""}
+                          </Text>
+                        </View>
+                      </Pressable>
+                      {blockedLoad === "error" ? (
+                        <View style={styles.meshBlockError}>
+                          <Text style={styles.rowSub}>{t("chat.meshBlockedLoadFailed")}</Text>
+                          <Button
+                            variant="secondary"
+                            onPress={retryBlockedLoad}
+                            accessibilityLabel={t("chat.meshBlockedLoadRetry")}
+                          >
+                            {t("chat.meshBlockedLoadRetry")}
+                          </Button>
+                        </View>
+                      ) : null}
+                      {meshPrivateRows.length === 0 ? (
+                        <EmptyStateCard variant="muted" style={styles.emptyCard}>
+                          <Text style={styles.emptyTitle}>
+                            {t("chat.filterMeshPrivateEmptyTitle")}
+                          </Text>
+                          <Text style={styles.emptyBody}>
+                            {t("chat.filterMeshPrivateEmptyBody")}
+                          </Text>
+                        </EmptyStateCard>
+                      ) : null}
+                    </>
+                  ) : null}
+
                   {showBotSection ? (
                     <View style={styles.botSection}>
                       <Pressable
@@ -940,7 +1112,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
                     </View>
                   ) : null}
 
-                  {showThreadList && rows.length === 0 ? (
+                  {!showMeshRoom && showThreadList && unifiedRows.length === 0 ? (
                     <EmptyStateCard variant="muted" style={styles.emptyCard}>
                       <Text style={styles.emptyTitle}>
                         {showBotSection ? t("chat.noContactChatsYet") : t("chat.noChatsYet")}
@@ -949,18 +1121,28 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
                         {showBotSection ? t("chat.emptyWithBot") : t("chat.emptyWithoutBot")}
                       </Text>
                     </EmptyStateCard>
-                  ) : showThreadList ? (
-                    rows.map((row) => (
-                      <ThreadRow
-                        key={row.thread.contactId}
-                        row={row}
-                        onOpen={() => openThread(row.thread.contactId)}
-                        onLongPress={() => {
-                          openThreadActions(row.thread.contactId, false);
-                        }}
-                      />
-                    ))
-                  ) : null}
+                  ) : (
+                    unifiedRows.map((item) =>
+                      item.transport === "mesh" ? (
+                        <MeshDmRow
+                          key={item.id}
+                          row={item.row}
+                          name={meshRowName(item.row)}
+                          preview={meshRowPreview(item.row)}
+                          onOpen={() => openMeshDm(item.row.peer_id_hex)}
+                        />
+                      ) : (
+                        <ThreadRow
+                          key={item.id}
+                          row={item.row}
+                          onOpen={() => openThread(item.row.thread.contactId)}
+                          onLongPress={() => {
+                            openThreadActions(item.row.thread.contactId, false);
+                          }}
+                        />
+                      ),
+                    )
+                  )}
 
                   {showThreadList ? (
                     <Pressable
@@ -1367,11 +1549,29 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.fg,
   },
+  rowSubLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 2,
+    minWidth: 0,
+  },
   rowSub: {
     fontFamily: "JetBrainsMono_400Regular",
     fontSize: 11,
     color: colors.hint,
-    marginTop: 2,
+    flexShrink: 1,
+  },
+  transportTag: {
+    fontFamily: "JetBrainsMono_400Regular",
+    fontSize: 10,
+    color: colors.caption,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    overflow: "hidden",
   },
   rowRight: { alignItems: "flex-end", gap: 6 },
   rowDate: {

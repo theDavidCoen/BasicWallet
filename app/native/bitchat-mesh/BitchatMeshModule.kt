@@ -3,6 +3,7 @@ package app.basic.wallet
 import android.content.Intent
 import android.os.Build
 import android.util.Base64
+import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -18,13 +19,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
-  ReactContextBaseJavaModule(reactContext) {
+  ReactContextBaseJavaModule(reactContext),
+  ActivityEventListener {
 
   companion object {
     const val NAME = "BasicBitchatMesh"
   }
 
   private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "bitchat-mesh") }
+  private val compressExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "bitchat-mesh-compress") }
   private var radio: BitchatMeshRadio? = null
   @Volatile private var started = false
   @Volatile private var starting = false
@@ -37,6 +40,25 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   private var fgsPaused = "Mesh paused for pairing"
 
   override fun getName(): String = NAME
+
+  init {
+    reactContext.addActivityEventListener(this)
+  }
+
+  override fun onActivityResult(activity: android.app.Activity, requestCode: Int, resultCode: Int, data: Intent?) {}
+
+  override fun onNewIntent(intent: Intent) {
+    try {
+      reactContext.currentActivity?.setIntent(intent)
+      val peer = intent.getStringExtra("meshDmPeerId")
+      if (!peer.isNullOrEmpty()) {
+        val map = Arguments.createMap()
+        map.putString("peerIdHex", peer)
+        emit("BasicBitchatMesh_onMeshDmOpen", map)
+      }
+    } catch (_: Exception) {
+    }
+  }
 
   private fun emit(event: String, params: WritableMap?) {
     if (!reactContext.hasActiveReactInstance()) return
@@ -174,12 +196,18 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
         executor,
         emitStatus = { emitStatusNow() },
         emitPeer = { peer ->
-          if (!isLocalPeer(peer)) {
+          if (peer.optBoolean("rssiOnly")) {
+            val id = peer.optString("peerIdHex")
+            if (id.isNotEmpty() && !isLocalPeer(peer)) {
+              emit("BasicBitchatMesh_onPeerRssi", jsonToMap(peer))
+            }
+          } else if (!isLocalPeer(peer)) {
             emit("BasicBitchatMesh_onPeer", jsonToMap(peer))
           }
         },
         emitPublic = { emit("BasicBitchatMesh_onPublicMessage", jsonToMap(it)) },
         emitError = { code, msg -> emitRadioError(code, msg) },
+        emitAction = { action -> emitNativeAction(action) },
       )
     radio = created
     return created
@@ -249,6 +277,35 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
                 return@onMesh tofu
                   ?: JSONObject().put("ok", false).put("code", "TOFU_IMPORT").put("message", "TOFU import failed")
               }
+            }
+            BitchatMeshMediaStore.ensureDirs(reactContext)
+            val inbox = parseJson(
+              BitchatMeshNative.nativeSetCacheInbox(BitchatMeshMediaStore.inboxDir(reactContext).path),
+            )
+            if (inbox == null || !inbox.optBoolean("ok")) {
+              BitchatMeshNative.nativeShutdown()
+              return@onMesh inbox
+                ?: JSONObject().put("ok", false).put("code", "PATH_JAIL").put("message", "mesh inbox failed")
+            }
+            val mediaRoot = parseJson(
+              BitchatMeshNative.nativeSetMediaRoot(BitchatMeshMediaStore.meshMediaDir(reactContext).path),
+            )
+            if (mediaRoot == null || !mediaRoot.optBoolean("ok")) {
+              BitchatMeshNative.nativeShutdown()
+              return@onMesh mediaRoot
+                ?: JSONObject().put("ok", false).put("code", "PATH_JAIL").put("message", "mesh media root failed")
+            }
+            val blockedJson = opts.getString("blockedPeersJson") ?: "[]"
+            val loaded = opts.getString("blockListLoaded") == "1"
+            if (loaded) {
+              val blocked = parseJson(BitchatMeshNative.nativeSetBlockedPeers(blockedJson))
+              if (blocked == null || !blocked.optBoolean("ok")) {
+                BitchatMeshNative.nativeSetBlockListLoaded(false)
+              } else {
+                BitchatMeshNative.nativeSetBlockListLoaded(true)
+              }
+            } else {
+              BitchatMeshNative.nativeSetBlockListLoaded(false)
             }
             parsed
           }
@@ -457,6 +514,292 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
       } finally {
         bytes.fill(0)
       }
+    }
+  }
+
+  private fun emitNativeAction(action: JSONObject) {
+    when (action.optString("type")) {
+      "dm" -> emit("BasicBitchatMesh_onDm", jsonToMap(action))
+      "dmEncoded" -> emit("BasicBitchatMesh_onDmEncoded", jsonToMap(action))
+      "receipt" -> emit("BasicBitchatMesh_onReceipt", jsonToMap(action))
+      "file" -> emit("BasicBitchatMesh_onFile", jsonToMap(action))
+      "transfer" -> emit("BasicBitchatMesh_onTransfer", jsonToMap(action))
+      "session", "handshakeDrop" -> emit("BasicBitchatMesh_onSession", jsonToMap(action))
+    }
+  }
+
+  private fun txReturnedFrames(obj: JSONObject) {
+    val frames = obj.optJSONArray("framesB64") ?: return
+    radio?.enqueueFrames(frames, obj.optString("transferId").ifEmpty { null })
+  }
+
+  @ReactMethod
+  fun setBlockedPeers(peerIdHexJson: String, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeSetBlockedPeers(peerIdHexJson), promise) ?: return@execute
+        promise.resolve(obj.optBoolean("ok"))
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun setBlockListLoaded(loaded: Boolean, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeSetBlockListLoaded(loaded), promise) ?: return@execute
+        promise.resolve(obj.optBoolean("ok"))
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun sendPrivateText(
+    peerIdHex: String,
+    messageId: String,
+    text: String,
+    expectedPartCount: Int,
+    promise: Promise,
+  ) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(
+          BitchatMeshNative.nativeSendPrivateText(peerIdHex, messageId, text, expectedPartCount),
+          promise,
+        ) ?: return@execute
+        txReturnedFrames(obj)
+        val actions = obj.optJSONArray("actions")
+        if (actions != null) {
+          for (i in 0 until actions.length()) {
+            emitNativeAction(actions.getJSONObject(i))
+          }
+        }
+        val map = Arguments.createMap()
+        map.putString("status", if (obj.optString("status") == "sent") "sent" else "pending")
+        promise.resolve(map)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun sendDelivered(peerIdHex: String, messageId: String, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeSendDelivered(peerIdHex, messageId), promise) ?: return@execute
+        txReturnedFrames(obj)
+        promise.resolve(true)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun sendRead(peerIdHex: String, messageId: String, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeSendRead(peerIdHex, messageId), promise) ?: return@execute
+        txReturnedFrames(obj)
+        promise.resolve(true)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun sendPrivateFile(
+    peerIdHex: String,
+    messageId: String,
+    path: String,
+    fileName: String,
+    mime: String,
+    plaintextConsent: Boolean,
+    promise: Promise,
+  ) {
+    executor.execute {
+      try {
+        val jailed = BitchatMeshMediaStore.jailOutbound(reactContext, path)
+        val obj = parseJson(
+          BitchatMeshNative.nativeSendPrivateFile(
+            peerIdHex,
+            messageId,
+            jailed.path,
+            fileName,
+            mime,
+            plaintextConsent,
+          ),
+        )
+        if (obj == null || !obj.optBoolean("ok")) {
+          promise.reject(obj?.optString("code", "INTERNAL") ?: "INTERNAL", obj?.optString("message", "file send failed"))
+          return@execute
+        }
+        txReturnedFrames(obj)
+        val map = Arguments.createMap()
+        map.putString("transferId", obj.optString("transferId"))
+        promise.resolve(map)
+      } catch (e: IllegalArgumentException) {
+        promise.reject("PATH_JAIL", e.message, e)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun proveCaps(peerIdHex: String, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeProveCaps(peerIdHex), promise) ?: return@execute
+        val map = Arguments.createMap()
+        map.putBoolean("privateMedia", obj.optBoolean("privateMedia"))
+        map.putBoolean("privateMediaReceipts", obj.optBoolean("privateMediaReceipts"))
+        promise.resolve(map)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun compressMeshImage(path: String, maxBytes: Int, promise: Promise) {
+    compressExecutor.execute {
+      try {
+        val obj = BitchatMeshImageCompress.compress(reactContext, path, maxBytes)
+        if (!obj.optBoolean("ok")) {
+          promise.reject(obj.optString("code", "INTERNAL"), obj.optString("message", "compress failed"))
+          return@execute
+        }
+        val map = Arguments.createMap()
+        map.putString("path", obj.optString("path"))
+        map.putDouble("size", obj.optLong("size").toDouble())
+        map.putString("mime", obj.optString("mime"))
+        promise.resolve(map)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun canonicalizeMeshPath(path: String, promise: Promise) {
+    executor.execute {
+      try {
+        val raw = if (path.startsWith("file://")) path.removePrefix("file://") else path
+        val map = Arguments.createMap()
+        if (path.startsWith("content://") || raw.startsWith("content://")) {
+          map.putString("canonical", path)
+          map.putBoolean("symlink", false)
+          map.putBoolean("exists", true)
+          promise.resolve(map)
+          return@execute
+        }
+        val file = java.io.File(raw)
+        val symlink = BitchatMeshMediaStore.isSymlink(file)
+        map.putString("canonical", file.canonicalFile.path)
+        map.putBoolean("symlink", symlink)
+        map.putBoolean("exists", file.exists())
+        promise.resolve(map)
+      } catch (e: Exception) {
+        promise.reject("PATH_JAIL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun resetPeerSession(peerIdHex: String, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeResetPeerSession(peerIdHex), promise) ?: return@execute
+        val actions = obj.optJSONArray("actions")
+        if (actions != null) {
+          for (i in 0 until actions.length()) {
+            emitNativeAction(actions.getJSONObject(i))
+          }
+        }
+        promise.resolve(obj.optBoolean("ok"))
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun dropSessions(promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeDropSessions(), promise) ?: return@execute
+        val actions = obj.optJSONArray("actions")
+        if (actions != null) {
+          for (i in 0 until actions.length()) {
+            emitNativeAction(actions.getJSONObject(i))
+          }
+        }
+        promise.resolve(obj.optBoolean("ok"))
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun confirmPlaintextFile(transferId: String, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeConfirmLegacyFile(transferId), promise) ?: return@execute
+        txReturnedFrames(obj)
+        promise.resolve(true)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun cancelPlaintextFile(transferId: String, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeCancelLegacyFile(transferId), promise) ?: return@execute
+        val actions = obj.optJSONArray("actions")
+        if (actions != null) {
+          for (i in 0 until actions.length()) {
+            emitNativeAction(actions.getJSONObject(i))
+          }
+        }
+        promise.resolve(obj.optBoolean("ok"))
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun showMeshNotification(title: String, body: String, peerIdHex: String, promise: Promise) {
+    try {
+      BitchatMeshNotify.show(reactContext, title, body, peerIdHex)
+      promise.resolve(true)
+    } catch (e: Exception) {
+      promise.reject("INTERNAL", e.message, e)
+    }
+  }
+
+  @ReactMethod
+  fun consumeMeshDmPeer(promise: Promise) {
+    try {
+      val activity = reactContext.currentActivity
+      val peer = activity?.intent?.getStringExtra("meshDmPeerId")
+      if (!peer.isNullOrEmpty()) {
+        activity.intent?.removeExtra("meshDmPeerId")
+      }
+      promise.resolve(peer)
+    } catch (e: Exception) {
+      promise.reject("INTERNAL", e.message, e)
     }
   }
 

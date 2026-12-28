@@ -3,6 +3,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCallback, useEffect, useState } from "react";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 import { listUnreadChatThreads, subscribeChatStore } from "../chat/chatStore";
+import { listMeshDmUnreadTotal } from "../mesh/meshDmStore";
+import { subscribeMeshDm } from "../mesh/meshDmRuntime";
 import { ensureChatModerationOwner } from "../chat/chatBlock";
 import { useHomeTourUiOpen } from "../home/useHomeTourUiOpen";
 import { useI18n } from "../i18n";
@@ -81,7 +83,9 @@ export function MainTabBar() {
       .then(() => {
         try {
           const total = listUnreadChatThreads().reduce((sum, th) => sum + th.unreadCount, 0);
-          setUnreadTotal(total);
+          void listMeshDmUnreadTotal()
+            .then((meshUnread) => setUnreadTotal(total + meshUnread))
+            .catch(() => setUnreadTotal(total));
         } catch {
           setUnreadTotal(0);
         }
@@ -95,9 +99,16 @@ export function MainTabBar() {
 
   useEffect(() => {
     void refreshUnread();
-    return subscribeChatStore(() => {
+    const unsubChat = subscribeChatStore(() => {
       void refreshUnread();
     });
+    const unsubMesh = subscribeMeshDm(() => {
+      void refreshUnread();
+    });
+    return () => {
+      unsubChat();
+      unsubMesh();
+    };
   }, [refreshUnread]);
 
   if (homeTourOpen) {

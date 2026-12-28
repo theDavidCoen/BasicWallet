@@ -2,8 +2,12 @@
 //! Every export wraps the body in `catch_unwind` so a panic never unwinds
 //! into the JVM.
 
+pub mod blocklist;
 pub mod engine;
+pub mod files;
 pub mod identity;
+pub mod noise_sessions;
+pub mod private_dm;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, MutexGuard};
@@ -147,6 +151,91 @@ fn action_json(action: Action) -> Value {
         }),
         Action::Held53 => json!({"type": "held53"}),
         Action::AnnounceHint => json!({"type": "announceHint"}),
+        Action::Tx {
+            frames_b64,
+            transfer_id,
+        } => json!({
+            "type": "tx",
+            "framesB64": frames_b64,
+            "transferId": transfer_id,
+        }),
+        Action::Dm {
+            peer_id_hex,
+            message_id,
+            text,
+            timestamp_ms,
+        } => json!({
+            "type": "dm",
+            "peerIdHex": peer_id_hex,
+            "messageId": message_id,
+            "text": text,
+            "timestampMs": timestamp_ms,
+        }),
+        Action::Receipt {
+            peer_id_hex,
+            message_id,
+            kind,
+        } => json!({
+            "type": "receipt",
+            "peerIdHex": peer_id_hex,
+            "messageId": message_id,
+            "kind": kind,
+        }),
+        Action::File {
+            peer_id_hex,
+            message_id,
+            path,
+            file_name,
+            mime,
+            size,
+            sha256_hex,
+            private_media,
+        } => json!({
+            "type": "file",
+            "peerIdHex": peer_id_hex,
+            "messageId": message_id,
+            "path": path,
+            "fileName": file_name,
+            "mime": mime,
+            "size": size,
+            "sha256Hex": sha256_hex,
+            "privateMedia": private_media,
+        }),
+        Action::Session { peer_id_hex, up } => json!({
+            "type": "session",
+            "peerIdHex": peer_id_hex,
+            "up": up,
+        }),
+        Action::HandshakeDrop {
+            peer_id_hex,
+            reason,
+        } => json!({
+            "type": "handshakeDrop",
+            "peerIdHex": peer_id_hex,
+            "reason": reason,
+        }),
+        Action::Transfer {
+            transfer_id,
+            peer_id_hex,
+            status,
+            message_id,
+        } => json!({
+            "type": "transfer",
+            "transferId": transfer_id,
+            "peerIdHex": peer_id_hex,
+            "status": status,
+            "messageId": message_id,
+        }),
+        Action::DmEncoded {
+            peer_id_hex,
+            message_id,
+            part_count,
+        } => json!({
+            "type": "dmEncoded",
+            "peerIdHex": peer_id_hex,
+            "messageId": message_id,
+            "partCount": part_count,
+        }),
     }
 }
 
@@ -507,19 +596,27 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeTofuImport(
                 .get("signingPubHex")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| EngineError::bad_args("missing signingPubHex"))?;
+            let noise = item
+                .get("noisePubHex")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| EngineError::bad_args("missing noisePubHex"))?;
             let peer_bytes = hex::decode(peer).map_err(|_| EngineError::bad_args("peerIdHex"))?;
             let sig_bytes =
                 hex::decode(signing).map_err(|_| EngineError::bad_args("signingPubHex"))?;
-            if peer_bytes.len() != 8 || sig_bytes.len() != 32 {
+            let noise_bytes =
+                hex::decode(noise).map_err(|_| EngineError::bad_args("noisePubHex"))?;
+            if peer_bytes.len() != 8 || sig_bytes.len() != 32 || noise_bytes.len() != 32 {
                 return Err(EngineError::bad_args("TOFU pin length"));
             }
+            let mut n = [0u8; 32];
+            n.copy_from_slice(&noise_bytes);
             let mut p = [0u8; 8];
             p.copy_from_slice(&peer_bytes);
             let mut s = [0u8; 32];
             s.copy_from_slice(&sig_bytes);
-            pins.push((p, s));
+            pins.push((p, s, n));
         }
-        engine.tofu_import(&pins);
+        engine.tofu_import_noise(&pins)?;
         Ok(json!({"ok": true}))
     });
     to_jstring(&mut env, out)
@@ -532,16 +629,281 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeTofuExport(
 ) -> jstring {
     let out = with_engine(|engine| {
         let pins: Vec<Value> = engine
-            .tofu_export()
+            .tofu_export_noise()
             .into_iter()
-            .map(|(peer, signing)| {
+            .map(|(peer, signing, noise)| {
                 json!({
                     "peerIdHex": hex::encode(peer),
                     "signingPubHex": hex::encode(signing),
+                    "noisePubHex": hex::encode(noise),
                 })
             })
             .collect();
         Ok(json!({"ok": true, "pins": pins}))
+    });
+    to_jstring(&mut env, out)
+}
+
+fn parse_peer_id_hex(peer: &str) -> Result<[u8; 8], EngineError> {
+    let bytes = hex::decode(peer).map_err(|_| EngineError::bad_args("peerIdHex"))?;
+    if bytes.len() != 8 {
+        return Err(EngineError::bad_args("peerIdHex must be 8 bytes"));
+    }
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+fn frames_from_engine(engine: &mut Engine) -> Vec<String> {
+    engine
+        .take_tx_frames()
+        .into_iter()
+        .map(|f| b64_encode(&f))
+        .collect()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSetBlockedPeers(
+    mut env: JNIEnv,
+    _class: JClass,
+    json_ids: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let raw = jstring_to_rust(&mut env, json_ids)?;
+        let parsed: Value =
+            serde_json::from_str(&raw).map_err(|_| EngineError::bad_args("invalid blocked JSON"))?;
+        let arr = parsed
+            .as_array()
+            .ok_or_else(|| EngineError::bad_args("blocked JSON must be an array"))?;
+        let mut peers = Vec::new();
+        for item in arr {
+            let hex_id = item
+                .as_str()
+                .ok_or_else(|| EngineError::bad_args("blocked peer id"))?;
+            peers.push(parse_peer_id_hex(hex_id)?);
+        }
+        engine.set_blocked_peers(&peers);
+        Ok(json!({"ok": true}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSetBlockListLoaded(
+    mut env: JNIEnv,
+    _class: JClass,
+    loaded: jni::sys::jboolean,
+) -> jstring {
+    let out = with_engine(|engine| {
+        engine.set_block_list_loaded(loaded != 0);
+        Ok(json!({"ok": true}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeStartHandshake(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
+        engine.start_handshake(peer, now_ms())?;
+        Ok(json!({"ok": true, "framesB64": frames_from_engine(engine)}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSendPrivateText(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    message_id: JString,
+    text: JString,
+    expected_part_count: jint,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
+        let id = jstring_to_rust(&mut env, message_id)?;
+        let body = jstring_to_rust(&mut env, text)?;
+        let expected = if expected_part_count > 0 {
+            Some(expected_part_count as usize)
+        } else {
+            None
+        };
+        let status = engine.send_private_text_with_count(peer, &id, &body, now_ms(), expected)?;
+        let frames = frames_from_engine(engine);
+        let actions: Vec<Value> = engine.take_pending_tx().into_iter().map(action_json).collect();
+        Ok(json!({"ok": true, "status": status, "framesB64": frames, "actions": actions}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSendDelivered(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    message_id: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
+        let id = jstring_to_rust(&mut env, message_id)?;
+        engine.send_delivered(peer, &id, now_ms())?;
+        Ok(json!({"ok": true, "framesB64": frames_from_engine(engine)}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSendRead(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    message_id: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
+        let id = jstring_to_rust(&mut env, message_id)?;
+        engine.send_read(peer, &id, now_ms())?;
+        Ok(json!({"ok": true, "framesB64": frames_from_engine(engine)}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSendPrivateFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    message_id: JString,
+    path: JString,
+    file_name: JString,
+    mime: JString,
+    plaintext_consent: jni::sys::jboolean,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
+        let id = jstring_to_rust(&mut env, message_id)?;
+        let path = jstring_to_rust(&mut env, path)?;
+        let name = jstring_to_rust(&mut env, file_name)?;
+        let mime = jstring_to_rust(&mut env, mime)?;
+        let transfer_id = engine.send_private_file(
+            peer,
+            &id,
+            &path,
+            &name,
+            &mime,
+            plaintext_consent != 0,
+            now_ms(),
+        )?;
+        Ok(json!({
+            "ok": true,
+            "transferId": transfer_id,
+            "framesB64": frames_from_engine(engine),
+        }))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeDropSessions(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let actions = engine.drop_sessions();
+        Ok(actions_json(actions))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeResetPeerSession(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
+        let actions = engine.reset_peer_session(peer);
+        Ok(actions_json(actions))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeProveCaps(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
+        let (media, receipts) = engine.prove_caps(peer);
+        Ok(json!({
+            "ok": true,
+            "privateMedia": media,
+            "privateMediaReceipts": receipts,
+        }))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeConfirmLegacyFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    transfer_id: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let id = jstring_to_rust(&mut env, transfer_id)?;
+        engine.confirm_legacy_file(&id, now_ms())?;
+        Ok(json!({"ok": true, "framesB64": frames_from_engine(engine)}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeCancelLegacyFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    transfer_id: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let id = jstring_to_rust(&mut env, transfer_id)?;
+        let actions = engine.cancel_legacy_file(&id, now_ms())?;
+        Ok(actions_json(actions))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSetCacheInbox(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let p = jstring_to_rust(&mut env, path)?;
+        engine.set_cache_inbox(std::path::PathBuf::from(p));
+        Ok(json!({"ok": true}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSetMediaRoot(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let p = jstring_to_rust(&mut env, path)?;
+        engine.set_media_root(std::path::PathBuf::from(p));
+        Ok(json!({"ok": true}))
     });
     to_jstring(&mut env, out)
 }

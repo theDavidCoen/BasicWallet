@@ -7,6 +7,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/app/native/bitchat-mesh"
 JAVA_DIR="$ROOT/app/android/app/src/main/java/app/basic/wallet"
 MAIN_APP="$JAVA_DIR/MainApplication.kt"
+MAIN_ACTIVITY_KT="$JAVA_DIR/MainActivity.kt"
+MAIN_ACTIVITY_JAVA="$JAVA_DIR/MainActivity.java"
 PROGUARD="$ROOT/app/android/app/proguard-rules.pro"
 MANIFEST="$ROOT/app/android/app/src/main/AndroidManifest.xml"
 
@@ -25,6 +27,10 @@ needed=(
   BitchatMeshScanner.kt
   BitchatMeshForegroundService.kt
   BitchatMeshUuids.kt
+  BitchatMeshTxQueue.kt
+  BitchatMeshMediaStore.kt
+  BitchatMeshNotify.kt
+  BitchatMeshImageCompress.kt
 )
 for f in "${needed[@]}"; do
   if [[ ! -f "$SRC/$f" ]]; then
@@ -128,5 +134,53 @@ EOF
     echo "appended BitchatMesh ProGuard keeps"
   fi
 fi
+
+python3 - "$MAIN_ACTIVITY_KT" "$MAIN_ACTIVITY_JAVA" <<'PY'
+from pathlib import Path
+import sys
+
+kt = Path(sys.argv[1])
+java = Path(sys.argv[2])
+path = kt if kt.is_file() else java if java.is_file() else None
+if path is None:
+    raise SystemExit("MainActivity missing")
+text = path.read_text()
+if "onNewIntent" in text and "setIntent" in text:
+    print(f"MainActivity already handles onNewIntent in {path}")
+    raise SystemExit(0)
+if path.suffix == ".kt":
+    if "import android.content.Intent" not in text:
+        text = text.replace("import android.os.Bundle", "import android.content.Intent\nimport android.os.Bundle", 1)
+        if "import android.content.Intent" not in text:
+            text = "import android.content.Intent\n" + text
+    needle = "class MainActivity"
+    idx = text.find(needle)
+    if idx < 0:
+        raise SystemExit("MainActivity class missing")
+    brace = text.find("{", idx)
+    insert = """
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+  }
+"""
+    text = text[: brace + 1] + insert + text[brace + 1 :]
+else:
+    if "import android.content.Intent;" not in text:
+        text = text.replace("import android.os.Bundle;", "import android.content.Intent;\nimport android.os.Bundle;", 1)
+    needle = "class MainActivity"
+    idx = text.find(needle)
+    brace = text.find("{", idx)
+    insert = """
+  @Override
+  public void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+  }
+"""
+    text = text[: brace + 1] + insert + text[brace + 1 :]
+path.write_text(text)
+print(f"patched MainActivity onNewIntent into {path}")
+PY
 
 echo "bitchat mesh patched into android/"

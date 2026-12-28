@@ -120,6 +120,8 @@ const FORBIDDEN = [
   "app/src/wallet/WalletProvider.tsx",
   "app/src/chat/bitchat1Codec.ts",
   "app/src/buildInfo.ts",
+  "app/src/screens/ChatThreadScreen.tsx",
+  "app/src/screens/ChatAmountScreen.tsx",
 ];
 
 const FORBIDDEN_PREFIXES = [
@@ -688,6 +690,10 @@ async function main() {
     "meshRadarEmpty",
     "meshBadgeBitchat",
     "meshBadgeSonar",
+    "meshBadgeBasic",
+    "meshDmSessionUp",
+    "meshDmSessionPending",
+    "meshDmAttach",
     "meshNpubLabel",
     "meshRoomTitle",
     "meshPublicNotice",
@@ -726,6 +732,54 @@ async function main() {
     "meshFgsPausedPair",
     "meshPermissionTitle",
     "meshPermissionBody",
+    "meshDmInboxTitle",
+    "meshDmInboxEmpty",
+    "meshDmOpenA11y",
+    "meshDmPlaceholder",
+    "meshDmSend",
+    "meshDmNearbyOnly",
+    "meshDmTooLong",
+    "meshDmUnread",
+    "meshDmOpenNostr",
+    "meshDmRequest",
+    "meshDmCompress",
+    "meshDmCompressResend",
+    "meshDmFileTooLarge",
+    "meshDmNotImage",
+    "meshDmPlaintextConsentTitle",
+    "meshDmPlaintextConsentBody",
+    "meshDmStorageWarning",
+    "meshDmReceiptDelivered",
+    "meshDmReceiptRead",
+    "meshDmPendingParts",
+    "meshDmBlock",
+    "meshDmDeleteThread",
+    "meshDmVerifiedNpub",
+    "meshDmSaveError",
+    "meshNotifyTitle",
+    "meshNotifyBody",
+    "meshTransportMesh",
+    "meshChatsSectionTitle",
+    "meshPreviewPayRequest",
+    "meshPreviewPayDecline",
+    "meshPreviewPayment",
+    "meshPreviewFile",
+    "meshRadarSweepA11y",
+    "meshRadarOff",
+    "meshPublicChannelsTitle",
+    "meshPayPickWalletTitle",
+    "meshPayNoArkadeWallet",
+    "meshPayUseWallet",
+    "requestSent",
+    "meshTransportNostr",
+    "meshNostrSectionTitle",
+    "filterMeshPrivateEmptyTitle",
+    "filterMeshPrivateEmptyBody",
+    "meshPayRequestLine",
+    "meshPayDeclinedLine",
+    "meshPaySentLine",
+    "meshPayCorruptDest",
+    "meshPayWalletNotReady",
   ];
   for (const loc of ["en", "it", "pt"] as const) {
     const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
@@ -799,9 +853,14 @@ async function main() {
       !payHub.includes('t("chat.transportMeshInactive")'),
   );
   assert(
-    "PayHubScreen Mesh filter opens the dedicated #bluetooth conversation",
+    "PayHubScreen Mesh filter shows mesh private chats and keeps groups empty",
     payHub.includes('filterComingSoon = filter === "groups"') &&
-      payHub.includes("showMeshRoom") &&
+      payHub.includes('filter === "mesh"') &&
+      payHub.includes("listMeshDmInbox") &&
+      payHub.includes("MeshDmThread") &&
+      payHub.includes("filterUnifiedChats") &&
+      payHub.includes('t("chat.filterMeshPrivateEmptyTitle")') &&
+      payHub.includes('t("chat.filterMeshPrivateEmptyBody")') &&
       payHub.includes("openMeshBluetoothChat") &&
       payHub.includes('navigation.navigate("MeshBluetoothChat"') &&
       payHub.includes('returnTo: "chats-mesh"') &&
@@ -1191,6 +1250,1718 @@ async function main() {
 
   const pkg = JSON.parse(read("app/package.json")) as { version: string };
   assert("app version remains 0.10.1", pkg.version === "0.10.1");
+
+  const meshStartFn = runtime.slice(runtime.indexOf("export async function startMeshRuntime"));
+  const startBody = meshStartFn.slice(0, meshStartFn.indexOf("export async function stopMeshRuntime"));
+  assert(
+    "startMeshRuntime calls startMeshLockLatch on its first line before any await",
+    /export async function startMeshRuntime\(\): Promise<void> \{\n  startMeshLockLatch\(\);/.test(runtime) &&
+      startBody.indexOf("startMeshLockLatch()") < startBody.indexOf("await "),
+  );
+  const enableTrue = runtime.slice(runtime.indexOf("export async function setMeshEnabled"));
+  assert(
+    "setMeshEnabled(true) calls startMeshLockLatch",
+    enableTrue.includes("startMeshLockLatch()"),
+  );
+  const latch = read("app/src/mesh/meshLockLatch.ts");
+  assert("meshLockLatch has a latchStarted guard", latch.includes("let latchStarted = false"));
+  assert(
+    "startMeshLockLatch returns early when already started",
+    latch.includes("if (latchStarted) return"),
+  );
+  assert(
+    "meshLockLatch contains exactly one readPrivacySettings call",
+    (latch.match(/readPrivacySettings\(/g) || []).length === 1,
+  );
+  assert("meshLockLatch starts locked", latch.includes("let locked = true"));
+  assert("meshLockLatch awaits readPrivacySettings", latch.includes("await readPrivacySettings"));
+  assert("meshLockLatch stores mountLockEnabled from the start read", latch.includes("mountLockEnabled = privacy.biometricsLock"));
+  assert(
+    "meshLockLatch does not read biometricsLock off the promise",
+    !latch.includes("readPrivacySettings().biometricsLock"),
+  );
+  const appStateHandler = latch.slice(
+    latch.indexOf("AppState.addEventListener"),
+    latch.indexOf("subscribeAppUnlocked(()"),
+  );
+  assert("latch AppState handler locks on background", appStateHandler.includes('"background"') && appStateHandler.includes("locked = true"));
+  assert("latch AppState handler does not lock on inactive", !appStateHandler.includes("inactive"));
+  const dmRuntime = read("app/src/mesh/meshDmRuntime.ts");
+  assert(
+    "sendRead call sites also check the mesh lock latch",
+    dmRuntime.includes("sendRead") && dmRuntime.includes("meshLockLatch.isUnlocked()"),
+  );
+  assert(
+    "tofuPinsJson includes noisePubHex",
+    runtime.includes("noisePubHex: p.noise_pub_hex"),
+  );
+  const nativeTs = read("app/src/mesh/meshNative.ts");
+  const moduleKtM4 = read("app/native/bitchat-mesh/BitchatMeshModule.kt");
+  for (const method of [
+    "setBlockedPeers",
+    "setBlockListLoaded",
+    "sendPrivateText",
+    "sendDelivered",
+    "sendRead",
+    "sendPrivateFile",
+    "proveCaps",
+    "compressMeshImage",
+    "dropSessions",
+  ]) {
+    assert(`meshNative exposes ${method}`, nativeTs.includes(method));
+    assert(`BitchatMeshModule exposes ${method}`, moduleKtM4.includes(`fun ${method}`));
+  }
+  const sendFileKt = moduleKtM4.slice(moduleKtM4.indexOf("fun sendPrivateFile"), moduleKtM4.indexOf("fun proveCaps"));
+  assert("sendPrivateFile does not call Thread.sleep", !sendFileKt.includes("Thread.sleep"));
+  assert("sendPrivateFile does not hold onMesh across the proof wait", !sendFileKt.includes("onMesh"));
+  assert(
+    "PayHub hosts mesh DM rows in the unified Chats list",
+    payHub.includes("listMeshDmInbox") && payHub.includes("MeshDmThread"),
+  );
+  assert(
+    "PayHub still opens MeshBluetoothChat for the public room",
+    payHub.includes('navigation.navigate("MeshBluetoothChat"'),
+  );
+  const envelopeDiff = execSync(`git diff ${resolveBaseRef()} -- app/src/chat/chatEnvelope.ts`, { cwd: repoRoot })
+    .toString();
+  assert("chatEnvelope.ts diff is empty", envelopeDiff.length === 0);
+  const threadScreen = read("app/src/screens/MeshDmThreadScreen.tsx");
+  const payEnvelope = read("app/src/screens/meshPayEnvelope.ts");
+  assert(
+    "MeshDmThreadScreen or meshPayEnvelope imports parseChatEnvelope",
+    threadScreen.includes("parseChatEnvelope") || payEnvelope.includes("parseChatEnvelope"),
+  );
+  const settle = read("app/src/screens/meshPaySettle.ts");
+  assert("settle source does not import executeChatPay", !settle.includes("executeChatPay"));
+  assert("settle source does not import resolveChatPayTarget", !settle.includes("resolveChatPayTarget"));
+  assert(
+    "Arkade settle calls ensureSatsForPay with live spendable and quiet true",
+    settle.includes("spendable") &&
+      settle.includes("balance?.available ?? balanceSats") &&
+      settle.includes("quiet: true") &&
+      settle.includes("payWallet.wallet.getBalance()") &&
+      !settle.includes("useWallet().spendable"),
+  );
+  assert(
+    "Arkade settle uses plan.amount, plan.selectedVtxos, and plan.totalAvailable",
+    settle.includes("plan.amount") && settle.includes("plan.selectedVtxos") && settle.includes("plan.totalAvailable"),
+  );
+  assert("Fiat Arkade settle holds auto inbound for 180000", settle.includes("holdAutoInboundForPay(180_000)"));
+  const lightningFn = settle.slice(settle.indexOf("export async function settleMeshLightningPay"));
+  assert("Lightning LND writes upsertLightningPayments", lightningFn.includes("upsertLightningPayments"));
+  assert(
+    "Lightning LND records ln-out payment hash",
+    lightningFn.includes("recordSentFromThisDevice") && lightningFn.includes("ln-out-${paymentHash}"),
+  );
+  assert("Arkade corridor writes recordArkadeLnCorridorPay", lightningFn.includes("recordArkadeLnCorridorPay"));
+  assert("Lightning settle does not call recordOptimisticArkadeSend", !lightningFn.includes("recordOptimisticArkadeSend"));
+  assert(
+    "Fiat Mode on Arkade refuses bolt11 and LNURL mesh pay",
+    lightningFn.includes("fiatMode") && lightningFn.includes('payWallet.kind === "arkade"') && lightningFn.includes("bolt11"),
+  );
+  assert(
+    "amountless LND bolt11 passes request amount and fixed invoices omit override",
+    lightningFn.includes("invoiceAmt == null ? amount : undefined") &&
+      lightningFn.includes("{ amountSats: amtOpt }"),
+  );
+  assert(
+    "Arkade corridor calls payArkadeLightning with payWallet.wallet and walletId",
+    lightningFn.includes("wallet: payWallet.wallet") && lightningFn.includes("walletId: payWallet.walletId"),
+  );
+  const onPaySrc = threadScreen.slice(
+    threadScreen.indexOf("async function onPay"),
+    threadScreen.indexOf("function renderBody"),
+  );
+  assert(
+    "mesh Pay does not treat an attached lightningInvoice as Lightning when ark is present",
+    !onPaySrc.includes("!fiat.fiatMode && !!dest?.lightningInvoice") &&
+      !onPaySrc.includes("!!dest?.lightningInvoice"),
+  );
+  assert(
+    "Lightning settle does not rewrite an ark dest to bolt11",
+    !lightningFn.includes('dest.kind === "ark"') &&
+      !lightningFn.includes("kind: \"bolt11\", value: dest.lightningInvoice"),
+  );
+  const focusEffectSrc = threadScreen.slice(
+    threadScreen.indexOf("  useFocusEffect("),
+    threadScreen.indexOf("  useEffect(() => {\n    threadAliveRef.current = true;"),
+  );
+  assert(
+    "focus teardown does not delete the over-cap temp",
+    !focusEffectSrc.includes("overCapTempRef") && !focusEffectSrc.includes("deleteMeshMediaFile"),
+  );
+  assert(
+    "over-cap temp is deleted on real thread unmount",
+    threadScreen.includes("threadAliveRef") &&
+      /useEffect\(\(\) => \{\s*threadAliveRef\.current = true;/.test(threadScreen),
+  );
+  assert(
+    "compress in flight blocks over-cap temp delete",
+    threadScreen.includes("compressReadingRef") && threadScreen.includes("compressReadingRef.current"),
+  );
+  const amountScreen = read("app/src/screens/MeshDmAmountScreen.tsx");
+  assert(
+    "Fiat request uses depix or usdt and padded sats",
+    amountScreen.includes('network.id === "mutinynet" ? "usdt" : "depix"') &&
+      amountScreen.includes("padSatsForDepixSwap"),
+  );
+  const { meshPayEligible } = await import("../src/mesh/meshPayGate");
+  assert(
+    "no npub is not pay eligible",
+    !meshPayEligible({
+      sessionUp: true,
+      npubHex: null,
+      contactPinBasic: true,
+      kind0Basic: true,
+      storedProofMatchesLiveNpub: true,
+      contactLookupThrew: false,
+    }),
+  );
+  assert(
+    "npub without Basic proof is not pay eligible",
+    !meshPayEligible({
+      sessionUp: true,
+      npubHex: "a".repeat(64),
+      contactPinBasic: false,
+      kind0Basic: false,
+      storedProofMatchesLiveNpub: false,
+      contactLookupThrew: false,
+    }),
+  );
+  assert(
+    "contact lookup throw hides Pay when no other proof exists",
+    !meshPayEligible({
+      sessionUp: true,
+      npubHex: "a".repeat(64),
+      contactPinBasic: true,
+      kind0Basic: false,
+      storedProofMatchesLiveNpub: false,
+      contactLookupThrew: true,
+    }),
+  );
+  const checks = await import("../src/screens/meshPayChecks");
+  assert("duplicate request id is detected", checks.duplicateInboundRequest(["req1"], "req1"));
+  assert("expired request is detected", checks.payRequestExpired(10, 11));
+  assert("unmatched reply is refused", !checks.relatedRequestPresent(["req1"], "req2"));
+  assert("underpaid Arkade receipt is refused", !checks.arkadeReceiptMarksPaid(1000, 999, 330));
+  assert(
+    "Arkade receipt above request plus dust minus one is refused",
+    !checks.arkadeReceiptMarksPaid(1000, 1000 + 330, 330),
+  );
+  assert(
+    "dust-bumped Arkade receipt marks the request paid",
+    checks.arkadeReceiptMarksPaid(1000, 1000 + 330 - 1, 330),
+  );
+  assert("Lightning receipt amount mismatch is refused", !checks.lightningReceiptAmountMatches(1000, 999));
+  assert("bolt11 amount mismatch is refused", !checks.bolt11AmountMatchesRequest(900, 1000));
+  assert(
+    "ark preferredReceive with lightningInvoice stays Arkade pay",
+    !checks.meshPayUsesLightningRail({
+      kind: "ark",
+      value: "ark1qqexample",
+      lightningInvoice: "lnbc1example",
+    }),
+  );
+  assert(
+    "bolt11 destination uses Lightning settle",
+    checks.meshPayUsesLightningRail({ kind: "bolt11", value: "lnbc1example" }),
+  );
+  assert(
+    "lnurl destination uses Lightning settle",
+    checks.meshPayUsesLightningRail({ kind: "lnurl", value: "lnurl1example" }),
+  );
+  assert(
+    "lightningInvoice without an ark address uses Lightning settle",
+    checks.meshPayUsesLightningRail({ lightningInvoice: "lnbc1example" }),
+  );
+  assert(
+    "ark dest without a value and with lightningInvoice uses Lightning settle",
+    checks.meshPayUsesLightningRail({ kind: "ark", lightningInvoice: "lnbc1example" }),
+  );
+  assert(
+    "over-cap temp may be deleted on cancel, compress success, new pick, or unmount",
+    checks.meshOverCapTempMayDelete({ reason: "cancel", compressReading: false }) &&
+      checks.meshOverCapTempMayDelete({ reason: "compress_success", compressReading: false }) &&
+      checks.meshOverCapTempMayDelete({ reason: "new_pick", compressReading: false }) &&
+      checks.meshOverCapTempMayDelete({ reason: "unmount", compressReading: false }),
+  );
+  assert(
+    "over-cap temp is not deleted while compress is reading it",
+    !checks.meshOverCapTempMayDelete({ reason: "cancel", compressReading: true }) &&
+      !checks.meshOverCapTempMayDelete({ reason: "unmount", compressReading: true }) &&
+      !checks.meshOverCapTempMayDelete({ reason: "new_pick", compressReading: true }),
+  );
+  assert(
+    "focus teardown is not a valid over-cap delete reason",
+    !checks.meshOverCapTempMayDelete({ reason: "focus_teardown", compressReading: false }),
+  );
+  const sanitize = await import("../src/mesh/meshFileSanitize");
+  assert("traversal message ids are rejected", !sanitize.meshMessageIdOk("../secret") && !sanitize.meshMessageIdOk("a/b"));
+  assert("legacy split wire id id#2 is accepted", sanitize.meshMessageIdOk("id#2"));
+  assert("legacy split wire id id#10 is accepted", sanitize.meshMessageIdOk("id#10"));
+  assert("split ids with path metacharacters stay rejected", !sanitize.meshMessageIdOk("id#2/../x") && !sanitize.meshMessageIdOk("id#2\\x"));
+  assert("peer ids must be 16 hex chars", sanitize.meshPeerIdOk("aabbccddeeff0011") && !sanitize.meshPeerIdOk("nope"));
+  const split = await import("../src/mesh/meshDmSplit");
+  assert(
+    "split bubble is delivered only when every contiguous part has a delivered receipt",
+    split.meshSplitReceiptComplete(
+      [
+        { wire_id: "id", part_index: 1 },
+        { wire_id: "id#2", part_index: 2 },
+      ],
+      [
+        { message_id: "id", kind: "delivered" },
+        { message_id: "id#2", kind: "delivered" },
+      ],
+      "delivered",
+    ) &&
+      !split.meshSplitReceiptComplete(
+        [
+          { wire_id: "id", part_index: 1 },
+          { wire_id: "id#2", part_index: 2 },
+        ],
+        [{ message_id: "id", kind: "delivered" }],
+        "delivered",
+      ),
+  );
+  assert(
+    "legacy split part count matches 255-byte UTF-8 chunks",
+    split.meshLegacySplitPartCount("a".repeat(255)) === 1 &&
+      split.meshLegacySplitPartCount("a".repeat(256)) === 2 &&
+      split.meshLegacySplitPartCount("a".repeat(300)) >= 2,
+  );
+  assert(
+    "outbound split retry stays open until every split wire id is delivered",
+    split.meshSplitWireIds("id", 2).join(",") === "id,id#2" &&
+      !split.meshOutboundSplitDelivered("id", 2, [{ message_id: "id", kind: "delivered" }]) &&
+      split.meshOutboundSplitDelivered("id", 2, [
+        { message_id: "id", kind: "delivered" },
+        { message_id: "id#2", kind: "delivered" },
+      ]),
+  );
+  const settleSrc = read("app/src/screens/meshPaySettle.ts");
+  assert("Arkade settle passes onLateSuccess", settleSrc.includes("onLateSuccess"));
+  assert(
+    "settle keeps payment_id after send has started",
+    settleSrc.includes("sendStarted") && !/catch \(e\) \{\s*await updateMeshDmMessage\(row\.id, \{ status: \"pending\", payment_id: null \}\)/.test(settleSrc),
+  );
+  const runtimeSrc = read("app/src/mesh/meshDmRuntime.ts");
+  assert(
+    "inbound file reject paths delete the cache inbox file",
+    runtimeSrc.includes("deleteInboundCacheFile") && runtimeSrc.includes("discardInboundCache"),
+  );
+  assert(
+    "unlock sends read receipts for a focused mesh DM thread",
+    runtimeSrc.includes("subscribeMeshLockUnlock") && runtimeSrc.includes("clearMeshDmUnread"),
+  );
+  const threadSrc = read("app/src/screens/MeshDmThreadScreen.tsx");
+  assert("consent cancel fails the native transfer", threadSrc.includes("cancelPlaintextFile"));
+  const flushSrc = read("app/src/mesh/meshDmRuntime.ts");
+  const storeSrc = read("app/src/mesh/meshDmStore.ts");
+  assert(
+    "flushPendingMeshDm retries undelivered sent DMs until a receipt or retries exhaust",
+    flushSrc.includes("listRetryableOutboundMeshDm") &&
+      flushSrc.includes("MESH_DM_RETRY_MAX") &&
+      flushSrc.includes("delivered") &&
+      !flushSrc.includes('if (row.status === "sent") continue'),
+  );
+  assert(
+    "retryable outbound mesh DMs include sent rows without a delivered receipt",
+    storeSrc.includes("listRetryableOutboundMeshDm") && storeSrc.includes("mesh_dm_receipt"),
+  );
+  assert(
+    "retryable outbound split DMs wait for every split wire id delivered receipt",
+    storeSrc.includes("split_part_count") &&
+      storeSrc.includes("meshOutboundSplitDelivered") &&
+      storeSrc.includes("listRetryableOutboundMeshDm"),
+  );
+  const sendSrc = read("app/src/screens/meshDmSend.ts");
+  const meshDbSrc = read("app/src/mesh/meshDb.ts");
+  assert(
+    "outbound mesh DM send persists expected split part count",
+    sendSrc.includes("split_part_count") && sendSrc.includes("meshLegacySplitPartCount"),
+  );
+  assert(
+    "mesh DM schema persists split_part_count for existing databases",
+    meshDbSrc.includes("split_part_count") && meshDbSrc.includes("ALTER TABLE mesh_dm_message"),
+  );
+  const inboundDmFn = runtimeSrc.slice(
+    runtimeSrc.indexOf("async function handleInboundDm"),
+    runtimeSrc.indexOf("async function handleInboundFile"),
+  );
+  const inboundFileFn = runtimeSrc.slice(
+    runtimeSrc.indexOf("async function handleInboundFile"),
+    runtimeSrc.indexOf("function retryBackoffMs"),
+  );
+  assert(
+    "duplicate inbound DM text re-sends delivered and focused read receipts",
+    inboundDmFn.includes("if (!inserted)") &&
+      inboundDmFn.includes("sendDeliveredIfAllowed") &&
+      inboundDmFn.includes("sendMeshReadIfAllowed") &&
+      !/if \(!inserted\) return;/.test(inboundDmFn),
+  );
+  assert(
+    "duplicate inbound DM file re-sends delivered and focused read receipts",
+    inboundFileFn.includes("if (!inserted)") &&
+      inboundFileFn.includes("sendDeliveredIfAllowed") &&
+      inboundFileFn.includes("sendMeshReadIfAllowed") &&
+      !/if \(!inserted\) \{\s*await deleteMeshMediaFile\(copied\.path\);\s*destPath = null;\s*await discardInboundCache\(ev\.path\);\s*return;/.test(
+        inboundFileFn,
+      ),
+  );
+  const storeSrcForDupFile = read("app/src/mesh/meshDmStore.ts");
+  const mediaStoreSrc = read("app/src/mesh/meshMediaStore.ts");
+  const copyInboundFn = mediaStoreSrc.slice(
+    mediaStoreSrc.indexOf("export async function copyInboundMeshFile"),
+    mediaStoreSrc.indexOf("export async function deleteInboundCacheFile"),
+  );
+  const hasMeshIdx = inboundFileFn.indexOf("hasMeshDmMessage");
+  const copyIdx = inboundFileFn.indexOf("copyInboundMeshFile");
+  assert(
+    "duplicate inbound file checks stored DM row before copying media",
+    storeSrcForDupFile.includes("export async function hasMeshDmMessage") &&
+      hasMeshIdx >= 0 &&
+      copyIdx >= 0 &&
+      hasMeshIdx < copyIdx &&
+      inboundFileFn.includes("discardInboundCache") &&
+      inboundFileFn.includes("sendDeliveredIfAllowed") &&
+      inboundFileFn.includes("sendMeshReadIfAllowed"),
+  );
+  assert(
+    "duplicate inbound file race does not delete media already owned by mesh_media",
+    inboundFileFn.includes("readMeshMedia") &&
+      !/if \(!inserted\) \{\s*await deleteMeshMediaFile\(copied\.path\);/.test(inboundFileFn),
+  );
+  assert(
+    "inbound media copy does not overwrite an existing stored file",
+    copyInboundFn.includes("getInfoAsync(dest)") && copyInboundFn.includes("destInfo.exists"),
+  );
+  const dmRuntimeSrc = read("app/src/mesh/meshDmRuntime.ts");
+  const dmStoreSrc = read("app/src/mesh/meshDmStore.ts");
+  const radioSrc = read("app/native/bitchat-mesh/BitchatMeshRadio.kt");
+  const moduleSrc = read("app/native/bitchat-mesh/BitchatMeshModule.kt");
+  const engineM4 = read("native/rust/bitchat-mesh-jni/src/engine_m4.rs");
+  assert(
+    "native emits dmEncoded part_count when a private text is actually encoded",
+    engineM4.includes("DmEncoded") && engineM4.includes("part_count") && engineM4.includes("locked_dm_encoding"),
+  );
+  assert(
+    "JS applies native dmEncoded part_count onto the outbound row",
+    dmRuntimeSrc.includes("BasicBitchatMesh_onDmEncoded") &&
+      dmRuntimeSrc.includes("split_part_count") &&
+      dmStoreSrc.includes("split_part_count"),
+  );
+  assert(
+    "retry passes the locked split part count back to native",
+    dmRuntimeSrc.includes("sendPrivateText") &&
+      dmRuntimeSrc.includes("split_part_count") &&
+      moduleSrc.includes("expectedPartCount") &&
+      radioSrc.includes("dmEncoded"),
+  );
+  const meshPayGate = await import("../src/mesh/meshPayGate");
+  const { meshPeerDisplayBadge } = meshPayGate;
+  const meshBasicProofSkipKind0Fetch = meshPayGate.meshBasicProofSkipKind0Fetch;
+  assert(
+    "Basic proof labels the peer Basic even after a verified sonar announce",
+    meshPeerDisplayBadge({ basicProof: true, sonarVerified: true }) === "basic",
+  );
+  assert(
+    "contact pin skips kind 0 relay fetch",
+    typeof meshBasicProofSkipKind0Fetch === "function" &&
+      meshBasicProofSkipKind0Fetch({
+        contactPinBasic: true,
+        storedProofMatchesLiveNpub: false,
+        kind0NegativeCacheFresh: false,
+      }),
+  );
+  assert(
+    "stored Basic proof skips kind 0 relay fetch",
+    typeof meshBasicProofSkipKind0Fetch === "function" &&
+      meshBasicProofSkipKind0Fetch({
+        contactPinBasic: false,
+        storedProofMatchesLiveNpub: true,
+        kind0NegativeCacheFresh: false,
+      }),
+  );
+  assert(
+    "fresh kind 0 negative cache skips relay fetch",
+    typeof meshBasicProofSkipKind0Fetch === "function" &&
+      meshBasicProofSkipKind0Fetch({
+        contactPinBasic: false,
+        storedProofMatchesLiveNpub: false,
+        kind0NegativeCacheFresh: true,
+      }),
+  );
+  assert(
+    "kind 0 fetch still runs when no local proof or negative cache exists",
+    typeof meshBasicProofSkipKind0Fetch === "function" &&
+      !meshBasicProofSkipKind0Fetch({
+        contactPinBasic: false,
+        storedProofMatchesLiveNpub: false,
+        kind0NegativeCacheFresh: false,
+      }),
+  );
+  const proofSrc = read("app/src/screens/meshPayEligibility.ts");
+  const proofFn = proofSrc.slice(
+    proofSrc.indexOf("export async function evaluateMeshBasicProof"),
+    proofSrc.indexOf("export async function evaluateMeshPayGate"),
+  );
+  const contactPinAt = proofFn.indexOf('peerFormat === "basic_json"');
+  const storedProofAt = proofFn.indexOf("readMeshBasicPeer");
+  const negativeCacheAt = proofFn.indexOf("hasFreshKind0NegativeCache");
+  const kind0FetchAt = proofFn.indexOf("fetchVerifiedKind0BasicMarker");
+  assert(
+    "evaluateMeshBasicProof short-circuits on basic_json and stored proof before kind 0 fetch",
+    contactPinAt >= 0 &&
+      storedProofAt >= 0 &&
+      kind0FetchAt >= 0 &&
+      contactPinAt < kind0FetchAt &&
+      storedProofAt < kind0FetchAt,
+  );
+  assert(
+    "evaluateMeshBasicProof checks kind 0 negative cache before any relay query",
+    negativeCacheAt >= 0 && kind0FetchAt >= 0 && negativeCacheAt < kind0FetchAt,
+  );
+  const channelsSrc = read("app/src/screens/ChannelsMeshScreen.tsx");
+  assert(
+    "ChannelsMeshScreen does not refetch Basic proof on every peers announce identity",
+    channelsSrc.includes("peerProofKey") &&
+      channelsSrc.includes("[peerProofKey]") &&
+      !channelsSrc.includes("[snap.peers]"),
+  );
+  assert(
+    "verified sonar announce without Basic proof stays Sonar",
+    meshPeerDisplayBadge({ basicProof: false, sonarVerified: true }) === "sonar",
+  );
+  assert(
+    "peer without Basic proof or sonar announce stays bitchat",
+    meshPeerDisplayBadge({ basicProof: false, sonarVerified: false }) === "bitchat",
+  );
+  assert(
+    "Mesh DM thread labels Basic from proof rather than raw sonar badge",
+    threadSrc.includes("meshPeerDisplayBadge") &&
+      threadSrc.includes("meshBadgeBasic") &&
+      !threadSrc.includes('peer?.badge === "sonar" ? t("chat.meshBadgeSonar")'),
+  );
+  assert(
+    "Mesh DM thread matches ChatThread keyboard, bubbles, overflow, and composer",
+    threadSrc.includes("KeyboardAvoidingView") &&
+      threadSrc.includes("androidComposerLift") &&
+      threadSrc.includes("styles.thread") &&
+      threadSrc.includes("flex: 1") &&
+      threadSrc.includes("composerRow") &&
+      threadSrc.includes("sendDraft") &&
+      threadSrc.includes("threadActions") &&
+      threadSrc.includes("actionBar") &&
+      threadSrc.includes("payEligible && meshLockLatch.isUnlocked()") &&
+      !threadSrc.includes("<Button onPress={() => void onSend()}") &&
+      !threadSrc.includes("<Button onPress={() => void onPickImage()}") &&
+      !threadSrc.includes("{t(\"chat.meshDmCompress\")}"),
+  );
+  const fileBubbleSrc = read("app/src/components/mesh/MeshFileBubble.tsx");
+  assert(
+    "Mesh DM file bubbles and payment cards keep per-message long-press delete",
+    threadSrc.includes("confirmDeleteMeshMessage") &&
+      threadSrc.includes("onLongPress={() => confirmDeleteMeshMessage(item)}") &&
+      fileBubbleSrc.includes("onLongPress") &&
+      threadSrc.includes("<ChatRequestCard") &&
+      threadSrc.includes("<ChatPaymentCard") &&
+      (threadSrc.match(/confirmDeleteMeshMessage\(item\)/g) ?? []).length >= 4,
+  );
+  const radioKt = read("app/native/bitchat-mesh/BitchatMeshRadio.kt");
+  const gattKt = read("app/native/bitchat-mesh/BitchatMeshGattServer.kt");
+  const txKt = read("app/native/bitchat-mesh/BitchatMeshTxQueue.kt");
+  assert(
+    "mesh radio logs BLE link and packet diagnostics without payloads",
+    radioKt.includes('Log.d("BitchatMesh"') &&
+      gattKt.includes('Log.d("BitchatMesh"') &&
+      radioKt.includes("0x10") &&
+      radioKt.includes("0x11"),
+  );
+  assert(
+    "peripheral TX waits for CCCD subscribe before notify",
+    radioKt.includes("subscribed") && gattKt.includes("onSubscribed"),
+  );
+  assert(
+    "TX queue does not wipe the whole link on a single failure",
+    !txKt.includes("q.clear()") && txKt.includes("retry"),
+  );
+  const onCompleteFn = txKt.slice(txKt.indexOf("fun onComplete"), txKt.indexOf("fun clearLink"));
+  const pumpFn = txKt.slice(txKt.indexOf("private fun pump"), txKt.indexOf("private fun retryOrDrop"));
+  assert(
+    "TX queue resets the hung GATT link on a 2 s write timeout",
+    pumpFn.includes("2_000") &&
+      pumpFn.includes("onLinkTimeout") &&
+      !txKt.includes("awaitingStaleCallback") &&
+      !txKt.includes("discardNextCallback") &&
+      !txKt.includes("onSoftTimeout") &&
+      !txKt.includes("onHardTimeout") &&
+      radioKt.includes("onLinkTimeout") &&
+      radioKt.includes("gatt?.disconnect()") &&
+      radioKt.includes("dropLink"),
+  );
+  assert(
+    "TX onComplete ignores callbacks when the write is not in flight",
+    onCompleteFn.includes("if (!inFlight.contains(linkId))") &&
+      onCompleteFn.includes("return") &&
+      onCompleteFn.includes("pollFirst") &&
+      /if \(!success\) \{\s*retryOrDrop/.test(onCompleteFn) &&
+      !onCompleteFn.includes("awaitingStaleCallback"),
+  );
+  assert(
+    "radio discards write callbacks from a closed or replaced GATT link",
+    radioKt.includes("links[link.id] !== link") && radioKt.includes("link.gatt !== gatt"),
+  );
+  assert(
+    "peripheral notify completion is bound to the MeshLink that started the notify",
+    radioKt.includes("peripheralNotifyOwner") &&
+      radioKt.includes("current !== owner") &&
+      !radioKt.includes("if (!links.containsKey(id)) return@post"),
+  );
+  assert(
+    "peripheral timeout tracks the address until the stale notify drains",
+    radioKt.includes("peripheralNotifyDrain") &&
+      radioKt.includes("beginPeripheralNotifyDrain") &&
+      radioKt.includes("cancelConnection"),
+  );
+  assert(
+    "reconnected peripheral TX waits while a stale notify is draining",
+    radioKt.includes("peripheralNotifyDrain.containsKey") &&
+      radioKt.includes("peripheral wait stale notify"),
+  );
+  assert(
+    "peripheral notify drain ends on callback, disconnect, or a bounded safety timeout",
+    radioKt.includes("finishPeripheralNotifyDrain") &&
+      radioKt.includes("onPeripheralNotifyDisconnected") &&
+      radioKt.includes("PERIPHERAL_NOTIFY_DRAIN_MS"),
+  );
+  const bufferFn = radioKt.slice(
+    radioKt.indexOf("private fun bufferUntilReady"),
+    radioKt.indexOf("private fun flushPendingUntilReady"),
+  );
+  const radioStopFn = radioKt.slice(radioKt.indexOf("fun stop()"), radioKt.indexOf("fun pauseForPair"));
+  const radioPauseFn = radioKt.slice(radioKt.indexOf("fun pauseForPair"), radioKt.indexOf("fun resumeAfterPair"));
+  const radioResumeFn = radioKt.slice(radioKt.indexOf("fun resumeAfterPair"), radioKt.indexOf("fun meshLinksStillUp"));
+  assert(
+    "pendingUntilReady overflow fails the transfer instead of dropping silently",
+    bufferFn.includes("onFail") || bufferFn.includes("failPendingTransfer"),
+  );
+  assert(
+    "stop and pauseForPair clear pendingUntilReady and fail pending transfers",
+    (radioStopFn.includes("clearPendingUntilReady") || radioStopFn.includes("pendingUntilReady.clear")) &&
+      (radioPauseFn.includes("clearPendingUntilReady") || radioPauseFn.includes("pendingUntilReady.clear")) &&
+      radioKt.includes("failPendingTransfer"),
+  );
+  assert(
+    "stop and pause clear peripheral notify drain state",
+    radioStopFn.includes("clearPeripheralNotifyDrain") &&
+      radioPauseFn.includes("clearPeripheralNotifyDrain"),
+  );
+  const applyMtuFn = radioKt.slice(
+    radioKt.indexOf("private fun applyMtu"),
+    radioKt.indexOf("private fun publishLinkMtu"),
+  );
+  const subscribeCentralFn = radioKt.slice(
+    radioKt.indexOf("private fun subscribeCentral"),
+    radioKt.indexOf("private fun scheduleMtuFallback"),
+  );
+  const maybeConnectFn = radioKt.slice(
+    radioKt.indexOf("private fun maybeConnect"),
+    radioKt.indexOf("private fun onPeripheralConnected"),
+  );
+  const peripheralConnectedFn = radioKt.slice(
+    radioKt.indexOf("private fun onPeripheralConnected"),
+    radioKt.indexOf("private fun onPeripheralMtu"),
+  );
+  const peripheralSubscribedFn = radioKt.slice(
+    radioKt.indexOf("private fun onPeripheralSubscribed"),
+    radioKt.indexOf("private fun markPeripheralReady"),
+  );
+  const gattCallbackSrc = radioKt.slice(radioKt.indexOf("private fun gattCallback"));
+  assert(
+    "central link stays unready until CCCD descriptor write completes",
+    gattCallbackSrc.includes("onDescriptorWrite") &&
+      gattCallbackSrc.includes("BitchatMeshUuids.CCCD") &&
+      gattCallbackSrc.includes("BluetoothGatt.GATT_SUCCESS") &&
+      applyMtuFn.includes("subscribeCentral") &&
+      !applyMtuFn.includes("link.ready = true") &&
+      subscribeCentralFn.includes("subscribeStarted") &&
+      radioKt.includes("dropLink(link)"),
+  );
+  assert(
+    "central GATT setup times out and drops a hung unready link",
+    uuids.includes("CENTRAL_SETUP_TIMEOUT_MS") &&
+      radioKt.includes("central setup timeout") &&
+      maybeConnectFn.includes("scheduleCentralSetupTimeout") &&
+      radioKt.includes("CENTRAL_SETUP_TIMEOUT_MS") &&
+      radioKt.includes("!link.ready"),
+  );
+  assert(
+    "unsubscribed peripheral links time out and do not block central connect",
+    uuids.includes("PERIPHERAL_SUBSCRIBE_TIMEOUT_MS") &&
+      radioKt.includes("peripheral subscribe timeout") &&
+      peripheralConnectedFn.includes("schedulePeripheralSubscribeTimeout") &&
+      radioKt.includes("PERIPHERAL_SUBSCRIBE_TIMEOUT_MS") &&
+      maybeConnectFn.includes("subscribed") &&
+      maybeConnectFn.includes("releaseUnsubscribedPeripheral") &&
+      peripheralSubscribedFn.includes("reserveSlot") &&
+      !peripheralSubscribedFn.includes("cancelConnection"),
+  );
+  const connectionStateFn = gattCallbackSrc.slice(
+    gattCallbackSrc.indexOf("onConnectionStateChange"),
+    gattCallbackSrc.indexOf("onServicesDiscovered"),
+  );
+  const servicesDiscoveredFn = gattCallbackSrc.slice(
+    gattCallbackSrc.indexOf("onServicesDiscovered"),
+    gattCallbackSrc.indexOf("onMtuChanged"),
+  );
+  const mtuChangedFn = gattCallbackSrc.slice(
+    gattCallbackSrc.indexOf("onMtuChanged"),
+    gattCallbackSrc.indexOf("onCharacteristicWrite"),
+  );
+  const markCentralReadyFn = radioKt.slice(
+    radioKt.indexOf("private fun markCentralReady"),
+    radioKt.indexOf("private fun scheduleMtuFallback"),
+  );
+  const markPeripheralReadyFn = radioKt.slice(
+    radioKt.indexOf("private fun markPeripheralReady"),
+    radioKt.indexOf("private fun subscribeCentral"),
+  );
+  assert(
+    "stale central GATT callbacks cannot mutate or drop a replacement link",
+    connectionStateFn.includes("links[link.id] !== link") &&
+      connectionStateFn.includes("link.gatt === gatt") &&
+      connectionStateFn.includes("settleConnect(link)") &&
+      connectionStateFn.includes("dropLink(link)") &&
+      !connectionStateFn.includes("dropLink(link.id)") &&
+      servicesDiscoveredFn.includes("links[link.id] !== link") &&
+      servicesDiscoveredFn.includes("link.gatt !== gatt") &&
+      mtuChangedFn.includes("links[link.id] !== link") &&
+      mtuChangedFn.includes("link.gatt !== gatt") &&
+      radioKt.includes("fun dropLink(link: MeshLink"),
+  );
+  assert(
+    "nativeSetLinkMtu runs only after a mesh link is ready",
+    !applyMtuFn.includes("nativeSetLinkMtu") &&
+      markCentralReadyFn.includes("nativeSetLinkMtu") &&
+      markPeripheralReadyFn.includes("nativeSetLinkMtu"),
+  );
+  assert(
+    "maybeConnect gives a fresh unsubscribed peripheral a subscribe grace window",
+    uuids.includes("PERIPHERAL_SUBSCRIBE_GRACE_MS") &&
+      maybeConnectFn.includes("PERIPHERAL_SUBSCRIBE_GRACE_MS") &&
+      radioKt.includes("createdAtMs"),
+  );
+  assert(
+    "late peripheral subscribe drops an unready central instead of ignoring the peer",
+    peripheralSubscribedFn.includes("dropLink(central)") &&
+      peripheralSubscribedFn.includes("!central.ready") &&
+      !peripheralSubscribedFn.includes("links.containsKey(\"c:${device.address}\")"),
+  );
+  const chatsHome = existsSync(join(repoRoot, "app/src/screens/ChatsHomeScreen.tsx"))
+    ? read("app/src/screens/ChatsHomeScreen.tsx")
+    : "";
+  const previewSrc = existsSync(join(repoRoot, "app/src/mesh/meshDmPreview.ts"))
+    ? read("app/src/mesh/meshDmPreview.ts")
+    : "";
+  const radarSrc = existsSync(join(repoRoot, "app/src/components/mesh/MeshRadar.tsx"))
+    ? read("app/src/components/mesh/MeshRadar.tsx")
+    : "";
+  const radarLayout = existsSync(join(repoRoot, "app/src/mesh/meshRadarLayout.ts"))
+    ? read("app/src/mesh/meshRadarLayout.ts")
+    : "";
+  const patchMesh = read("app/scripts/patch-bitchat-mesh.sh");
+  const declineSrc = existsSync(join(repoRoot, "app/src/screens/meshPayDecline.ts"))
+    ? read("app/src/screens/meshPayDecline.ts")
+    : "";
+  const walletPickSrc = existsSync(join(repoRoot, "app/src/screens/meshPayWalletPick.ts"))
+    ? read("app/src/screens/meshPayWalletPick.ts")
+    : "";
+  const scannerKt = read("app/native/bitchat-mesh/BitchatMeshScanner.kt");
+  const tabBar = read("app/src/navigation/MainTabBar.tsx");
+  assert(
+    "Chats tab hosts PayHub without a mesh or Nostr overlay header",
+    homeTabs.includes("ChatsHomeScreen") &&
+      chatsHome.includes("PayHubScreen") &&
+      !chatsHome.includes("meshChatsSectionTitle") &&
+      !chatsHome.includes("meshNostrSectionTitle") &&
+      !chatsHome.includes("listMeshDmInbox") &&
+      !chatsHome.includes("Nearby private chats") &&
+      !channels.includes("meshDmInboxTitle") &&
+      !channels.includes("listMeshDmInbox"),
+  );
+  assert(
+    "PayHubScreen hosts mesh DMs in the unified Chats list",
+    payHub.includes("listMeshDmInbox") &&
+      payHub.includes("subscribeMeshDm") &&
+      payHub.includes("listTofuPins") &&
+      payHub.includes("subscribeMeshRuntime") &&
+      payHub.includes("MeshDmThread") &&
+      payHub.includes("peerIdHex") &&
+      payHub.includes("meshDmPreviewText") &&
+      payHub.includes("meshPeerLabel") &&
+      payHub.includes("sortUnifiedChats") &&
+      payHub.includes("filterUnifiedChats") &&
+      payHub.includes("visibleMeshInboxRows") &&
+      payHub.includes("blockedMeshIds") &&
+      payHub.includes("blockedLoad"),
+  );
+  assert(
+    "mesh DM inbox preview helper keeps short text and hides pay JSON",
+    previewSrc.includes("export function meshDmPreviewText") &&
+      previewSrc.includes("pay_request") &&
+      previewSrc.includes("qwerty") === false,
+  );
+  assert(
+    "MainTabBar unread count includes mesh DM unread",
+    tabBar.includes("listMeshDmUnreadTotal") || tabBar.includes("subscribeMeshDm"),
+  );
+  assert(
+    "notification tap updates MainActivity intent and JS re-consumes the mesh DM peer",
+    patchMesh.includes("onNewIntent") &&
+      patchMesh.includes("setIntent") &&
+      moduleKtM4.includes("onNewIntent") &&
+      moduleKtM4.includes("setIntent") &&
+      dmRuntime.includes("BasicBitchatMesh_onMeshDmOpen"),
+  );
+  assert(
+    "Mesh DM composer sends the latest committed draft, not a stale last character",
+    threadScreen.includes("draftRef") &&
+      threadScreen.includes("draftRef.current") &&
+      threadScreen.includes("onChangeText"),
+  );
+  assert(
+    "outbound mesh pay request keeps sent status and notifies listeners",
+    !amountScreen.includes('status: "pending"') &&
+      sendSrc.includes("notifyMeshDm") &&
+      dmRuntime.includes("export function notifyMeshDm"),
+  );
+  assert(
+    "MeshDmThreadScreen wires Decline and reclassifies inbound pay envelopes on reload",
+    threadScreen.includes("onDecline") &&
+      threadScreen.includes("declineMeshPayRequest") &&
+      declineSrc.includes("pay_decline") &&
+      threadScreen.includes("classifyInboundMeshDmText"),
+  );
+  assert(
+    "mesh Pay selects an Arkade wallet inline when none is active",
+    threadScreen.includes("meshArkadeWalletChoice") &&
+      threadScreen.includes("selectWallet") &&
+      walletPickSrc.includes("export function meshArkadeWalletChoice"),
+  );
+  assert(
+    "Channels radar plots RSSI peers and opens MeshDmThread",
+    channels.includes("MeshRadar") &&
+      radarSrc.includes("Animated") &&
+      radarSrc.includes("stopAnimation") &&
+      radarLayout.includes("rssiToRadius") &&
+      radarLayout.includes("peerAngle") &&
+      scannerKt.includes("rssi") &&
+      radioKt.includes("rssi") &&
+      channels.includes('navigation.navigate("MeshDmThread"') &&
+      channels.includes('t("chat.meshPublicChannelsTitle")'),
+  );
+  const serverDisconnectFn = radioKt.slice(
+    radioKt.indexOf("onDisconnected = { device ->"),
+    radioKt.indexOf("onNotifySent = { device, ok ->"),
+  );
+  const linkTimeoutFn = radioKt.slice(
+    radioKt.indexOf("private fun onLinkTimeout"),
+    radioKt.indexOf("private fun dropLink(link: MeshLink"),
+  );
+  const txQueueKt = read("app/native/bitchat-mesh/BitchatMeshTxQueue.kt");
+  const inboxStore = read("app/src/mesh/meshDmStore.ts");
+  const walletPickLive = existsSync(join(repoRoot, "app/src/screens/meshPayWalletPick.ts"))
+    ? read("app/src/screens/meshPayWalletPick.ts")
+    : "";
+  const linkSimSrc = existsSync(join(repoRoot, "app/src/mesh/meshLinkGuardSim.ts"))
+    ? read("app/src/mesh/meshLinkGuardSim.ts")
+    : "";
+  assert(
+    "mesh Pay binds settlement to the chosen Arkade wallet id",
+    threadScreen.includes("walletRef") &&
+      threadScreen.includes("waitForMeshArkadeWalletBound") &&
+      threadScreen.includes("selectedWallet?.id") &&
+      walletPickLive.includes("export async function waitForMeshArkadeWalletBound") &&
+      walletPickLive.includes("meshArkadeWalletBound"),
+  );
+  assert(
+    "GATT server disconnect and TX timeout drop the captured MeshLink instance",
+    serverDisconnectFn.includes("dropLink(link, fromOsDisconnect = true)") &&
+      !serverDisconnectFn.includes('dropLink("p:') &&
+      !serverDisconnectFn.includes("dropLink(link.id)") &&
+      linkTimeoutFn.includes("dropLink(link") &&
+      !linkTimeoutFn.includes("dropLink(linkId)") &&
+      txQueueKt.includes("onLinkTimeout") &&
+      (txQueueKt.includes("token") || radioKt.includes("txTimeoutTokens")),
+  );
+  assert(
+    "open mesh thread never renders raw Pay-in-Chat JSON",
+    threadScreen.includes("meshPayEnvelopeLine") &&
+      !threadScreen.includes("body={item.body}") &&
+      threadScreen.includes("payEligible") &&
+      threadScreen.includes("meshPreviewPayment") &&
+      threadScreen.includes("isChatEnvelopeJson(item.body)"),
+  );
+  const dropLinkIdFn = radioKt.slice(
+    radioKt.indexOf("private fun dropLink(linkId: String"),
+    radioKt.indexOf("private fun beginPeripheralNotifyDrain"),
+  );
+  assert(
+    "OS peripheral disconnect does not re-arm the expected-disconnect token",
+    radioKt.includes("fromOsDisconnect") &&
+      dropLinkIdFn.includes("fromOsDisconnect") &&
+      serverDisconnectFn.includes("fromOsDisconnect = true") &&
+      !serverDisconnectFn.includes("enqueuePendingOsDisconnect") &&
+      radioKt.includes("peripheralPendingOsDisconnects") &&
+      !radioKt.includes("peripheralDisconnectExpected"),
+  );
+  assert(
+    "proactive peripheral drop increments pending OS disconnects until stop",
+    radioKt.includes("enqueuePendingOsDisconnect") &&
+      radioKt.includes("cancelPeripheralConnection") &&
+      serverDisconnectFn.includes("consumePendingOsDisconnect") &&
+      !peripheralConnectedFn.includes("peripheralPendingOsDisconnects") &&
+      !peripheralSubscribedFn.includes("peripheralPendingOsDisconnects") &&
+      radioStopFn.includes("peripheralPendingOsDisconnects.clear"),
+  );
+  const releaseUnsubscribedFn = radioKt.slice(
+    radioKt.indexOf("private fun releaseUnsubscribedPeripheral"),
+    radioKt.indexOf("private fun onLinkTimeout"),
+  );
+  const sweepDownFn = radioKt.slice(
+    radioKt.indexOf("private fun sweepVerifiedDownLinks"),
+    radioKt.indexOf("private fun hasPeripheralLink"),
+  );
+  assert(
+    "pending OS peripheral disconnects expire and enqueue only after cancelConnection",
+    radioKt.includes("PENDING_OS_DISCONNECT_TTL_MS") &&
+      radioKt.includes("ArrayDeque") &&
+      dropLinkIdFn.includes("fromOsDisconnect") &&
+      releaseUnsubscribedFn.includes("cancelPeripheralConnection") &&
+      sweepDownFn.includes("onMesh") &&
+      !sweepDownFn.includes("peripheralPendingOsDisconnects.remove") &&
+      !radioPauseFn.includes("peripheralPendingOsDisconnects.clear"),
+  );
+  const linkTimeoutSrc = radioKt.slice(
+    radioKt.indexOf("private fun onLinkTimeout"),
+    radioKt.indexOf("private fun dropLink(link: MeshLink"),
+  );
+  const beginDisconnectFn = radioKt.slice(
+    radioKt.indexOf("private fun beginDisconnectAll"),
+    radioKt.indexOf("private fun forceCloseRemainingLinks"),
+  );
+  const forceCloseFn = radioKt.slice(
+    radioKt.indexOf("private fun forceCloseRemainingLinks"),
+    radioKt.indexOf("private fun closeServerForPause"),
+  );
+  const cancelPeripheralFn = radioKt.slice(
+    radioKt.indexOf("private fun cancelPeripheralConnection"),
+    radioKt.indexOf("private fun prunePendingOsDisconnects"),
+  );
+  assert(
+    "cancelConnection always enqueues a pending OS disconnect token",
+    cancelPeripheralFn.includes("cancelConnection") &&
+      cancelPeripheralFn.includes("enqueuePendingOsDisconnect") &&
+      linkTimeoutSrc.includes("cancelPeripheralConnection") &&
+      !linkTimeoutSrc.includes("linkStillConnected") &&
+      releaseUnsubscribedFn.includes("cancelPeripheralConnection") &&
+      beginDisconnectFn.includes("cancelPeripheralConnection") &&
+      forceCloseFn.includes("cancelPeripheralConnection"),
+  );
+  const pendingMapTouches = [
+    "peripheralPendingOsDisconnects",
+    "prunePendingOsDisconnects",
+    "enqueuePendingOsDisconnect",
+    "consumePendingOsDisconnect",
+    "cancelPeripheralConnection",
+    "stampPausedPendingOsDisconnects",
+    "promotePausedPendingOsDisconnects",
+  ];
+  const pendingMapOnlyOnMesh = (fnSrc: string): boolean => {
+    for (const name of pendingMapTouches) {
+      let from = 0;
+      while (from < fnSrc.length) {
+        const idx = fnSrc.indexOf(name, from);
+        if (idx < 0) break;
+        const before = fnSrc.slice(0, idx);
+        const lastOnMesh = before.lastIndexOf("onMesh");
+        if (lastOnMesh < 0) return false;
+        const between = before.slice(lastOnMesh);
+        const opens = (between.match(/\{/g) ?? []).length;
+        const closes = (between.match(/\}/g) ?? []).length;
+        if (opens <= closes) return false;
+        from = idx + name.length;
+      }
+    }
+    return true;
+  };
+  assert(
+    "pending OS disconnect map is touched only on the mesh executor",
+    pendingMapOnlyOnMesh(sweepDownFn) &&
+      pendingMapOnlyOnMesh(radioStopFn) &&
+      pendingMapOnlyOnMesh(radioPauseFn) &&
+      radioStopFn.includes("peripheralPendingOsDisconnects.clear") &&
+      !radioPauseFn.includes("peripheralPendingOsDisconnects.clear") &&
+      !sweepDownFn.includes("peripheralPendingOsDisconnects.remove") &&
+      !sweepDownFn.includes("enqueuePendingOsDisconnect"),
+  );
+  assert(
+    "pauseForPair cancel uses a TTL that covers PAUSE_BOUND_MS plus the normal pending TTL",
+    radioPauseFn.includes("Long.MAX_VALUE") &&
+      cancelPeripheralFn.includes("ttlMs") &&
+      radioKt.includes("fun enqueuePendingOsDisconnect") &&
+      radioStopFn.includes("beginDisconnectAll()") &&
+      !radioKt.includes("PAUSE_PENDING_OS_DISCONNECT_TTL_MS"),
+  );
+  assert(
+    "resumeAfterPair stamps paused pending OS disconnects only after radio is live",
+    radioResumeFn.includes("onMesh") &&
+      radioResumeFn.includes("stampPausedPendingOsDisconnects") &&
+      radioKt.includes("Long.MAX_VALUE") &&
+      radioKt.includes("stampPausedPendingOsDisconnects") &&
+      radioResumeFn.indexOf("stampPausedPendingOsDisconnects") >
+        radioResumeFn.indexOf("startAdvertiseAndScan") &&
+      radioResumeFn.indexOf("stampPausedPendingOsDisconnects") > radioResumeFn.lastIndexOf("radioLive()") &&
+      radioResumeFn.indexOf("stampPausedPendingOsDisconnects") >
+        radioResumeFn.indexOf("openServerAndRadio") &&
+      !radioResumeFn.slice(0, radioResumeFn.indexOf("openServerAndRadio")).includes("stampPausedPendingOsDisconnects") &&
+      pendingMapOnlyOnMesh(radioResumeFn),
+  );
+  assert(
+    "paused peripheral connect reject uses Long.MAX_VALUE pending tokens",
+    peripheralConnectedFn.includes("if (!running || paused)") &&
+      peripheralConnectedFn.includes("Long.MAX_VALUE") &&
+      peripheralConnectedFn.includes("cancelPeripheralConnection") &&
+      /if\s*\(\s*!running\s*\|\|\s*paused\s*\)[\s\S]*Long\.MAX_VALUE/.test(peripheralConnectedFn),
+  );
+  assert(
+    "duplicate live central glare reject enqueues a pending OS disconnect token",
+    peripheralConnectedFn.includes('links.containsKey("c:${device.address}")') &&
+      /if\s*\(\s*links\.containsKey\("c:\$\{device\.address\}"\)\s*\)[\s\S]*cancelPeripheralConnection\(device/.test(
+        peripheralConnectedFn,
+      ) &&
+      !peripheralConnectedFn.includes('links.containsKey(id) || links.containsKey("c:${device.address}")'),
+  );
+  assert(
+    "duplicate live peripheral STATE_CONNECTED is ignored without canceling L1",
+    /if\s*\(\s*links\.containsKey\(id\)\s*\)\s*return/.test(peripheralConnectedFn) &&
+      !/if\s*\(\s*links\.containsKey\(id\)\s*\)[^\n]*cancelPeripheralConnection/.test(peripheralConnectedFn),
+  );
+  const promotePausedFn = radioKt.slice(
+    radioKt.indexOf("private fun promotePausedPendingOsDisconnects"),
+    radioKt.indexOf("private fun stampPausedPendingOsDisconnects"),
+  );
+  const stampPausedFn = radioKt.slice(
+    radioKt.indexOf("private fun stampPausedPendingOsDisconnects"),
+    radioKt.indexOf("private fun consumePendingOsDisconnect"),
+  );
+  assert(
+    "pending OS disconnect ArrayDeque updates use deque operations instead of index access",
+    promotePausedFn.includes("removeFirst") &&
+      promotePausedFn.includes("addLast") &&
+      stampPausedFn.includes("removeFirst") &&
+      stampPausedFn.includes("addLast") &&
+      !promotePausedFn.includes("queue[") &&
+      !stampPausedFn.includes("queue[") &&
+      !radioKt.includes("queue[i]"),
+  );
+  assert(
+    "pauseForPair promotes already queued finite pending tokens to Long.MAX_VALUE",
+    radioPauseFn.includes("onMesh") &&
+      radioPauseFn.includes("Long.MAX_VALUE") &&
+      (radioPauseFn.includes("promotePausedPendingOsDisconnects") ||
+        radioPauseFn.includes("prunePendingOsDisconnects")) &&
+      radioKt.includes("fun promotePausedPendingOsDisconnects") &&
+      pendingMapOnlyOnMesh(radioPauseFn),
+  );
+  assert(
+    "slot-full peripheral subscribe cancels the connection and enqueues a pending token",
+    peripheralSubscribedFn.includes("if (!reserveSlot())") &&
+      /if\s*\(\s*!reserveSlot\(\)\s*\)[\s\S]*cancelPeripheralConnection\(device\)/.test(peripheralSubscribedFn),
+  );
+  assert(
+    "PayHubScreen chat rows show Nostr and Mesh transport tags",
+    payHub.includes("chatTransportBadge") &&
+      payHub.includes('chatTransportBadge("nostr")') &&
+      payHub.includes('chatTransportBadge("mesh")') &&
+      payHub.includes("labelKey") &&
+      !chatsHome.includes("meshNostrSectionTitle"),
+  );
+  assert(
+    "mesh inbox rows carry kind so file previews stay labeled",
+    inboxStore.includes("kind: row.kind") &&
+      payHub.includes("row.kind") &&
+      payHub.includes("meshDmPreviewText"),
+  );
+  assert(
+    "multi-wallet Arkade picker is a modal",
+    threadScreen.includes("<Modal") &&
+      threadScreen.includes("walletChoices") &&
+      threadScreen.includes("chat.cancel"),
+  );
+  assert(
+    "mesh Pay parses pay_to_json through a guarded helper",
+    threadScreen.includes("meshPayDestinationFromJson") &&
+      !threadScreen.includes("JSON.parse(row.pay_to_json)"),
+  );
+  assert(
+    "BLE link-replacement guard sim exists",
+    linkSimSrc.includes("export class MeshLinkGuardSim") &&
+      linkSimSrc.includes("dropLinkInstance") &&
+      linkSimSrc.includes("PERIPHERAL_SUBSCRIBE_GRACE_MS"),
+  );
+  if (previewSrc) {
+    const { meshDmPreviewText } = await import("../src/mesh/meshDmPreview");
+    assert("preview keeps qwerty", meshDmPreviewText("qwerty") === "qwerty");
+    assert("preview keeps hi", meshDmPreviewText("hi") === "hi");
+    assert("preview keeps Qwer", meshDmPreviewText("Qwer") === "Qwer");
+    assert("preview keeps a", meshDmPreviewText("a") === "a");
+    assert(
+      "preview hides pay request JSON",
+      !meshDmPreviewText(
+        '{"v":1,"type":"basic.wallet.chat.pay_request","requestId":"r","amountSats":21,"asset":"btc","expiresAt":1,"sentAt":1}',
+      ).includes("pay_request"),
+    );
+  } else {
+    assert("meshDmPreview helper exists", false);
+  }
+  if (radarLayout) {
+    const { rssiToRadius, peerAngle, separatePeerAngles } = await import("../src/mesh/meshRadarLayout");
+    assert("strong RSSI sits near the radar center", rssiToRadius(-45, 100) < rssiToRadius(-95, 100));
+    assert("RSSI radius stays inside the radar", rssiToRadius(-20, 100) >= 8 && rssiToRadius(-120, 100) <= 100);
+    const a1 = peerAngle("aabbccddeeff0011");
+    const a2 = peerAngle("aabbccddeeff0011");
+    assert("peer angle is deterministic", a1 === a2);
+    const separated = separatePeerAngles([
+      { id: "aa", angle: 10 },
+      { id: "bb", angle: 12 },
+    ]);
+    assert("colliding radar angles separate", Math.abs(separated[0]!.angle - separated[1]!.angle) >= 8);
+  } else {
+    assert("meshRadarLayout helper exists", false);
+  }
+  if (walletPickSrc) {
+    const { meshArkadeWalletChoice } = await import("../src/screens/meshPayWalletPick");
+    const ark = { id: "w1", kind: "arkade" as const, label: "Personal", networkId: "mutinynet" as const, createdAt: 1, sortOrder: 0, tag: "main", meta: null };
+    const ln = { id: "w2", kind: "lightning" as const, label: "LN", networkId: "mutinynet" as const, createdAt: 1, sortOrder: 1, tag: null, meta: null };
+    assert("active Arkade wallet pays immediately", meshArkadeWalletChoice([ark], ark).kind === "ready");
+    assert("single Arkade wallet auto-selects", meshArkadeWalletChoice([ark, ln], ln).kind === "auto");
+    assert("no Arkade wallet is explicit", meshArkadeWalletChoice([ln], ln).kind === "none");
+    const ark2 = { ...ark, id: "w3", label: "Savings" };
+    assert("multiple Arkade wallets need a picker", meshArkadeWalletChoice([ark, ark2], ln).kind === "pick");
+    const walletBind = await import("../src/screens/meshPayWalletPick");
+    if (
+      typeof walletBind.meshArkadeWalletBound !== "function" ||
+      typeof walletBind.waitForMeshArkadeWalletBound !== "function"
+    ) {
+      assert("wallet-id binding helpers exist", false);
+    } else {
+      assert(
+        "stale Lightning selection is not bound to Arkade wallet B",
+        walletBind.meshArkadeWalletBound({
+          chosenId: "w3",
+          selectedId: "w2",
+          openWalletId: "w2",
+          walletOpen: true,
+        }) === false,
+      );
+      let live = {
+        selectedId: "w2" as string | null,
+        openWalletId: "w2" as string | null,
+        walletOpen: true,
+      };
+      let ticks = 0;
+      const bound = await walletBind.waitForMeshArkadeWalletBound("w3", () => live, {
+        timeoutMs: 200,
+        intervalMs: 10,
+        sleep: async () => {
+          ticks += 1;
+          if (ticks >= 2) {
+            live = { selectedId: "w3", openWalletId: "w3", walletOpen: true };
+          }
+        },
+      });
+      assert("wallet-id binding waits until Arkade wallet B is open", bound === true && ticks >= 2);
+      const timedOut = await walletBind.waitForMeshArkadeWalletBound(
+        "w3",
+        () => ({ selectedId: "w2", openWalletId: "w2", walletOpen: true }),
+        { timeoutMs: 30, intervalMs: 10, sleep: async () => undefined },
+      );
+      assert("wallet-id binding fails closed when the chosen wallet never opens", timedOut === false);
+    }
+  } else {
+    assert("meshPayWalletPick helper exists", false);
+  }
+  if (previewSrc) {
+    const { meshDmPreviewText } = await import("../src/mesh/meshDmPreview");
+    assert("file kind preview uses File label", meshDmPreviewText("", undefined, "file") === "File");
+  }
+  if (existsSync(join(repoRoot, "app/src/mesh/meshPayEnvelopeLine.ts"))) {
+    const { meshPayEnvelopeLine } = await import("../src/mesh/meshPayEnvelopeLine");
+    assert(
+      "pay request envelope line hides JSON",
+      meshPayEnvelopeLine(
+        { type: "basic.wallet.chat.pay_request", amountSats: 21 },
+        { request: "Payment request", declined: "Payment declined", sent: "Payment sent" },
+      ) === "Payment request · 21 sats",
+    );
+    assert(
+      "pay decline envelope line hides JSON",
+      meshPayEnvelopeLine(
+        { type: "basic.wallet.chat.pay_decline" },
+        { request: "Payment request", declined: "Payment declined", sent: "Payment sent" },
+      ) === "Payment declined",
+    );
+    const envelopeLine = await import("../src/mesh/meshPayEnvelopeLine");
+    if (typeof envelopeLine.meshPayEnvelopeDisplay !== "function") {
+      assert("unparseable envelope JSON uses Payment label", false);
+    } else {
+      const unparsed = envelopeLine.meshPayEnvelopeDisplay(null, {
+        request: "Payment request",
+        declined: "Payment declined",
+        sent: "Payment sent",
+        payment: "Payment",
+      });
+      assert(
+        "unparseable envelope JSON uses Payment label",
+        unparsed === "Payment" && !unparsed.includes("{") && !unparsed.includes("basic.wallet.chat"),
+      );
+    }
+  } else {
+    assert("meshPayEnvelopeLine helper exists", false);
+  }
+  const payChecks = await import("../src/screens/meshPayChecks");
+  if (typeof payChecks.meshPayDestinationFromJson !== "function") {
+    assert("guarded pay dest parser exists", false);
+  } else {
+    assert(
+      "guarded pay dest parser accepts ark JSON",
+      payChecks.meshPayDestinationFromJson('{"kind":"ark","value":"tark1qq"}')?.kind === "ark",
+    );
+    assert(
+      "guarded pay dest parser rejects corrupt JSON",
+      payChecks.meshPayDestinationFromJson("{nope") === null,
+    );
+  }
+  if (existsSync(join(repoRoot, "app/src/mesh/meshLinkGuardSim.ts"))) {
+    const { MeshLinkGuardSim } = await import("../src/mesh/meshLinkGuardSim");
+    const staleDisc = new MeshLinkGuardSim();
+    const l1 = staleDisc.addLink("c:aa", true);
+    staleDisc.markReady(l1);
+    staleDisc.dropLinkInstance(l1);
+    const l2 = staleDisc.addLink("c:aa", true);
+    staleDisc.markReady(l2);
+    staleDisc.onDisconnected(l1);
+    assert(
+      "stale DISCONNECTED after replacement keeps L2",
+      staleDisc.live("c:aa") === l2 && staleDisc.slotCount() === 1 && staleDisc.nativeReadyCount() === 1,
+    );
+    const staleMtu = new MeshLinkGuardSim();
+    const m1 = staleMtu.addLink("c:bb", true);
+    staleMtu.dropLinkInstance(m1);
+    const m2 = staleMtu.addLink("c:bb", true);
+    staleMtu.markReady(m2);
+    staleMtu.onMtuChanged(m1, 512);
+    assert(
+      "stale onMtuChanged after replacement keeps L2",
+      staleMtu.live("c:bb") === m2 && staleMtu.slotCount() === 1 && staleMtu.nativeReadyCount() === 1,
+    );
+    const lateSub = new MeshLinkGuardSim();
+    const unready = lateSub.addLink("c:cc", true);
+    lateSub.onPeripheralSubscribed("cc");
+    assert(
+      "late peripheral subscribe drops unready central",
+      lateSub.live("c:cc") == null &&
+        lateSub.live("p:cc") != null &&
+        lateSub.live("p:cc") !== unready &&
+        lateSub.slotCount() === 1,
+    );
+    const grace = new MeshLinkGuardSim();
+    const peripheral = grace.addLink("p:dd", false);
+    grace.nowMs = peripheral.createdAtMs + 500;
+    grace.onScanHit("dd");
+    assert(
+      "scan hit inside subscribe grace keeps the peripheral",
+      grace.live("p:dd") === peripheral && grace.live("c:dd") == null && grace.slotCount() === 1,
+    );
+    const timeout = new MeshLinkGuardSim();
+    const t1 = timeout.addLink("c:ee", true);
+    timeout.markReady(t1);
+    timeout.queueTxTimeout(t1);
+    timeout.dropLinkInstance(t1);
+    const t2 = timeout.addLink("c:ee", true);
+    timeout.markReady(t2);
+    timeout.fireQueuedTxTimeout();
+    assert(
+      "queued TX timeout for L1 does not drop replacement L2",
+      timeout.live("c:ee") === t2 && timeout.slotCount() === 1 && timeout.nativeReadyCount() === 1,
+    );
+    const peri = new MeshLinkGuardSim();
+    if (typeof peri.onOsPeripheralDisconnected !== "function") {
+      assert("peripheral OS disconnect reconnect then second disconnect frees the slot", false);
+    } else {
+      const p1 = peri.addLink("p:ff", false);
+      peri.markReady(p1);
+      peri.onOsPeripheralDisconnected("ff");
+      const firstDropped = peri.live("p:ff") == null && peri.slotCount() === 0;
+      const p2 = peri.addLink("p:ff", false);
+      peri.markReady(p2);
+      peri.onOsPeripheralDisconnected("ff");
+      assert(
+        "peripheral OS disconnect reconnect then second disconnect frees the slot",
+        firstDropped && peri.live("p:ff") == null && peri.slotCount() === 0 && peri.nativeReadyCount() === 0,
+      );
+      const late = new MeshLinkGuardSim();
+      const late1 = late.addLink("p:gg", false);
+      late.markReady(late1);
+      late.dropLinkInstance(late1, false, true);
+      const late2 = late.addLink("p:gg", false);
+      late.markReady(late2);
+      late.onOsPeripheralDisconnected("gg");
+      const survived = late.live("p:gg") === late2 && late.slotCount() === 1 && late.nativeReadyCount() === 1;
+      late.onOsPeripheralDisconnected("gg");
+      assert(
+        "late OS disconnect after proactive drop keeps replacement then real disconnect drops it",
+        survived && late.live("p:gg") == null && late.slotCount() === 0 && late.nativeReadyCount() === 0,
+      );
+      if (
+        typeof peri.releaseUnsubscribedPeripheral !== "function" ||
+        typeof peri.sweepVerifiedDownLinks !== "function" ||
+        typeof peri.pauseForPair !== "function" ||
+        typeof peri.cancelPeripheralConnection !== "function" ||
+        typeof peri.resumeAfterPair !== "function" ||
+        typeof peri.startResumeAfterPair !== "function" ||
+        typeof peri.completeResumeAfterPair !== "function" ||
+        typeof peri.failResumeAfterPair !== "function" ||
+        typeof peri.onPeripheralConnected !== "function"
+      ) {
+        assert("subscribe timeout drop reconnect then real L2 disconnect drops L2", false);
+        assert("sweep verified-down drop without OS callback lets later L2 disconnect drop L2", false);
+        assert("lost OS callback expires after TTL so later L2 disconnect drops L2", false);
+        assert("pauseForPair keeps pending tokens so late L1 disconnect keeps L2 then real L2 disconnect drops it", false);
+        assert("verified-down drop without callback expires then later L2 disconnect drops L2", false);
+        assert("pause longer than 2.5s still keeps L2 across late L1 disconnect", false);
+        assert("pause longer than 12.5s keeps L2 across late L1 disconnect after resume", false);
+        assert("post-resume missing pause callback expires so later L2 disconnect drops L2", false);
+        assert("pause callback during pause lets later L2 disconnect drop L2", false);
+        assert("resume wait longer than 2.5s keeps L2 across late L1 disconnect after resume completes", false);
+        assert("failed resume keeps Infinity tokens until a later successful resume", false);
+        assert("paused rejected peripheral connect keeps L2 across late disconnect after resume", false);
+        assert("duplicate live central reject keeps later peripheral L2 across late OS disconnect", false);
+        assert("pre-pause 2.5s token survives 60s pause so late L1 disconnect keeps L2", false);
+        assert("slot-full subscribe reject keeps later L2 across late OS disconnect", false);
+        assert("duplicate live peripheral STATE_CONNECTED keeps L1 until its real disconnect", false);
+      } else {
+        const grace = new MeshLinkGuardSim();
+        const g1 = grace.addLink("p:hh", false);
+        grace.nowMs = g1.createdAtMs + 2_500;
+        grace.releaseUnsubscribedPeripheral(g1);
+        const g2 = grace.addLink("p:hh", false);
+        grace.markReady(g2);
+        grace.onOsPeripheralDisconnected("hh");
+        const lateKept = grace.live("p:hh") === g2 && grace.slotCount() === 1;
+        grace.onOsPeripheralDisconnected("hh");
+        assert(
+          "subscribe timeout drop reconnect then real L2 disconnect drops L2",
+          lateKept && grace.live("p:hh") == null && grace.slotCount() === 0 && grace.nativeReadyCount() === 0,
+        );
+        const swept = new MeshLinkGuardSim();
+        const s1 = swept.addLink("p:ii", false);
+        swept.markReady(s1);
+        swept.cancelPeripheralConnection("ii");
+        swept.sweepVerifiedDownLinks(s1);
+        const s2 = swept.addLink("p:ii", false);
+        swept.markReady(s2);
+        swept.onOsPeripheralDisconnected("ii");
+        const sweepKept = swept.live("p:ii") === s2 && swept.slotCount() === 1;
+        swept.onOsPeripheralDisconnected("ii");
+        assert(
+          "sweep verified-down drop without OS callback lets later L2 disconnect drop L2",
+          sweepKept && swept.live("p:ii") == null && swept.slotCount() === 0 && swept.nativeReadyCount() === 0,
+        );
+        const expiredSweep = new MeshLinkGuardSim();
+        const es1 = expiredSweep.addLink("p:il", false);
+        expiredSweep.markReady(es1);
+        expiredSweep.cancelPeripheralConnection("il");
+        expiredSweep.sweepVerifiedDownLinks(es1);
+        expiredSweep.nowMs += 3_000;
+        const es2 = expiredSweep.addLink("p:il", false);
+        expiredSweep.markReady(es2);
+        expiredSweep.onOsPeripheralDisconnected("il");
+        assert(
+          "verified-down drop without callback expires then later L2 disconnect drops L2",
+          expiredSweep.live("p:il") == null && expiredSweep.slotCount() === 0 && expiredSweep.nativeReadyCount() === 0,
+        );
+        const expired = new MeshLinkGuardSim();
+        const e1 = expired.addLink("p:jj", false);
+        expired.markReady(e1);
+        expired.dropLinkInstance(e1, false, true);
+        expired.nowMs += 3_000;
+        const e2 = expired.addLink("p:jj", false);
+        expired.markReady(e2);
+        expired.onOsPeripheralDisconnected("jj");
+        assert(
+          "lost OS callback expires after TTL so later L2 disconnect drops L2",
+          expired.live("p:jj") == null && expired.slotCount() === 0 && expired.nativeReadyCount() === 0,
+        );
+        const paused = new MeshLinkGuardSim();
+        const pPause = paused.addLink("p:kk", false);
+        paused.markReady(pPause);
+        paused.cancelPeripheralConnection("kk");
+        paused.dropLinkInstance(pPause, false, false);
+        paused.pauseForPair();
+        const pResume = paused.addLink("p:kk", false);
+        paused.markReady(pResume);
+        paused.onOsPeripheralDisconnected("kk");
+        const pauseKept = paused.live("p:kk") === pResume && paused.slotCount() === 1;
+        paused.onOsPeripheralDisconnected("kk");
+        assert(
+          "pauseForPair keeps pending tokens so late L1 disconnect keeps L2 then real L2 disconnect drops it",
+          pauseKept && paused.live("p:kk") == null && paused.slotCount() === 0 && paused.nativeReadyCount() === 0,
+        );
+        const longPause = new MeshLinkGuardSim();
+        const lp1 = longPause.addLink("p:mm", false);
+        longPause.markReady(lp1);
+        longPause.cancelPeripheralConnection("mm", 12_500);
+        longPause.dropLinkInstance(lp1, false, false);
+        longPause.pauseForPair();
+        longPause.nowMs += 6_000;
+        longPause.sweepVerifiedDownLinks(lp1);
+        const lp2 = longPause.addLink("p:mm", false);
+        longPause.markReady(lp2);
+        longPause.onOsPeripheralDisconnected("mm");
+        const longPauseKept6s = longPause.live("p:mm") === lp2 && longPause.slotCount() === 1;
+        longPause.onOsPeripheralDisconnected("mm");
+        const longPauseDropped6s =
+          longPause.live("p:mm") == null && longPause.slotCount() === 0 && longPause.nativeReadyCount() === 0;
+        const longPauseBound = new MeshLinkGuardSim();
+        const lb1 = longPauseBound.addLink("p:mn", false);
+        longPauseBound.markReady(lb1);
+        longPauseBound.cancelPeripheralConnection("mn", 12_500);
+        longPauseBound.dropLinkInstance(lb1, false, false);
+        longPauseBound.pauseForPair();
+        longPauseBound.nowMs += 10_000;
+        longPauseBound.sweepVerifiedDownLinks(lb1);
+        const lb2 = longPauseBound.addLink("p:mn", false);
+        longPauseBound.markReady(lb2);
+        longPauseBound.onOsPeripheralDisconnected("mn");
+        const longPauseKept10s = longPauseBound.live("p:mn") === lb2 && longPauseBound.slotCount() === 1;
+        longPauseBound.onOsPeripheralDisconnected("mn");
+        assert(
+          "pause longer than 2.5s still keeps L2 across late L1 disconnect",
+          longPauseKept6s &&
+            longPauseDropped6s &&
+            longPauseKept10s &&
+            longPauseBound.live("p:mn") == null &&
+            longPauseBound.slotCount() === 0 &&
+            longPauseBound.nativeReadyCount() === 0,
+        );
+        const pausedLong = new MeshLinkGuardSim();
+        const pl1 = pausedLong.addLink("p:mp", false);
+        pausedLong.markReady(pl1);
+        pausedLong.cancelPeripheralConnection("mp", Number.POSITIVE_INFINITY);
+        pausedLong.dropLinkInstance(pl1, false, false);
+        pausedLong.pauseForPair();
+        pausedLong.nowMs += 60_000;
+        pausedLong.resumeAfterPair();
+        const pl2 = pausedLong.addLink("p:mp", false);
+        pausedLong.markReady(pl2);
+        pausedLong.onOsPeripheralDisconnected("mp");
+        const pausedLongKept = pausedLong.live("p:mp") === pl2 && pausedLong.slotCount() === 1;
+        pausedLong.onOsPeripheralDisconnected("mp");
+        assert(
+          "pause longer than 12.5s keeps L2 across late L1 disconnect after resume",
+          pausedLongKept &&
+            pausedLong.live("p:mp") == null &&
+            pausedLong.slotCount() === 0 &&
+            pausedLong.nativeReadyCount() === 0,
+        );
+        const pausedExpire = new MeshLinkGuardSim();
+        const px1 = pausedExpire.addLink("p:mq", false);
+        pausedExpire.markReady(px1);
+        pausedExpire.cancelPeripheralConnection("mq", Number.POSITIVE_INFINITY);
+        pausedExpire.dropLinkInstance(px1, false, false);
+        pausedExpire.pauseForPair();
+        pausedExpire.nowMs += 60_000;
+        pausedExpire.resumeAfterPair();
+        pausedExpire.nowMs += 2_501;
+        const px2 = pausedExpire.addLink("p:mq", false);
+        pausedExpire.markReady(px2);
+        pausedExpire.onOsPeripheralDisconnected("mq");
+        assert(
+          "post-resume missing pause callback expires so later L2 disconnect drops L2",
+          pausedExpire.live("p:mq") == null && pausedExpire.slotCount() === 0 && pausedExpire.nativeReadyCount() === 0,
+        );
+        const pausedDuring = new MeshLinkGuardSim();
+        const pd1 = pausedDuring.addLink("p:mr", false);
+        pausedDuring.markReady(pd1);
+        pausedDuring.cancelPeripheralConnection("mr", Number.POSITIVE_INFINITY);
+        pausedDuring.dropLinkInstance(pd1, false, false);
+        pausedDuring.pauseForPair();
+        pausedDuring.onOsPeripheralDisconnected("mr");
+        pausedDuring.resumeAfterPair();
+        const pd2 = pausedDuring.addLink("p:mr", false);
+        pausedDuring.markReady(pd2);
+        pausedDuring.onOsPeripheralDisconnected("mr");
+        assert(
+          "pause callback during pause lets later L2 disconnect drop L2",
+          pausedDuring.live("p:mr") == null && pausedDuring.slotCount() === 0 && pausedDuring.nativeReadyCount() === 0,
+        );
+        const slowResume = new MeshLinkGuardSim();
+        const sr1 = slowResume.addLink("p:ms", false);
+        slowResume.markReady(sr1);
+        slowResume.cancelPeripheralConnection("ms", Number.POSITIVE_INFINITY);
+        slowResume.dropLinkInstance(sr1, false, false);
+        slowResume.pauseForPair();
+        slowResume.nowMs += 60_000;
+        slowResume.startResumeAfterPair();
+        slowResume.nowMs += 6_000;
+        slowResume.completeResumeAfterPair();
+        const sr2 = slowResume.addLink("p:ms", false);
+        slowResume.markReady(sr2);
+        slowResume.nowMs += 1_000;
+        slowResume.onOsPeripheralDisconnected("ms");
+        const slowResumeKept = slowResume.live("p:ms") === sr2 && slowResume.slotCount() === 1;
+        slowResume.onOsPeripheralDisconnected("ms");
+        assert(
+          "resume wait longer than 2.5s keeps L2 across late L1 disconnect after resume completes",
+          slowResumeKept &&
+            slowResume.live("p:ms") == null &&
+            slowResume.slotCount() === 0 &&
+            slowResume.nativeReadyCount() === 0,
+        );
+        const failedResume = new MeshLinkGuardSim();
+        const fr1 = failedResume.addLink("p:mt", false);
+        failedResume.markReady(fr1);
+        failedResume.cancelPeripheralConnection("mt", Number.POSITIVE_INFINITY);
+        failedResume.dropLinkInstance(fr1, false, false);
+        failedResume.pauseForPair();
+        failedResume.startResumeAfterPair();
+        failedResume.nowMs += 4_000;
+        failedResume.failResumeAfterPair();
+        failedResume.nowMs += 20_000;
+        failedResume.startResumeAfterPair();
+        failedResume.completeResumeAfterPair();
+        const fr2 = failedResume.addLink("p:mt", false);
+        failedResume.markReady(fr2);
+        failedResume.onOsPeripheralDisconnected("mt");
+        const failedResumeKept = failedResume.live("p:mt") === fr2 && failedResume.slotCount() === 1;
+        failedResume.onOsPeripheralDisconnected("mt");
+        const failedResumeDropped =
+          failedResume.live("p:mt") == null && failedResume.slotCount() === 0 && failedResume.nativeReadyCount() === 0;
+        const failedResumeExpire = new MeshLinkGuardSim();
+        const fe1 = failedResumeExpire.addLink("p:mu", false);
+        failedResumeExpire.markReady(fe1);
+        failedResumeExpire.cancelPeripheralConnection("mu", Number.POSITIVE_INFINITY);
+        failedResumeExpire.dropLinkInstance(fe1, false, false);
+        failedResumeExpire.pauseForPair();
+        failedResumeExpire.startResumeAfterPair();
+        failedResumeExpire.nowMs += 4_000;
+        failedResumeExpire.failResumeAfterPair();
+        failedResumeExpire.nowMs += 20_000;
+        failedResumeExpire.startResumeAfterPair();
+        failedResumeExpire.completeResumeAfterPair();
+        failedResumeExpire.nowMs += 2_501;
+        const fe2 = failedResumeExpire.addLink("p:mu", false);
+        failedResumeExpire.markReady(fe2);
+        failedResumeExpire.onOsPeripheralDisconnected("mu");
+        assert(
+          "failed resume keeps Infinity tokens until a later successful resume",
+          failedResumeKept &&
+            failedResumeDropped &&
+            failedResumeExpire.live("p:mu") == null &&
+            failedResumeExpire.slotCount() === 0 &&
+            failedResumeExpire.nativeReadyCount() === 0,
+        );
+        const pausedReject = new MeshLinkGuardSim();
+        pausedReject.pauseForPair();
+        pausedReject.onPeripheralConnected("mv");
+        pausedReject.nowMs += 20_000;
+        pausedReject.resumeAfterPair();
+        const pv2 = pausedReject.addLink("p:mv", false);
+        pausedReject.markReady(pv2);
+        pausedReject.onOsPeripheralDisconnected("mv");
+        const pausedRejectKept = pausedReject.live("p:mv") === pv2 && pausedReject.slotCount() === 1;
+        pausedReject.onOsPeripheralDisconnected("mv");
+        assert(
+          "paused rejected peripheral connect keeps L2 across late disconnect after resume",
+          pausedRejectKept &&
+            pausedReject.live("p:mv") == null &&
+            pausedReject.slotCount() === 0 &&
+            pausedReject.nativeReadyCount() === 0,
+        );
+        const dupCentral = new MeshLinkGuardSim();
+        const dc1 = dupCentral.addLink("c:mw", true);
+        dupCentral.markReady(dc1);
+        dupCentral.onPeripheralConnected("mw");
+        dupCentral.dropLinkInstance(dc1);
+        const dc2 = dupCentral.addLink("p:mw", false);
+        dupCentral.markReady(dc2);
+        dupCentral.onOsPeripheralDisconnected("mw");
+        const dupCentralKept = dupCentral.live("p:mw") === dc2 && dupCentral.slotCount() === 1;
+        dupCentral.onOsPeripheralDisconnected("mw");
+        assert(
+          "duplicate live central reject keeps later peripheral L2 across late OS disconnect",
+          dupCentralKept &&
+            dupCentral.live("p:mw") == null &&
+            dupCentral.slotCount() === 0 &&
+            dupCentral.nativeReadyCount() === 0,
+        );
+        const prePause = new MeshLinkGuardSim();
+        const pp1 = prePause.addLink("p:mx", false);
+        prePause.markReady(pp1);
+        prePause.cancelPeripheralConnection("mx");
+        prePause.dropLinkInstance(pp1, false, false);
+        prePause.pauseForPair();
+        prePause.nowMs += 60_000;
+        prePause.resumeAfterPair();
+        const pp2 = prePause.addLink("p:mx", false);
+        prePause.markReady(pp2);
+        prePause.onOsPeripheralDisconnected("mx");
+        const prePauseKept = prePause.live("p:mx") === pp2 && prePause.slotCount() === 1;
+        prePause.onOsPeripheralDisconnected("mx");
+        assert(
+          "pre-pause 2.5s token survives 60s pause so late L1 disconnect keeps L2",
+          prePauseKept &&
+            prePause.live("p:mx") == null &&
+            prePause.slotCount() === 0 &&
+            prePause.nativeReadyCount() === 0,
+        );
+        const slotFull = new MeshLinkGuardSim();
+        for (let i = 0; i < 6; i += 1) {
+          const filled = slotFull.addLink(`c:s${i}`, true);
+          slotFull.markReady(filled);
+        }
+        slotFull.onPeripheralSubscribed("my");
+        const slotFullRejected = slotFull.live("p:my") == null && slotFull.slotCount() === 6;
+        const freed = slotFull.live("c:s0");
+        if (freed) slotFull.dropLinkInstance(freed);
+        const sy2 = slotFull.addLink("p:my", false);
+        slotFull.markReady(sy2);
+        slotFull.onOsPeripheralDisconnected("my");
+        const slotFullKept = slotFull.live("p:my") === sy2 && slotFull.slotCount() === 6;
+        slotFull.onOsPeripheralDisconnected("my");
+        assert(
+          "slot-full subscribe reject keeps later L2 across late OS disconnect",
+          slotFullRejected &&
+            slotFullKept &&
+            slotFull.live("p:my") == null &&
+            slotFull.slotCount() === 5 &&
+            slotFull.nativeReadyCount() === 5,
+        );
+        const dupPeri = new MeshLinkGuardSim();
+        const dp1 = dupPeri.addLink("p:aa", false);
+        dupPeri.markReady(dp1);
+        dupPeri.onPeripheralConnected("aa");
+        const dupPeriKept = dupPeri.live("p:aa") === dp1 && dupPeri.slotCount() === 1;
+        dupPeri.onOsPeripheralDisconnected("aa");
+        assert(
+          "duplicate live peripheral STATE_CONNECTED keeps L1 until its real disconnect",
+          dupPeriKept &&
+            dupPeri.live("p:aa") == null &&
+            dupPeri.slotCount() === 0 &&
+            dupPeri.nativeReadyCount() === 0,
+        );
+      }
+    }
+  } else {
+    assert("meshLinkGuardSim helper exists", false);
+  }
+
+  const cancelJni = read("native/rust/bitchat-mesh-jni/src/lib.rs");
+  const cancelFn = cancelJni.slice(
+    cancelJni.indexOf("nativeCancelLegacyFile"),
+    cancelJni.indexOf("nativeSetCacheInbox"),
+  );
+  assert(
+    "cancel JNI returns top-level actions_json like dropSessions",
+    cancelFn.includes("Ok(actions_json(actions))") && !cancelFn.includes('"actions": actions_json'),
+  );
+  const relaySrc = read("native/rust/bitchat-mesh-jni/src/engine.rs");
+  assert(
+    "relay forbid list does not treat inner TLV decode as frame decode",
+    !relaySrc.includes('r.contains("decode failed")') ||
+      relaySrc.includes("private message decode failed"),
+  );
+  const appJson = read("app/app.json");
+  assert(
+    "app.json gained no broad storage permission",
+    !appJson.includes("READ_MEDIA_") && !appJson.includes("READ_EXTERNAL_STORAGE"),
+  );
+  const builds = read("docs/reproducible-builds.md");
+  assert(
+    "reproducible builds records the picker modules",
+    builds.includes("expo-image-picker") &&
+      builds.includes("expo-document-picker") &&
+      builds.includes("expo-file-system"),
+  );
+
+  const unifiedHelperPath = join(repoRoot, "app/src/chat/unifiedChatsList.ts");
+  assert("unified Chats list helper exists", existsSync(unifiedHelperPath));
+  if (existsSync(unifiedHelperPath)) {
+    const unified = await import("../src/chat/unifiedChatsList");
+    const mixed = unified.sortUnifiedChats([
+      { id: "nostr-old", transport: "nostr" as const, activityAt: 10 },
+      { id: "mesh-new", transport: "mesh" as const, activityAt: 30 },
+      { id: "nostr-mid", transport: "nostr" as const, activityAt: 20 },
+    ]);
+    assert(
+      "unified Chats list sorts Nostr and Mesh rows by latest activity",
+      mixed.map((row) => row.id).join(",") === "mesh-new,nostr-mid,nostr-old",
+    );
+    assert(
+      "All filter keeps Nostr and Mesh private chats together",
+      unified.filterUnifiedChats(mixed, "all").map((row) => row.id).join(",") ===
+        "mesh-new,nostr-mid,nostr-old",
+    );
+    assert(
+      "Direct filter keeps Nostr direct chats and Mesh private DMs",
+      unified.filterUnifiedChats(mixed, "direct").map((row) => row.transport).join(",") ===
+        "mesh,nostr,nostr",
+    );
+    assert(
+      "Groups filter hides private Nostr and Mesh chats",
+      unified.filterUnifiedChats(mixed, "groups").length === 0,
+    );
+    assert(
+      "Mesh filter keeps only Mesh private chats",
+      unified.filterUnifiedChats(mixed, "mesh").map((row) => row.id).join(",") === "mesh-new",
+    );
+    assert(
+      "Mesh filter returns an empty list when no Mesh private chats exist",
+      unified.filterUnifiedChats(
+        [{ id: "nostr-only", transport: "nostr" as const, activityAt: 1 }],
+        "mesh",
+      ).length === 0,
+    );
+    assert(
+      "visibleMeshInboxRows helper exists",
+      typeof unified.visibleMeshInboxRows === "function",
+    );
+    if (typeof unified.visibleMeshInboxRows === "function") {
+      const inbox = [
+        { peer_id_hex: "AABBCCDD", preview: "blocked" },
+        { peer_id_hex: "11223344", preview: "open" },
+      ];
+      const blocked = new Set(["aabbccdd"]);
+      assert(
+        "blocked mesh peer IDs are hidden from the unified inbox when block load is ready",
+        unified
+          .visibleMeshInboxRows(inbox, blocked, "ready")
+          .map((row: { peer_id_hex: string }) => row.peer_id_hex)
+          .join(",") === "11223344",
+      );
+      assert(
+        "mesh inbox fails closed while blocked peers are loading",
+        unified.visibleMeshInboxRows(inbox, blocked, "loading").length === 0,
+      );
+      assert(
+        "mesh inbox fails closed when blocked-peer load errors",
+        unified.visibleMeshInboxRows(inbox, blocked, "error").length === 0,
+      );
+    }
+  }
 
   if (failed > 0) {
     console.error(`check:mesh failed: ${failed}`);

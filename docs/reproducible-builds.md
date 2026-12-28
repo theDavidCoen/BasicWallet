@@ -102,6 +102,20 @@ resource shrink, legacy `.so` packaging, Hermes bundle compression.
 Dev clients (Metro) stay on debug signing; do not install this APK over a
 debug build without uninstalling first (signature mismatch).
 
+## Mesh media picker modules
+
+M4 nearby private files use these Expo modules, already recorded in
+`app/package.json` and `app/package-lock.json`:
+
+- `expo-image-picker`
+- `expo-document-picker`
+- `expo-file-system`
+
+Release and offline builders install from the committed lockfile only
+(`npm ci` or the repo install). Do not run `npx expo install` on the offline
+builder. These modules use the Android photo picker and the Storage Access
+Framework. `app.json` does not add `READ_MEDIA_*` or `READ_EXTERNAL_STORAGE`.
+
 ## Icon
 
 Launcher icon = hollow white Bitcoin **B** (same path as in-app `BasicLogo`),

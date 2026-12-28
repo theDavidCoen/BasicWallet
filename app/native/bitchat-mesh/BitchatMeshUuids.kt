@@ -10,6 +10,9 @@ object BitchatMeshUuids {
   const val MAX_PENDING_CONNECTS = 32
   const val MTU_REQUEST = 512
   const val MTU_FALLBACK_MS = 2_000L
+  const val CENTRAL_SETUP_TIMEOUT_MS = 8_000L
+  const val PERIPHERAL_SUBSCRIBE_TIMEOUT_MS = 6_000L
+  const val PERIPHERAL_SUBSCRIBE_GRACE_MS = 2_000L
   const val PAUSE_BOUND_MS = 10_000L
   const val LINK_DISCONNECT_WAIT_MS = 1_000L
   const val MAX_FRAME_BYTES = 512

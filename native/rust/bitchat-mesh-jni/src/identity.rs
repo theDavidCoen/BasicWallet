@@ -59,6 +59,11 @@ impl MeshIdentity {
     pub fn signer(&self) -> MeshSigner {
         MeshSigner::from_seed(&self.ed25519_seed)
     }
+
+    /// Noise static secret for XX handshake. Callers must not log or persist it.
+    pub fn noise_secret(&self) -> [u8; 32] {
+        self.noise_secret
+    }
 }
 
 fn x25519_public(secret: &[u8; 32]) -> [u8; 32] {

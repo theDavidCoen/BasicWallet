@@ -88,6 +88,7 @@ import {
   showBasicAlert,
 } from "../src/ui/basicAlert";
 import { isBasicAlertImportOnlyChange } from "./basicAlertImportOnly";
+import { unionMeshAndNostrBlocks } from "../src/mesh/meshBlockUnion";
 import {
   clampDialogDragY,
   dialogDragDismissThreshold,
@@ -1487,6 +1488,8 @@ function main(): void {
     "app/src/chat/chatEnvelope.ts",
     "app/src/screens/RestoreWalletContent.tsx",
     "app/src/screens/PasskeyProgressScreen.tsx",
+    "app/src/screens/ChatThreadScreen.tsx",
+    "app/src/screens/ChatAmountScreen.tsx",
   ];
   let base = "feat/messenger-first";
   try {
@@ -1503,11 +1506,36 @@ function main(): void {
       forbidden.includes(f) ||
       f.startsWith("app/src/security/") ||
       f.startsWith("app/src/wallet/") ||
-      f.startsWith("app/src/lightning/");
+      f.startsWith("app/src/lightning/") ||
+      f.startsWith("app/src/arkade/") ||
+      f.startsWith("app/src/exit/") ||
+      f.startsWith("app/native/pair-gatt/");
     if (!frozen) return false;
     return !isBasicAlertImportOnlyChange(repoRoot, f, base);
   });
   assert("forbidden paths other than allowed exceptions are unchanged", forbiddenHit.length === 0, forbiddenHit.join(", "));
+
+  const payHubMesh = read("app/src/screens/PayHubScreen.tsx");
+  assert(
+    "PayHub hosts mesh DM rows in the unified Chats list",
+    payHubMesh.includes("listMeshDmInbox") && payHubMesh.includes("MeshDmThread"),
+  );
+  const union = unionMeshAndNostrBlocks(
+    ["aaaaaaaaaaaaaaaa"],
+    [{ peerIdHex: "bbbbbbbbbbbbbbbb", npubHex: "c".repeat(64) }],
+    (npub) => npub === "c".repeat(64),
+  );
+  assert(
+    "a Nostr-blocked npub causes the linked mesh peer id to enter the native set",
+    union.includes("bbbbbbbbbbbbbbbb") && union.includes("aaaaaaaaaaaaaaaa"),
+  );
+  const unionSrc = read("app/src/mesh/meshBlockUnion.ts");
+  assert(
+    "block union loads Nostr blocks and pushes the native set",
+    unionSrc.includes("isNostrPeerBlocked") &&
+      unionSrc.includes("setBlockedPeers") &&
+      unionSrc.includes("setBlockListLoaded"),
+  );
 
   const menuButtons = orderedDialogButtons([
     { text: "Archive", onPress: () => undefined },
