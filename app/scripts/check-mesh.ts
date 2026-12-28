@@ -2150,6 +2150,7 @@ async function main() {
     "consumePendingOsDisconnect",
     "cancelPeripheralConnection",
     "stampPausedPendingOsDisconnects",
+    "promotePausedPendingOsDisconnects",
   ];
   const pendingMapOnlyOnMesh = (fnSrc: string): boolean => {
     for (const name of pendingMapTouches) {
@@ -2207,6 +2208,30 @@ async function main() {
       peripheralConnectedFn.includes("Long.MAX_VALUE") &&
       peripheralConnectedFn.includes("cancelPeripheralConnection") &&
       /if\s*\(\s*!running\s*\|\|\s*paused\s*\)[\s\S]*Long\.MAX_VALUE/.test(peripheralConnectedFn),
+  );
+  assert(
+    "duplicate live peripheral connect reject enqueues a pending OS disconnect token",
+    peripheralConnectedFn.includes('links.containsKey(id) || links.containsKey("c:${device.address}")') &&
+      /if\s*\(\s*links\.containsKey\(id\)\s*\|\|\s*links\.containsKey\("c:\$\{device\.address\}"\)\s*\)[\s\S]*cancelPeripheralConnection\(device/.test(
+        peripheralConnectedFn,
+      ) &&
+      !/if\s*\(\s*links\.containsKey\(id\)\s*\|\|\s*links\.containsKey\("c:\$\{device\.address\}"\)\s*\)[\s\S]*gattServer\?\.cancelConnection\(device\)/.test(
+        peripheralConnectedFn,
+      ),
+  );
+  assert(
+    "pauseForPair promotes already queued finite pending tokens to Long.MAX_VALUE",
+    radioPauseFn.includes("onMesh") &&
+      radioPauseFn.includes("Long.MAX_VALUE") &&
+      (radioPauseFn.includes("promotePausedPendingOsDisconnects") ||
+        radioPauseFn.includes("prunePendingOsDisconnects")) &&
+      radioKt.includes("fun promotePausedPendingOsDisconnects") &&
+      pendingMapOnlyOnMesh(radioPauseFn),
+  );
+  assert(
+    "slot-full peripheral subscribe cancels the connection and enqueues a pending token",
+    peripheralSubscribedFn.includes("if (!reserveSlot())") &&
+      /if\s*\(\s*!reserveSlot\(\)\s*\)[\s\S]*cancelPeripheralConnection\(device\)/.test(peripheralSubscribedFn),
   );
   assert(
     "Chats tab surfaces a Nostr transport tag without editing PayHubScreen",
@@ -2474,6 +2499,9 @@ async function main() {
         assert("resume wait longer than 2.5s keeps L2 across late L1 disconnect after resume completes", false);
         assert("failed resume keeps Infinity tokens until a later successful resume", false);
         assert("paused rejected peripheral connect keeps L2 across late disconnect after resume", false);
+        assert("duplicate live central reject keeps later peripheral L2 across late OS disconnect", false);
+        assert("pre-pause 2.5s token survives 60s pause so late L1 disconnect keeps L2", false);
+        assert("slot-full subscribe reject keeps later L2 across late OS disconnect", false);
       } else {
         const grace = new MeshLinkGuardSim();
         const g1 = grace.addLink("p:hh", false);
@@ -2712,6 +2740,65 @@ async function main() {
             pausedReject.live("p:mv") == null &&
             pausedReject.slotCount() === 0 &&
             pausedReject.nativeReadyCount() === 0,
+        );
+        const dupCentral = new MeshLinkGuardSim();
+        const dc1 = dupCentral.addLink("c:mw", true);
+        dupCentral.markReady(dc1);
+        dupCentral.onPeripheralConnected("mw");
+        dupCentral.dropLinkInstance(dc1);
+        const dc2 = dupCentral.addLink("p:mw", false);
+        dupCentral.markReady(dc2);
+        dupCentral.onOsPeripheralDisconnected("mw");
+        const dupCentralKept = dupCentral.live("p:mw") === dc2 && dupCentral.slotCount() === 1;
+        dupCentral.onOsPeripheralDisconnected("mw");
+        assert(
+          "duplicate live central reject keeps later peripheral L2 across late OS disconnect",
+          dupCentralKept &&
+            dupCentral.live("p:mw") == null &&
+            dupCentral.slotCount() === 0 &&
+            dupCentral.nativeReadyCount() === 0,
+        );
+        const prePause = new MeshLinkGuardSim();
+        const pp1 = prePause.addLink("p:mx", false);
+        prePause.markReady(pp1);
+        prePause.cancelPeripheralConnection("mx");
+        prePause.dropLinkInstance(pp1, false, false);
+        prePause.pauseForPair();
+        prePause.nowMs += 60_000;
+        prePause.resumeAfterPair();
+        const pp2 = prePause.addLink("p:mx", false);
+        prePause.markReady(pp2);
+        prePause.onOsPeripheralDisconnected("mx");
+        const prePauseKept = prePause.live("p:mx") === pp2 && prePause.slotCount() === 1;
+        prePause.onOsPeripheralDisconnected("mx");
+        assert(
+          "pre-pause 2.5s token survives 60s pause so late L1 disconnect keeps L2",
+          prePauseKept &&
+            prePause.live("p:mx") == null &&
+            prePause.slotCount() === 0 &&
+            prePause.nativeReadyCount() === 0,
+        );
+        const slotFull = new MeshLinkGuardSim();
+        for (let i = 0; i < 6; i += 1) {
+          const filled = slotFull.addLink(`c:s${i}`, true);
+          slotFull.markReady(filled);
+        }
+        slotFull.onPeripheralSubscribed("my");
+        const slotFullRejected = slotFull.live("p:my") == null && slotFull.slotCount() === 6;
+        const freed = slotFull.live("c:s0");
+        if (freed) slotFull.dropLinkInstance(freed);
+        const sy2 = slotFull.addLink("p:my", false);
+        slotFull.markReady(sy2);
+        slotFull.onOsPeripheralDisconnected("my");
+        const slotFullKept = slotFull.live("p:my") === sy2 && slotFull.slotCount() === 6;
+        slotFull.onOsPeripheralDisconnected("my");
+        assert(
+          "slot-full subscribe reject keeps later L2 across late OS disconnect",
+          slotFullRejected &&
+            slotFullKept &&
+            slotFull.live("p:my") == null &&
+            slotFull.slotCount() === 5 &&
+            slotFull.nativeReadyCount() === 5,
         );
       }
     }

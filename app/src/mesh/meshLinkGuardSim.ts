@@ -3,6 +3,7 @@
 export const PERIPHERAL_SUBSCRIBE_GRACE_MS = 2_000;
 export const PENDING_OS_DISCONNECT_TTL_MS = 2_500;
 export const PAUSE_BOUND_MS = 10_000;
+export const MAX_LINKS = 6;
 export const PAUSED_PENDING_OS_DISCONNECT_EXPIRY = Number.POSITIVE_INFINITY;
 
 export type MeshSimLink = {
@@ -89,6 +90,10 @@ export class MeshLinkGuardSim {
     const central = this.links.get(`c:${address}`);
     if (central?.ready) return;
     if (central && !central.ready) this.dropLinkInstance(central);
+    if (this.links.size >= MAX_LINKS) {
+      this.cancelPeripheralConnection(address);
+      return;
+    }
     const peripheral = this.addLink(`p:${address}`, false);
     peripheral.subscribed = true;
   }
@@ -122,6 +127,7 @@ export class MeshLinkGuardSim {
 
   pauseForPair(): void {
     this.prunePendingOsDisconnects();
+    this.promotePausedPendingOsDisconnects();
     this.paused = true;
   }
 
@@ -177,6 +183,16 @@ export class MeshLinkGuardSim {
     const expiry = ttlMs === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : this.nowMs + ttlMs;
     queue.push(expiry);
     this.pendingOsDisconnects.set(address, queue);
+  }
+
+  private promotePausedPendingOsDisconnects(): void {
+    this.prunePendingOsDisconnects();
+    for (const [address, queue] of this.pendingOsDisconnects) {
+      this.pendingOsDisconnects.set(
+        address,
+        queue.map(() => Number.POSITIVE_INFINITY),
+      );
+    }
   }
 
   private stampPausedPendingOsDisconnects(): void {

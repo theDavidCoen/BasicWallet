@@ -307,6 +307,7 @@ class BitchatMeshRadio(
     val deadline = System.currentTimeMillis() + BitchatMeshUuids.PAUSE_BOUND_MS
     onMesh {
       paused = true
+      promotePausedPendingOsDisconnects()
       txQueue.clearAll()
       clearPendingUntilReady()
       try {
@@ -581,10 +582,7 @@ class BitchatMeshRadio(
     }
     val id = "p:${device.address}"
     if (links.containsKey(id) || links.containsKey("c:${device.address}")) {
-      try {
-        gattServer?.cancelConnection(device)
-      } catch (_: Exception) {
-      }
+      cancelPeripheralConnection(device, if (paused) Long.MAX_VALUE else PENDING_OS_DISCONNECT_TTL_MS)
       return
     }
     if (!reserveSlot()) {
@@ -656,7 +654,10 @@ class BitchatMeshRadio(
       if (central != null && !central.ready) {
         dropLink(central)
       }
-      if (!reserveSlot()) return
+      if (!reserveSlot()) {
+        cancelPeripheralConnection(device)
+        return
+      }
       link = MeshLink(id = id, device = device, central = false, subscribed = true)
       pendingMtu.remove(device.address)?.let { link.mtu = it }
       links[id] = link
@@ -882,6 +883,16 @@ class BitchatMeshRadio(
     val queue = peripheralPendingOsDisconnects.getOrPut(address) { ArrayDeque() }
     val expiry = if (ttlMs == Long.MAX_VALUE) Long.MAX_VALUE else System.currentTimeMillis() + ttlMs
     queue.addLast(expiry)
+  }
+
+  private fun promotePausedPendingOsDisconnects(nowMs: Long = System.currentTimeMillis()) {
+    prunePendingOsDisconnects(nowMs)
+    for (addr in peripheralPendingOsDisconnects.keys.toList()) {
+      val queue = peripheralPendingOsDisconnects[addr] ?: continue
+      for (i in queue.indices) {
+        if (queue[i] != Long.MAX_VALUE) queue[i] = Long.MAX_VALUE
+      }
+    }
   }
 
   private fun stampPausedPendingOsDisconnects(nowMs: Long = System.currentTimeMillis()) {
