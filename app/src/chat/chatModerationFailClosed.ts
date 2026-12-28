@@ -20,6 +20,34 @@ export function pendingIdentityWipeMarkerGone(value: string | null | undefined):
   return value == null || value === "";
 }
 
+/** In-memory marker stays unchanged until SecureStore write and read-back both succeed. */
+export function pendingMarkerAfterPersistAttempt(opts: {
+  previousMemory: string | null;
+  writeSucceeded: boolean;
+  readBack: string | null;
+  newPubkey: string;
+}): { memory: string | null; ok: boolean } {
+  const next = normalizePubkeyHex(opts.newPubkey);
+  if (!opts.writeSucceeded || !next || normalizePubkeyHex(opts.readBack) !== next) {
+    return { memory: opts.previousMemory, ok: false };
+  }
+  return { memory: next, ok: true };
+}
+
+export type PendingWipeConsumeAction = "wipe" | "clear_stale" | "none";
+
+/** Wipe only when the pending marker matches the active stored identity. */
+export function pendingWipeConsumeAction(
+  pendingMarkerPubkey: string | null,
+  activeOwnerPubkey: string | null,
+): PendingWipeConsumeAction {
+  const marker = normalizePubkeyHex(pendingMarkerPubkey);
+  if (!marker) return "none";
+  const active = normalizePubkeyHex(activeOwnerPubkey);
+  if (active && marker === active) return "wipe";
+  return "clear_stale";
+}
+
 export type ModerationWipePlan = "noop" | "wipe" | "fail";
 export type ModerationTableProbe = "present" | "absent" | "error";
 

@@ -141,7 +141,19 @@ export async function storeNostrKeyPair(pair: NostrKeyPair): Promise<void> {
     const { persistPendingIdentityWipeMarker } = await import("../chat/chatBlock");
     await persistPendingIdentityWipeMarker(pair.pubkey);
   }
-  await SecureStore.setItemAsync(NSEC_KEY, pair.nsec, SECURE_OPTIONS);
+  try {
+    await SecureStore.setItemAsync(NSEC_KEY, pair.nsec, SECURE_OPTIONS);
+  } catch (e) {
+    if (needsWipe) {
+      try {
+        const { rollbackPendingIdentityWipeMarker } = await import("../chat/chatBlock");
+        await rollbackPendingIdentityWipeMarker();
+      } catch {
+        /* best-effort rollback; nsec write error is rethrown below */
+      }
+    }
+    throw e;
+  }
   try {
     const { applyIdentityChangeAfterStore } = await import("../chat/chatBlock");
     await applyIdentityChangeAfterStore({

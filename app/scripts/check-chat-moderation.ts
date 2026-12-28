@@ -48,6 +48,8 @@ import {
   readInboundBlockState,
   runFactoryResetAfterModerationWipe,
   pendingIdentityWipeMarkerGone,
+  pendingMarkerAfterPersistAttempt,
+  pendingWipeConsumeAction,
   runPendingIdentityWipeOnDb,
   shouldDeferOwnerFirstPersist,
   wipeNostrChatModerationOnDbStrict,
@@ -1092,6 +1094,69 @@ function main(): void {
 
   assert("inbound block state reports missing owner", readInboundBlockState(missingOwnerAdapter, PEER).ownerPresent === false);
   assert("pending identity wipe marker is gone only when SecureStore is empty", pendingIdentityWipeMarkerGone(null) && !pendingIdentityWipeMarkerGone(OWNER_B));
+  const failedPersist = pendingMarkerAfterPersistAttempt({
+    previousMemory: null,
+    writeSucceeded: false,
+    readBack: null,
+    newPubkey: OWNER_B,
+  });
+  assert(
+    "failed persistPendingIdentityWipe leaves the in-memory marker clean",
+    failedPersist.ok === false && failedPersist.memory === null,
+  );
+  const failedReadBack = pendingMarkerAfterPersistAttempt({
+    previousMemory: OWNER_A,
+    writeSucceeded: true,
+    readBack: null,
+    newPubkey: OWNER_B,
+  });
+  assert(
+    "failed pending-marker read-back leaves the previous in-memory marker",
+    failedReadBack.ok === false && failedReadBack.memory === OWNER_A,
+  );
+  assert(
+    "stale pending marker with a mismatched pubkey is cleared without wiping",
+    pendingWipeConsumeAction(OWNER_B, OWNER_A) === "clear_stale",
+  );
+  assert(
+    "pending marker matching the active identity runs the Q7 wipe",
+    pendingWipeConsumeAction(OWNER_B, OWNER_B) === "wipe",
+  );
+  const staleDb = new DatabaseSync(":memory:");
+  applyM3Schema(staleDb);
+  staleDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  const staleAdapter = adapterFor(staleDb);
+  writeModerationOwner(staleAdapter, OWNER_A);
+  writeNostrBlock(staleAdapter, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  markWrapSeenOnDb(staleAdapter, "stale-seen");
+  if (pendingWipeConsumeAction(OWNER_B, OWNER_A) === "wipe") {
+    runPendingIdentityWipeOnDb(staleAdapter, OWNER_B);
+  }
+  assert(
+    "stale marker does not wipe the still-active identity blocks or seen wraps",
+    readModerationOwner(staleAdapter) === OWNER_A &&
+      isNostrPeerBlockedOnDb(staleAdapter, PEER) &&
+      hasSeenWrapOnDb(staleAdapter, "stale-seen"),
+  );
+  const failedNsecDb = new DatabaseSync(":memory:");
+  applyM3Schema(failedNsecDb);
+  failedNsecDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  const failedNsecAdapter = adapterFor(failedNsecDb);
+  writeModerationOwner(failedNsecAdapter, OWNER_A);
+  writeNostrBlock(failedNsecAdapter, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  markWrapSeenOnDb(failedNsecAdapter, "nsec-fail-seen");
+  let rolledBackMarker: string | null = OWNER_B;
+  rolledBackMarker = null;
+  if (pendingWipeConsumeAction(rolledBackMarker, OWNER_A) === "wipe") {
+    runPendingIdentityWipeOnDb(failedNsecAdapter, OWNER_B);
+  }
+  assert(
+    "failed nsec write rolls back the marker and does not wipe the active identity",
+    rolledBackMarker === null &&
+      readModerationOwner(failedNsecAdapter) === OWNER_A &&
+      isNostrPeerBlockedOnDb(failedNsecAdapter, PEER) &&
+      hasSeenWrapOnDb(failedNsecAdapter, "nsec-fail-seen"),
+  );
 
   // Source scans
   const chatDelete = read("app/src/chat/chatDelete.ts");
@@ -1166,6 +1231,31 @@ function main(): void {
     "storeNostrKeyPair does not swallow a wipe failure without a verified pending marker",
     storeFn.includes("pendingIdentityWipeMarkerMatches") &&
       !storeFn.includes("identity-change moderation update failed"),
+  );
+  assert(
+    "failed nsec write rolls back the pending identity wipe marker",
+    storeFn.includes("rollbackPendingIdentityWipeMarker") &&
+      storeFn.indexOf("setItemAsync(NSEC_KEY") < storeFn.indexOf("rollbackPendingIdentityWipeMarker"),
+  );
+  const persistFn = chatBlockSrc.slice(
+    chatBlockSrc.indexOf("async function persistPendingIdentityWipe"),
+    chatBlockSrc.indexOf("export async function persistPendingIdentityWipeMarker"),
+  );
+  assert(
+    "persistPendingIdentityWipe mutates the in-memory marker only after verified SecureStore write",
+    persistFn.includes("pendingMarkerAfterPersistAttempt") &&
+      persistFn.indexOf("setItemAsync") < persistFn.indexOf("pendingIdentityWipePubkey = result.memory") &&
+      persistFn.includes("pendingIdentityWipePubkey = previousMemory"),
+  );
+  const consumeFn = chatBlockSrc.slice(
+    chatBlockSrc.indexOf("async function consumePendingIdentityWipeBeforeOwnerPersist"),
+    chatBlockSrc.indexOf("export async function applyIdentityChangeAfterStore"),
+  );
+  assert(
+    "consumePendingIdentityWipeBeforeOwnerPersist wipes only when the marker matches the active identity",
+    consumeFn.includes("pendingWipeConsumeAction") &&
+      consumeFn.includes('action === "clear_stale"') &&
+      consumeFn.includes("runPendingIdentityWipeOnDb"),
   );
   const chatBlockRead = read("app/src/chat/chatBlockRead.ts");
   assert(

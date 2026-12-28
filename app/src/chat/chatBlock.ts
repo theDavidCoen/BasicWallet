@@ -25,6 +25,8 @@ import {
   applyIdentityChangeOrQueuePendingWipe,
   identityChangeNeedsPendingWipe,
   pendingIdentityWipeMarkerGone,
+  pendingMarkerAfterPersistAttempt,
+  pendingWipeConsumeAction,
   planNostrModerationWipe,
   probeModerationTables,
   runPendingIdentityWipeOnDb,
@@ -71,11 +73,21 @@ export function mainnetSqlAdapter(): SqlAdapter | null {
 async function persistPendingIdentityWipe(pubkey: string): Promise<void> {
   const hex = normalizePubkeyHex(pubkey);
   if (!hex) throw new Error("Chat identity is not ready.");
-  pendingIdentityWipePubkey = hex;
-  await SecureStore.setItemAsync(PENDING_IDENTITY_WIPE_SLOT, hex, SECURE_OPTIONS);
-  const stored = await SecureStore.getItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
-  if (normalizePubkeyHex(stored) !== hex) {
-    throw new Error("Could not persist the pending identity wipe marker.");
+  const previousMemory = pendingIdentityWipePubkey;
+  try {
+    await SecureStore.setItemAsync(PENDING_IDENTITY_WIPE_SLOT, hex, SECURE_OPTIONS);
+    const stored = await SecureStore.getItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+    const result = pendingMarkerAfterPersistAttempt({
+      previousMemory,
+      writeSucceeded: true,
+      readBack: stored,
+      newPubkey: hex,
+    });
+    if (!result.ok) throw new Error("Could not persist the pending identity wipe marker.");
+    pendingIdentityWipePubkey = result.memory;
+  } catch (error) {
+    pendingIdentityWipePubkey = previousMemory;
+    throw error instanceof Error ? error : new Error("Could not persist the pending identity wipe marker.");
   }
 }
 
@@ -115,9 +127,27 @@ async function readPendingIdentityWipe(): Promise<string | null> {
   }
 }
 
-async function consumePendingIdentityWipeBeforeOwnerPersist(db: SqlAdapter): Promise<void> {
+export async function rollbackPendingIdentityWipeMarker(): Promise<void> {
+  pendingIdentityWipePubkey = null;
+  try {
+    await SecureStore.deleteItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+  } catch {
+    /* best-effort rollback after a failed nsec write */
+  }
+}
+
+async function consumePendingIdentityWipeBeforeOwnerPersist(
+  db: SqlAdapter,
+  activeOwnerPubkey: string | null,
+): Promise<void> {
   const marker = await readPendingIdentityWipe();
-  if (!shouldDeferOwnerFirstPersist(marker) || !marker) return;
+  const action = pendingWipeConsumeAction(marker, activeOwnerPubkey);
+  if (action === "none") return;
+  if (action === "clear_stale") {
+    await clearPendingIdentityWipe();
+    return;
+  }
+  if (!marker) return;
   runPendingIdentityWipeOnDb(db, marker);
   await clearPendingIdentityWipe();
 }
@@ -166,7 +196,7 @@ export async function applyChatModerationOwner(currentPubkey: string | null): Pr
   const db = mainnetSqlAdapter();
   if (!db) return;
   try {
-    await consumePendingIdentityWipeBeforeOwnerPersist(db);
+    await consumePendingIdentityWipeBeforeOwnerPersist(db, currentPubkey);
     applyChatModerationOwnerRules(db, currentPubkey);
   } catch (e) {
     console.warn("[basic] chat moderation owner persist failed", e);
