@@ -54,6 +54,7 @@ import { useWallet } from "../wallet/WalletProvider";
 import { subscribeMeshPlaintextConsent, takeMeshPlaintextConsent } from "./meshDmConsent";
 import { newMeshMessageId, sendMeshDmFile, sendMeshDmText } from "./meshDmSend";
 import { evaluateMeshPayGate } from "./meshPayEligibility";
+import { meshOverCapTempMayDelete, meshPayUsesLightningRail } from "./meshPayChecks";
 import { settleMeshArkadePay, settleMeshLightningPay } from "./meshPaySettle";
 
 export function MeshDmThreadScreen() {
@@ -72,6 +73,9 @@ export function MeshDmThreadScreen() {
   const [lastImagePath, setLastImagePath] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const overCapTempRef = useRef<string | null>(null);
+  const compressReadingRef = useRef<string | null>(null);
+  const pendingOverCapDeleteRef = useRef<string | null>(null);
+  const threadAliveRef = useRef(true);
   const snap = getMeshRuntimeSnapshot();
   const peer = snap.peers.find((row) => row.peerIdHex.toLowerCase() === peerIdHex);
 
@@ -110,12 +114,30 @@ export function MeshDmThreadScreen() {
       })();
       return () => {
         setMeshDmThreadFocus(null);
-        const temp = overCapTempRef.current;
-        overCapTempRef.current = null;
-        if (temp) void deleteMeshMediaFile(temp);
       };
     }, [peerIdHex, reload]),
   );
+
+  useEffect(() => {
+    threadAliveRef.current = true;
+    return () => {
+      threadAliveRef.current = false;
+      const temp = overCapTempRef.current;
+      if (!temp) return;
+      if (
+        !meshOverCapTempMayDelete({
+          reason: "unmount",
+          compressReading: compressReadingRef.current === temp,
+        })
+      ) {
+        pendingOverCapDeleteRef.current = temp;
+        overCapTempRef.current = null;
+        return;
+      }
+      overCapTempRef.current = null;
+      void deleteMeshMediaFile(temp);
+    };
+  }, [peerIdHex]);
 
   useEffect(() => subscribeMeshDm(() => void reload()), [reload]);
 
@@ -160,21 +182,32 @@ export function MeshDmThreadScreen() {
     await reload();
   }
 
-  async function discardOverCapTemp(): Promise<void> {
+  async function discardOverCapTemp(
+    reason: "cancel" | "compress_success" | "new_pick" | "unmount" = "cancel",
+  ): Promise<void> {
     const temp = overCapTempRef.current;
-    overCapTempRef.current = null;
     setCompressOffer(null);
-    if (temp) {
-      try {
-        await deleteMeshMediaFile(temp);
-      } catch {
-        /* temp cleanup */
-      }
+    if (!temp) return;
+    if (
+      !meshOverCapTempMayDelete({
+        reason,
+        compressReading: compressReadingRef.current === temp,
+      })
+    ) {
+      pendingOverCapDeleteRef.current = temp;
+      overCapTempRef.current = null;
+      return;
+    }
+    overCapTempRef.current = null;
+    try {
+      await deleteMeshMediaFile(temp);
+    } catch {
+      /* temp cleanup */
     }
   }
 
   async function sendPicked(uri: string, name: string, mime: string) {
-    await discardOverCapTemp();
+    await discardOverCapTemp("new_pick");
     const size = await pickerFileSize(uri);
     if (size > MESH_PICKER_MAX_BYTES) {
       Alert.alert(t("chat.meshDmFileTooLarge"));
@@ -193,7 +226,7 @@ export function MeshDmThreadScreen() {
             text: t("chat.cancel"),
             style: "cancel",
             onPress: () => {
-              void discardOverCapTemp();
+              void discardOverCapTemp("cancel");
             },
           },
         ]);
@@ -245,9 +278,14 @@ export function MeshDmThreadScreen() {
       return;
     }
     const cap = await activeWireCap();
+    compressReadingRef.current = path;
     try {
       const compressed = await meshNativeModule()?.compressMeshImage?.(path, cap);
       if (!compressed) return;
+      if (!threadAliveRef.current || pendingOverCapDeleteRef.current === path) {
+        await deleteCompressTemp(compressed.path);
+        return;
+      }
       const messageId = newMeshMessageId();
       const copied = await copyPickerIntoMeshMedia(
         compressed.path.startsWith("file://") ? compressed.path : `file://${compressed.path}`,
@@ -267,17 +305,36 @@ export function MeshDmThreadScreen() {
         plaintextConsent: consent,
       });
       setLastImagePath(copied.path);
-      await discardOverCapTemp();
+      compressReadingRef.current = null;
+      await discardOverCapTemp("compress_success");
       await reload();
     } catch {
       Alert.alert(t("chat.meshDmNotImage"));
+    } finally {
+      if (compressReadingRef.current === path) compressReadingRef.current = null;
+      const pending = pendingOverCapDeleteRef.current;
+      if (pending === path) {
+        pendingOverCapDeleteRef.current = null;
+        try {
+          await deleteMeshMediaFile(path);
+        } catch {
+          /* temp cleanup after compress finished reading */
+        }
+      } else if (!threadAliveRef.current && overCapTempRef.current === path) {
+        overCapTempRef.current = null;
+        try {
+          await deleteMeshMediaFile(path);
+        } catch {
+          /* temp cleanup after thread leave */
+        }
+      }
     }
   }
 
   async function onPay(row: MeshDmDisplay) {
     if (!meshLockLatch.isUnlocked() || !payEligible || !row.request_id) return;
     const dest = row.pay_to_json
-      ? (JSON.parse(row.pay_to_json) as { kind?: string; lightningInvoice?: string })
+      ? (JSON.parse(row.pay_to_json) as { kind?: string; value?: string; lightningInvoice?: string })
       : null;
     const hooks = {
       wallet: wallet.wallet,
@@ -293,10 +350,7 @@ export function MeshDmThreadScreen() {
       holdAutoInboundForPay: fiat.holdAutoInboundForPay,
       convertDepixToSatsForPay: fiat.convertDepixToSatsForPay,
     };
-    const lightningDest =
-      dest?.kind === "bolt11" ||
-      dest?.kind === "lnurl" ||
-      (!fiat.fiatMode && !!dest?.lightningInvoice);
+    const lightningDest = meshPayUsesLightningRail(dest);
     const result =
       lightningDest
         ? await settleMeshLightningPay({
@@ -419,7 +473,7 @@ export function MeshDmThreadScreen() {
           <Button onPress={() => void onCompress(compressOffer.path, compressOffer.name)}>
             {t("chat.meshDmCompressResend")}
           </Button>
-          <Button onPress={() => void discardOverCapTemp()}>{t("chat.cancel")}</Button>
+          <Button onPress={() => void discardOverCapTemp("cancel")}>{t("chat.cancel")}</Button>
         </>
       ) : null}
       <TextField value={draft} onChangeText={setDraft} placeholder={t("chat.meshDmPlaceholder")} />

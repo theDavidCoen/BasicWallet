@@ -47,6 +47,31 @@ export function secondSettleRefused(existingPaymentId: string | null | undefined
   return !!existingPaymentId;
 }
 
+export type MeshPayDest = {
+  kind?: string;
+  value?: string;
+  lightningInvoice?: string;
+} | null;
+
+/** Ark preferredReceive stays the pay path whenever a usable ark address is present. */
+export function meshPayUsesLightningRail(dest: MeshPayDest | undefined): boolean {
+  if (!dest) return false;
+  const arkAddress = dest.kind === "ark" && typeof dest.value === "string" && dest.value.trim().length > 0;
+  if (arkAddress) return false;
+  if (dest.kind === "bolt11" || dest.kind === "lnurl") return true;
+  return typeof dest.lightningInvoice === "string" && dest.lightningInvoice.trim().length > 0;
+}
+
+export function meshOverCapTempMayDelete(opts: { reason: string; compressReading: boolean }): boolean {
+  if (opts.compressReading) return false;
+  return (
+    opts.reason === "cancel" ||
+    opts.reason === "compress_success" ||
+    opts.reason === "new_pick" ||
+    opts.reason === "unmount"
+  );
+}
+
 export function checkInboundPayEnvelope(opts: {
   type: string;
   requestId?: string;

@@ -1335,6 +1335,37 @@ async function main() {
     "Arkade corridor calls payArkadeLightning with payWallet.wallet and walletId",
     lightningFn.includes("wallet: payWallet.wallet") && lightningFn.includes("walletId: payWallet.walletId"),
   );
+  const onPaySrc = threadScreen.slice(
+    threadScreen.indexOf("async function onPay"),
+    threadScreen.indexOf("function renderBody"),
+  );
+  assert(
+    "mesh Pay does not treat an attached lightningInvoice as Lightning when ark is present",
+    !onPaySrc.includes("!fiat.fiatMode && !!dest?.lightningInvoice") &&
+      !onPaySrc.includes("!!dest?.lightningInvoice"),
+  );
+  assert(
+    "Lightning settle does not rewrite an ark dest to bolt11",
+    !lightningFn.includes('dest.kind === "ark"') &&
+      !lightningFn.includes("kind: \"bolt11\", value: dest.lightningInvoice"),
+  );
+  const focusEffectSrc = threadScreen.slice(
+    threadScreen.indexOf("  useFocusEffect("),
+    threadScreen.indexOf("  useEffect(() => {\n    threadAliveRef.current = true;"),
+  );
+  assert(
+    "focus teardown does not delete the over-cap temp",
+    !focusEffectSrc.includes("overCapTempRef") && !focusEffectSrc.includes("deleteMeshMediaFile"),
+  );
+  assert(
+    "over-cap temp is deleted on real thread unmount",
+    threadScreen.includes("threadAliveRef") &&
+      /useEffect\(\(\) => \{\s*threadAliveRef\.current = true;/.test(threadScreen),
+  );
+  assert(
+    "compress in flight blocks over-cap temp delete",
+    threadScreen.includes("compressReadingRef") && threadScreen.includes("compressReadingRef.current"),
+  );
   const amountScreen = read("app/src/screens/MeshDmAmountScreen.tsx");
   assert(
     "Fiat request uses depix or usdt and padded sats",
@@ -1390,6 +1421,47 @@ async function main() {
   );
   assert("Lightning receipt amount mismatch is refused", !checks.lightningReceiptAmountMatches(1000, 999));
   assert("bolt11 amount mismatch is refused", !checks.bolt11AmountMatchesRequest(900, 1000));
+  assert(
+    "ark preferredReceive with lightningInvoice stays Arkade pay",
+    !checks.meshPayUsesLightningRail({
+      kind: "ark",
+      value: "ark1qqexample",
+      lightningInvoice: "lnbc1example",
+    }),
+  );
+  assert(
+    "bolt11 destination uses Lightning settle",
+    checks.meshPayUsesLightningRail({ kind: "bolt11", value: "lnbc1example" }),
+  );
+  assert(
+    "lnurl destination uses Lightning settle",
+    checks.meshPayUsesLightningRail({ kind: "lnurl", value: "lnurl1example" }),
+  );
+  assert(
+    "lightningInvoice without an ark address uses Lightning settle",
+    checks.meshPayUsesLightningRail({ lightningInvoice: "lnbc1example" }),
+  );
+  assert(
+    "ark dest without a value and with lightningInvoice uses Lightning settle",
+    checks.meshPayUsesLightningRail({ kind: "ark", lightningInvoice: "lnbc1example" }),
+  );
+  assert(
+    "over-cap temp may be deleted on cancel, compress success, new pick, or unmount",
+    checks.meshOverCapTempMayDelete({ reason: "cancel", compressReading: false }) &&
+      checks.meshOverCapTempMayDelete({ reason: "compress_success", compressReading: false }) &&
+      checks.meshOverCapTempMayDelete({ reason: "new_pick", compressReading: false }) &&
+      checks.meshOverCapTempMayDelete({ reason: "unmount", compressReading: false }),
+  );
+  assert(
+    "over-cap temp is not deleted while compress is reading it",
+    !checks.meshOverCapTempMayDelete({ reason: "cancel", compressReading: true }) &&
+      !checks.meshOverCapTempMayDelete({ reason: "unmount", compressReading: true }) &&
+      !checks.meshOverCapTempMayDelete({ reason: "new_pick", compressReading: true }),
+  );
+  assert(
+    "focus teardown is not a valid over-cap delete reason",
+    !checks.meshOverCapTempMayDelete({ reason: "focus_teardown", compressReading: false }),
+  );
   const sanitize = await import("../src/mesh/meshFileSanitize");
   assert("traversal message ids are rejected", !sanitize.meshMessageIdOk("../secret") && !sanitize.meshMessageIdOk("a/b"));
   assert("peer ids must be 16 hex chars", sanitize.meshPeerIdOk("aabbccddeeff0011") && !sanitize.meshPeerIdOk("nope"));

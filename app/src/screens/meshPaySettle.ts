@@ -241,9 +241,6 @@ export async function settleMeshLightningPay(opts: {
   if (!row || row.amount_sats == null) return { ok: false, message: "Payment request is missing." };
   if (secondSettleRefused(row.payment_id)) return { ok: false, message: "This request is already being paid." };
   let dest = destinationFromRow(row.pay_to_json);
-  if (dest?.lightningInvoice && dest.kind === "ark") {
-    dest = { kind: "bolt11", value: dest.lightningInvoice, lightningInvoice: dest.lightningInvoice };
-  }
   if (!dest || (dest.kind !== "bolt11" && dest.kind !== "lnurl")) {
     const { listMeshDmMessages } = await import("../mesh/meshDmStore");
     const rows = await listMeshDmMessages(opts.peerIdHex);
