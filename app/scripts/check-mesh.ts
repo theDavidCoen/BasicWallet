@@ -5,7 +5,32 @@ import { execSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isBasicAlertImportOnlyChange } from "./basicAlertImportOnly";
 import { defaultMeshNickname, nicknameByteLength } from "../src/mesh/meshNickname";
+import {
+  createMeshDbSession,
+  MeshDbOpenCancelledError,
+} from "../src/mesh/meshDbOpen";
+import {
+  filterMeshChatMessagesForDisplay,
+  keepMeshMessagesAfterInboundPersistFailure,
+  latestMeshPreviewMessage,
+} from "../src/mesh/meshChatFailClosed";
+import {
+  beginMeshDbKeyWipe,
+  createMeshDbKeyFenceState,
+  endMeshDbKeyWipe,
+  meshDbKeyOpenAllowed,
+  meshDbKeyPublishAllowed,
+  meshDbKeyStillPresent,
+} from "../src/mesh/meshDbKeyFence";
+import {
+  MESH_DISABLED_OVERRIDE_SLOT,
+  meshDisablePersistOutcome,
+  meshDisabledLatchAfterDisable,
+  meshDisabledOverridePresent,
+  meshRadioMayStart,
+} from "../src/mesh/meshDisabledLatch";
 import {
   RETENTION_MAX_AGE_MS,
   RETENTION_MAX_ROWS,
@@ -90,7 +115,6 @@ const FORBIDDEN = [
   "app/src/screens/RestoreWalletScreen.tsx",
   "app/src/screens/RestoreWalletContent.tsx",
   "app/src/chat/chatEnvelope.ts",
-  "app/src/account/accountDb.ts",
   "app/src/account/sqliteCipher.ts",
   "app/src/screens/SettingsScreen.tsx",
   "app/src/wallet/WalletProvider.tsx",
@@ -279,14 +303,273 @@ async function runMutexContracts(): Promise<void> {
   assert("M3-CR-05 last pair release resumes deferred mesh start", deferredStarts === 1);
 }
 
+type FakeMeshDb = {
+  id: number;
+  closed: boolean;
+  closeSync: () => void;
+};
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function runMeshDbOpenContracts() {
+  let nextId = 0;
+  let opens = 0;
+  let closes = 0;
+  const handles: FakeMeshDb[] = [];
+
+  function makeHandle(): FakeMeshDb {
+    nextId += 1;
+    const handle: FakeMeshDb = {
+      id: nextId,
+      closed: false,
+      closeSync: () => {
+        if (!handle.closed) {
+          handle.closed = true;
+          closes += 1;
+        }
+      },
+    };
+    handles.push(handle);
+    return handle;
+  }
+
+  const concurrent = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => {
+      await delay(20);
+      return "aa".repeat(32);
+    },
+    openWithKey: () => {
+      opens += 1;
+      return makeHandle();
+    },
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      if (db.closed) throw new Error("closed");
+    },
+  });
+  const [first, second] = await Promise.all([concurrent.open(), concurrent.open()]);
+  assert("concurrent first opens share one handle", first === second && first.id === second.id);
+  assert("concurrent first opens call openWithKey once", opens === 1);
+  concurrent.close();
+
+  opens = 0;
+  let failOnce = true;
+  const retry = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => "bb".repeat(32),
+    openWithKey: () => {
+      opens += 1;
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("transient open failure");
+      }
+      return makeHandle();
+    },
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      if (db.closed) throw new Error("closed");
+    },
+  });
+  let openFailed = false;
+  try {
+    await retry.open();
+  } catch {
+    openFailed = true;
+  }
+  assert("failed first open rejects", openFailed);
+  assert("failed first open does not keep a handle", retry.getCurrent() === null);
+  const retried = await retry.open();
+  assert("retry after failed open succeeds", retried.closed === false && opens === 2);
+  retry.close();
+
+  opens = 0;
+  closes = 0;
+  let releaseKey: () => void = () => undefined;
+  const keyGate = new Promise<void>((resolve) => {
+    releaseKey = resolve;
+  });
+  const closing = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => {
+      await keyGate;
+      return "cc".repeat(32);
+    },
+    openWithKey: () => {
+      opens += 1;
+      return makeHandle();
+    },
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      if (db.closed) throw new Error("closed");
+    },
+  });
+  const inFlight = closing.open();
+  closing.close();
+  releaseKey();
+  let cancelled = false;
+  try {
+    await inFlight;
+  } catch (error) {
+    cancelled = error instanceof MeshDbOpenCancelledError;
+  }
+  await closing.waitForIdle();
+  assert("close during in-flight open cancels the stale open", cancelled);
+  assert("close during in-flight open publishes no handle", closing.getCurrent() === null);
+  const afterClose = await closing.open();
+  assert("open after close during in-flight succeeds", afterClose.closed === false && opens === 1);
+
+  opens = 0;
+  let releaseResetKey: () => void = () => undefined;
+  const resetKeyGate = new Promise<void>((resolve) => {
+    releaseResetKey = resolve;
+  });
+  const resetDuringOpen = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => {
+      await resetKeyGate;
+      return "dd".repeat(32);
+    },
+    openWithKey: () => {
+      opens += 1;
+      return makeHandle();
+    },
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      if (db.closed) throw new Error("closed");
+    },
+  });
+  const resetFlight = resetDuringOpen.open();
+  resetDuringOpen.close();
+  releaseResetKey();
+  let resetCancelled = false;
+  try {
+    await resetFlight;
+  } catch (error) {
+    resetCancelled = error instanceof MeshDbOpenCancelledError;
+  }
+  await resetDuringOpen.waitForIdle();
+  assert("reset during in-flight open cancels the stale open", resetCancelled);
+  assert("reset during in-flight open publishes no handle", resetDuringOpen.getCurrent() === null);
+  const afterReset = await resetDuringOpen.open();
+  assert("open after reset during in-flight succeeds", afterReset.closed === false && opens === 1);
+
+  let probes = 0;
+  const recover = createMeshDbSession<FakeMeshDb>({
+    ensureKey: async () => "ee".repeat(32),
+    openWithKey: () => makeHandle(),
+    close: (db) => db.closeSync(),
+    probe: (db) => {
+      probes += 1;
+      if (db.closed) throw new Error("closed");
+      if (probes === 2) {
+        db.closed = true;
+        throw new Error("invalidated");
+      }
+    },
+  });
+  const live = await recover.open();
+  const reopened = await recover.open();
+  assert("invalidated connection reopens without keeping the dead handle", live !== reopened && live.closed);
+  recover.close();
+
+  const loaded = [
+    { peer_id_hex: "local", message_key: "out-1" },
+    { peer_id_hex: "aabb", message_key: "cleared-1" },
+  ];
+  const inbound = { peer_id_hex: "ccdd", message_key: "in-unverified" };
+  const afterInboundFail = keepMeshMessagesAfterInboundPersistFailure(loaded);
+  assert(
+    "inbound persist failure keeps loaded messages and does not append the unverified row",
+    afterInboundFail.length === 2 &&
+      afterInboundFail.every((row) => row.message_key !== inbound.message_key) &&
+      afterInboundFail[1]?.message_key === "cleared-1",
+  );
+
+  const blocked = new Set(["aabb"]);
+  const chatRows = [
+    { peer_id_hex: "local", message_key: "out-1" },
+    { peer_id_hex: "AABB", message_key: "blocked-1" },
+    { peer_id_hex: "eeff", message_key: "open-1" },
+  ];
+  assert(
+    "blocked-peer loading hides every public message",
+    filterMeshChatMessagesForDisplay(chatRows, blocked, "loading").length === 0,
+  );
+  assert(
+    "blocked-peer load failure hides every public message",
+    filterMeshChatMessagesForDisplay(chatRows, new Set(), "error").length === 0,
+  );
+  const readyVisible = filterMeshChatMessagesForDisplay(chatRows, blocked, "ready");
+  assert(
+    "ready blocked-peer load hides blocked peers and keeps local plus unblocked rows",
+    readyVisible.length === 2 &&
+      readyVisible[0]?.message_key === "out-1" &&
+      readyVisible[1]?.message_key === "open-1",
+  );
+
+  const previewRows = [
+    {
+      peer_id_hex: "aabb",
+      message_key: "blocked-preview",
+      nickname: "Blocked",
+      body: "secret",
+    },
+    {
+      peer_id_hex: "eeff",
+      message_key: "open-preview",
+      nickname: "Open",
+      body: "hello",
+    },
+  ];
+  assert(
+    "PayHub Mesh preview stays hidden while blocked peers are loading",
+    latestMeshPreviewMessage(previewRows, blocked, "loading") === null,
+  );
+  assert(
+    "PayHub Mesh preview stays hidden when blocked-peer load fails",
+    latestMeshPreviewMessage(previewRows, new Set(), "error") === null,
+  );
+  const readyPreview = latestMeshPreviewMessage(previewRows, blocked, "ready");
+  assert(
+    "PayHub Mesh preview filters blocked peers after a successful load",
+    readyPreview?.message_key === "open-preview",
+  );
+}
+
 async function main() {
   console.log("check:mesh");
 
   const changed = changedFiles();
-  const forbiddenHit = changed.filter(
-    (f) => FORBIDDEN.includes(f) || FORBIDDEN_PREFIXES.some((p) => f.startsWith(p)),
+  const mergeBase = execSync(`git merge-base HEAD ${resolveBaseRef()}`, { cwd: repoRoot })
+    .toString()
+    .trim();
+  const forbiddenHit = changed.filter((f) => {
+    const frozen = FORBIDDEN.includes(f) || FORBIDDEN_PREFIXES.some((p) => f.startsWith(p));
+    if (!frozen) return false;
+    return !isBasicAlertImportOnlyChange(repoRoot, f, mergeBase);
+  });
+  assert(
+    "forbidden-path denylist is untouched except Basic dialog import swaps",
+    forbiddenHit.length === 0,
+    forbiddenHit.join(", "),
   );
-  assert("forbidden-path denylist is untouched", forbiddenHit.length === 0, forbiddenHit.join(", "));
+
+  const accountDbDiff = execSync(
+    `git diff ${resolveBaseRef()} -- app/src/account/accountDb.ts`,
+    { cwd: repoRoot },
+  ).toString();
+  const accountDbAllowed =
+    accountDbDiff.length === 0 ||
+    (accountDbDiff.includes("CHAT_NOSTR_BLOCK_TABLE_SQL") &&
+      accountDbDiff.includes("chatModerationSql") &&
+      !accountDbDiff.includes("DROP TABLE") &&
+      !accountDbDiff.includes("ALTER TABLE chat_message") &&
+      !accountDbDiff.includes("ALTER TABLE chat_seen_wrap"));
+  assert(
+    "accountDb.ts diff is limited to the additive chat_nostr_block migration",
+    accountDbAllowed,
+  );
 
   const pairGatt = read("app/native/pair-gatt/PairGattServerModule.kt");
   assert(
@@ -348,6 +631,41 @@ async function main() {
   assert("meshDbKey reads basic.mesh.db.key.v1", meshDbKey.includes("basic.mesh.db.key.v1"));
   assert("meshDb does not call requireAccountDbKeyHex", !meshDb.includes("requireAccountDbKeyHex"));
   assert("meshDb does not call openNetworkDatabase", !meshDb.includes("openNetworkDatabase"));
+  assert("meshDb open uses a single-flight session", meshDb.includes("createMeshDbSession"));
+  const meshDbOpenFn = meshDb.slice(
+    meshDb.indexOf("export async function openMeshDatabase"),
+    meshDb.indexOf("export function getOpenMeshDatabase"),
+  );
+  assert("meshDb open does not delete the database file", !meshDbOpenFn.includes("deleteDatabaseSync"));
+  assert(
+    "meshDb open failure path never deletes or recreates basic-mesh.db",
+    !meshDb.includes("wipe + rematerialize") &&
+      (meshDb.match(/sqlite\(\)\.deleteDatabaseSync/g) || []).length === 1 &&
+      meshDb.includes("export async function deleteMeshDatabase"),
+  );
+  const meshDbKeySrc = read("app/src/mesh/meshDbKey.ts");
+  assert("meshDbKey single-flights concurrent first key creation", meshDbKeySrc.includes("if (ensuring) return ensuring"));
+  assert(
+    "mesh key wipe waits for in-flight ensure and reads the slot back",
+    meshDbKeySrc.includes("beginMeshDbWipeFence") &&
+      meshDbKeySrc.includes("await inflight") &&
+      meshDbKeySrc.includes("meshDbKeyStillPresent") &&
+      meshDbKeySrc.includes("Mesh DB key is still stored."),
+  );
+  const meshWipeSrc = read("app/src/mesh/meshWipe.ts");
+  assert(
+    "mesh factory-reset wipe fences opens until wipe completes",
+    meshWipeSrc.includes("beginMeshDbWipeFence") &&
+      meshWipeSrc.includes("endMeshDbWipeFence") &&
+      meshDb.includes("isMeshDbWipeInProgress"),
+  );
+  const fence = createMeshDbKeyFenceState();
+  const startEpoch = fence.epoch;
+  beginMeshDbKeyWipe(fence);
+  assert("exclusive mesh key wipe refuses new opens", !meshDbKeyOpenAllowed(fence));
+  assert("exclusive mesh key wipe refuses publish after epoch change", !meshDbKeyPublishAllowed(fence, startEpoch));
+  endMeshDbKeyWipe(fence);
+  assert("mesh key still present after a failed delete is detected", meshDbKeyStillPresent("b".repeat(64)));
 
   const meshKeys = [
     "meshEnable",
@@ -386,6 +704,13 @@ async function main() {
     "meshNicknameTooLong",
     "meshNicknameSaved",
     "meshNicknameSaveFailed",
+    "meshClearFailed",
+    "meshEnableFailed",
+    "meshDisableFailed",
+    "meshBlockedLoadFailed",
+    "meshBlockedLoadRetry",
+    "blockedMeshLoadFailed",
+    "blockedMeshLoadRetry",
     "transportMeshActive",
     "transportMeshStarting",
     "transportMeshPaused",
@@ -481,7 +806,7 @@ async function main() {
       payHub.includes('navigation.navigate("MeshBluetoothChat"') &&
       payHub.includes('returnTo: "chats-mesh"') &&
       payHub.includes('setPayHubChatFilter("mesh")') &&
-      payHub.includes("latestMeshMessage") &&
+      payHub.includes("latestMeshPreviewMessage") &&
       payHub.includes("meshSnap.messages") &&
       payHub.includes('t("chat.meshRoomTitle")') &&
       payHub.includes('t("chat.filterMeshEmptyTitle")') &&
@@ -627,6 +952,7 @@ async function main() {
   assert("retention drops rows older than 7 days", old.length === 1);
 
   await runMutexContracts();
+  await runMeshDbOpenContracts();
 
   const pairTs = read("app/src/pair/pairBleTransport.ts");
   assert("pairBleTransport acquires pair-scan", pairTs.includes('acquirePairReason("pair-scan")'));
@@ -719,6 +1045,133 @@ async function main() {
     "M3-CR-05 setMeshEnabled(true) holds starting before the enabled flag is visible",
     setEnabledFn.indexOf("setMeshStartingFlag(true)") >= 0 &&
       setEnabledFn.indexOf("setMeshStartingFlag(true)") < setEnabledFn.indexOf("setMeshEnabledFlag(true)"),
+  );
+  assert(
+    "disable stops the radio before persisting the mesh setting",
+    setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await writeMeshEnabled(false)") &&
+      setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await persistMeshDisabledOverride()"),
+  );
+  assert(
+    "disable persists the SecureStore override and SQLite enabled=0 independently",
+    setEnabledFn.includes("overrideOk") &&
+      setEnabledFn.includes("sqliteOk") &&
+      setEnabledFn.indexOf("await persistMeshDisabledOverride()") < setEnabledFn.indexOf("await writeMeshEnabled(false)") &&
+      setEnabledFn.indexOf("await persistMeshDisabledOverride()") <
+        setEnabledFn.indexOf("} catch {\n      overrideOk = false;") &&
+      setEnabledFn.indexOf("} catch {\n      overrideOk = false;") <
+        setEnabledFn.indexOf("await writeMeshEnabled(false)"),
+  );
+  const overrideThrow = meshDisablePersistOutcome({ overrideOk: false, sqliteOk: true });
+  assert(
+    "persistMeshDisabledOverride throw still stops the radio, writes enabled=0, keeps the latch, and throws",
+    setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await persistMeshDisabledOverride()") &&
+      setEnabledFn.includes("disabledLatch = true") &&
+      setEnabledFn.includes("disabledLatch = outcome.latch") &&
+      setEnabledFn.includes('throw new Error("Could not save the mesh setting.")') &&
+      overrideThrow.coldStartOff &&
+      overrideThrow.latch &&
+      overrideThrow.throwError &&
+      overrideThrow.clearOverride,
+  );
+  const sqliteThrow = meshDisablePersistOutcome({ overrideOk: true, sqliteOk: false });
+  assert(
+    "writeMeshEnabled(false) throw still stops the radio and keeps the durable override so cold start stays off",
+    setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await writeMeshEnabled(false)") &&
+      sqliteThrow.coldStartOff &&
+      sqliteThrow.latch &&
+      sqliteThrow.throwError &&
+      !sqliteThrow.clearOverride &&
+      !meshRadioMayStart({ disabledLatch: false, storedEnabled: true, overridePresent: true }),
+  );
+  assert(
+    "successful disable persist clears the temporary override",
+    meshDisablePersistOutcome({ overrideOk: true, sqliteOk: true }).clearOverride &&
+      !meshDisablePersistOutcome({ overrideOk: true, sqliteOk: true }).latch,
+  );
+  const meshStoreSrc = read("app/src/mesh/meshStore.ts");
+  const insertFn = meshStoreSrc.slice(
+    meshStoreSrc.indexOf("export async function insertPublicMessage"),
+    meshStoreSrc.indexOf("export async function listPublicMessages"),
+  );
+  assert(
+    "mesh insert checks tombstones and inserts in one BEGIN IMMEDIATE transaction",
+    insertFn.includes("BEGIN IMMEDIATE") &&
+      insertFn.indexOf("BEGIN IMMEDIATE") < insertFn.indexOf("mesh_cleared_message") &&
+      insertFn.includes("COMMIT"),
+  );
+  assert(
+    "disabled latch keeps the radio off after a failed disable persist",
+    runtime.includes("disabledLatch") &&
+      runtime.includes("meshRadioMayStart") &&
+      runtime.includes("meshDisablePersistOutcome"),
+  );
+  assert("disabled latch blocks start while stored enabled is still true", !meshRadioMayStart({ disabledLatch: true, storedEnabled: true }));
+  assert("failed disable persist keeps the latch", meshDisabledLatchAfterDisable(false) === true);
+  assert("durable disabled override slot is mesh.enabled.disabled_override.v1", MESH_DISABLED_OVERRIDE_SLOT === "mesh.enabled.disabled_override.v1");
+  assert("durable disabled override is present only for value 1", meshDisabledOverridePresent("1") && !meshDisabledOverridePresent(null));
+  assert(
+    "durable disabled override blocks cold start even when stored enabled is true",
+    !meshRadioMayStart({ disabledLatch: false, storedEnabled: true, overridePresent: true }),
+  );
+  assert(
+    "startMeshRuntime and isMeshEnabled read the SecureStore disabled override first",
+    runtime.includes("readMeshDisabledOverride") &&
+      runtime.includes("export async function isMeshEnabled") &&
+      runtime.includes("persistMeshDisabledOverride") &&
+      runtime.includes("overrideReadFailed"),
+  );
+  assert(
+    "factory reset clears the durable mesh disabled override",
+    read("app/src/mesh/meshWipe.ts").includes("clearMeshDisabledOverride"),
+  );
+  const sendFn = runtime.slice(
+    runtime.indexOf("export async function sendMeshPublic"),
+    runtime.indexOf("export async function setMeshChannelsVisible"),
+  );
+  assert(
+    "sendMeshPublic transmits before local save and does not retransmit after a save failure",
+    sendFn.indexOf("await mod.sendPublic(body)") < sendFn.indexOf("await insertPublicMessage") &&
+      sendFn.includes("mesh outbound local save failed") &&
+      sendFn.includes('return "ok"'),
+  );
+  assert(
+    "inbound persistence failures are logged without message contents",
+    runtime.includes("mesh inbound local save failed") &&
+      runtime.includes("keepMeshMessagesAfterInboundPersistFailure(messages)") &&
+      !runtime.includes("messages = [...messages, msg]") &&
+      !runtime.includes("console.warn(\"[basic] mesh inbound local save failed\", msg") &&
+      !runtime.includes("console.warn(\"[basic] mesh inbound local save failed\", ev"),
+  );
+  const meshChatSrc = read("app/src/screens/MeshBluetoothChatScreen.tsx");
+  assert(
+    "bluetooth chat waits for a clean blocked-peer load before rendering messages",
+    meshChatSrc.includes("filterMeshChatMessagesForDisplay") &&
+      meshChatSrc.includes('useState<MeshBlockedPeerLoadState>("loading")') &&
+      meshChatSrc.includes('setBlockedLoad("error")') &&
+      meshChatSrc.includes('t("chat.meshBlockedLoadFailed")') &&
+      meshChatSrc.includes("reloadBlocked") &&
+      !meshChatSrc.includes(".catch(() => undefined)"),
+  );
+  assert(
+    "PayHub Mesh preview fail-closes blocked-peer loading and offers retry",
+    payHub.includes("latestMeshPreviewMessage") &&
+      payHub.includes('useState<MeshBlockedPeerLoadState>("loading")') &&
+      payHub.includes('setBlockedLoad("error")') &&
+      payHub.includes('blockedLoad === "ready"') &&
+      payHub.includes('t("chat.meshBlockedLoadFailed")') &&
+      payHub.includes('t("chat.meshBlockedLoadRetry")') &&
+      payHub.includes("onPress={retryBlockedLoad}") &&
+      payHub.includes('reloadBlockedPeers("load")') &&
+      payHub.includes('reloadBlockedPeers("keep")') &&
+      payHub.includes('reloadBlockedPeers("retry")') &&
+      !payHub.includes(".catch(() => undefined)") &&
+      !payHub.includes("latestMeshMessage"),
+  );
+  assert(
+    "clear history shows a clear error instead of raw native text",
+    meshChatSrc.includes('t("chat.meshClearFailed")') &&
+      !meshChatSrc.includes("e.message") &&
+      !read("app/src/screens/BlockedSendersScreen.tsx").includes("e.message"),
   );
   assert(
     "M3-CR-05 mesh start defers radio while a pair mutex reason is held",

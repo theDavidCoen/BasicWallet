@@ -3,6 +3,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCallback, useEffect, useState } from "react";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 import { listUnreadChatThreads, subscribeChatStore } from "../chat/chatStore";
+import { ensureChatModerationOwner } from "../chat/chatBlock";
 import { useHomeTourUiOpen } from "../home/useHomeTourUiOpen";
 import { useI18n } from "../i18n";
 import { colors } from "../theme/colors";
@@ -75,12 +76,16 @@ export function MainTabBar() {
   }, []);
 
   const refreshUnread = useCallback(() => {
-    try {
-      const total = listUnreadChatThreads().reduce((sum, th) => sum + th.unreadCount, 0);
-      setUnreadTotal(total);
-    } catch {
-      setUnreadTotal(0);
-    }
+    void ensureChatModerationOwner()
+      .catch(() => undefined)
+      .then(() => {
+        try {
+          const total = listUnreadChatThreads().reduce((sum, th) => sum + th.unreadCount, 0);
+          setUnreadTotal(total);
+        } catch {
+          setUnreadTotal(0);
+        }
+      });
   }, []);
 
   useEffect(() => {

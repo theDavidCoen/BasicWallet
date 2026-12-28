@@ -1,7 +1,7 @@
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useCallback, useState, type ReactNode } from "react";
+import { Alert } from "../ui/basicAlert";
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,

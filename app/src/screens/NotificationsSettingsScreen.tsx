@@ -4,7 +4,8 @@
  */
 
 import { useCallback, useState } from "react";
-import { ActivityIndicator, Alert, Platform, StyleSheet, Switch, Text } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { ActivityIndicator, Platform, StyleSheet, Switch, Text } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { Caption, ScreenTitle, SettingsRow } from "../components/ui";

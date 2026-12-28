@@ -13,5 +13,7 @@
   "tapToCopy": "Tocca per copiare",
   "unknownError": "Errore sconosciuto",
   "personal": "Personale",
-  "update": "Aggiornamento"
+  "update": "Aggiornamento",
+  "dialogClose": "Chiudi",
+  "dialogDragCancel": "Trascina verso il basso per annullare"
 }

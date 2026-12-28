@@ -3,7 +3,8 @@
  */
 
 import { useEffect, useState } from "react";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Button, Caption, ScreenTitle, TextField } from "../components/ui";
 import { getNetworkConfig } from "../config/network";
 import { getWallet } from "../account/walletRegistry";

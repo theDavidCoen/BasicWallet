@@ -34,6 +34,9 @@ import {
   getChatThread,
   countChatOutboxForMessage,
 } from "./chatStore";
+import { isContactBlocked, isNostrPeerBlocked } from "./chatBlock";
+import { classifyOutboxPayload } from "./chatModeration";
+import { t } from "../i18n";
 import {
   CHAT_TEXT_MAX_LEN,
   PAY_REQUEST_TTL_MS,
@@ -151,6 +154,9 @@ export async function sendChatText(
   }
   const peer = await resolveContactPeerPubkey(contact);
   if (!peer.ok) throw new Error(peer.message);
+  if (!isCursorBotContact(contact) && (isContactBlocked(contactId) || isNostrPeerBlocked(peer.pubkeyHex))) {
+    throw new Error(t("chat.outboundBlocked"));
+  }
 
   ensureChatThread(contactId, peer.pubkeyHex);
   if (isCursorBotContact(contact)) {
@@ -278,6 +284,9 @@ export async function sendPayRequest(opts: {
   }
   const peer = await resolveContactPeerPubkey(contact);
   if (!peer.ok) throw new Error(peer.message);
+  if (isContactBlocked(opts.contactId) || isNostrPeerBlocked(peer.pubkeyHex)) {
+    throw new Error(t("chat.outboundBlocked"));
+  }
 
   const requestId = newChatId("req");
   const envelope: PayRequestEnvelope = {
@@ -331,6 +340,9 @@ export async function declinePayRequest(opts: {
   if (!contact) throw new Error("Contact not found.");
   const peer = await resolveContactPeerPubkey(contact);
   if (!peer.ok) throw new Error(peer.message);
+  if (isContactBlocked(opts.contactId) || isNostrPeerBlocked(peer.pubkeyHex)) {
+    throw new Error(t("chat.outboundBlocked"));
+  }
 
   const envelope: PayDeclineEnvelope = {
     v: 1,
@@ -383,6 +395,9 @@ export async function replyPayRequestWithAddress(opts: {
   if (!contact) throw new Error("Contact not found.");
   const peer = await resolveContactPeerPubkey(contact);
   if (!peer.ok) throw new Error(peer.message);
+  if (isContactBlocked(opts.contactId) || isNostrPeerBlocked(peer.pubkeyHex)) {
+    throw new Error(t("chat.outboundBlocked"));
+  }
 
   const envelope: PayRequestReplyEnvelope = {
     v: 1,
@@ -471,6 +486,16 @@ export async function flushChatOutbox(): Promise<void> {
       const due = listDueChatOutbox();
       for (const item of due) {
         try {
+          if (
+            isNostrPeerBlocked(item.recipientPubkey) &&
+            classifyOutboxPayload(item.payloadJson) === "text_or_file"
+          ) {
+            removeChatOutbox(item.id);
+            if (item.localMessageId) {
+              updateChatMessage(item.localMessageId, { status: "failed" });
+            }
+            continue;
+          }
           const tagged = parseTagged(item.payloadJson);
           if (tagged) {
             const parsed = (() => {

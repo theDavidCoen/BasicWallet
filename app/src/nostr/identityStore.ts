@@ -78,10 +78,34 @@ export async function writeNostrProfile(profile: NostrProfile): Promise<void> {
   await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
 }
 
+async function persistModerationOwner(pubkey: string | null): Promise<void> {
+  try {
+    const { applyChatModerationOwner } = await import("../chat/chatBlock");
+    await applyChatModerationOwner(pubkey);
+  } catch (e) {
+    console.warn("[basic] chat moderation owner persist skipped", e);
+  }
+}
+
+/** Pubkey for moderation owner persist. Null when nsec is missing or unreadable. */
+export async function readNostrPubkeyForModeration(): Promise<string | null> {
+  const nsec = await SecureStore.getItemAsync(NSEC_KEY, SECURE_OPTIONS);
+  if (!nsec) return null;
+  try {
+    return parseNsecInput(nsec).pubkey;
+  } catch {
+    return null;
+  }
+}
+
 export async function readPublicIdentity(): Promise<NostrPublicIdentity | null> {
   const sk = await loadSk();
-  if (!sk) return null;
+  if (!sk) {
+    await persistModerationOwner(null);
+    return null;
+  }
   const pair = pairFromSecretKey(sk);
+  await persistModerationOwner(pair.pubkey);
   const profile = await readNostrProfile();
   return { npub: pair.npub, pubkey: pair.pubkey, profile };
 }
@@ -89,12 +113,62 @@ export async function readPublicIdentity(): Promise<NostrPublicIdentity | null> 
 /** Load full keypair after caller has gated with biometrics. */
 export async function loadNostrKeyPairForCrypto(): Promise<NostrKeyPair | null> {
   const sk = await loadSk();
-  if (!sk) return null;
-  return pairFromSecretKey(sk);
+  if (!sk) {
+    await persistModerationOwner(null);
+    return null;
+  }
+  const pair = pairFromSecretKey(sk);
+  await persistModerationOwner(pair.pubkey);
+  return pair;
 }
 
 export async function storeNostrKeyPair(pair: NostrKeyPair): Promise<void> {
-  await SecureStore.setItemAsync(NSEC_KEY, pair.nsec, SECURE_OPTIONS);
+  const previousNsec = await SecureStore.getItemAsync(NSEC_KEY, SECURE_OPTIONS);
+  const previousNsecPresent = typeof previousNsec === "string" && previousNsec.length > 0;
+  let previousPubkey: string | null = null;
+  if (previousNsecPresent) {
+    try {
+      previousPubkey = parseNsecInput(previousNsec).pubkey;
+    } catch {
+      previousPubkey = null;
+    }
+  }
+  const previousHex = previousPubkey;
+  const nextHex = pair.pubkey.trim().toLowerCase();
+  const needsWipe =
+    previousNsecPresent && (previousHex == null || previousHex.trim().toLowerCase() !== nextHex);
+  if (needsWipe) {
+    const { persistPendingIdentityWipeMarker } = await import("../chat/chatBlock");
+    await persistPendingIdentityWipeMarker(pair.pubkey);
+  }
+  try {
+    await SecureStore.setItemAsync(NSEC_KEY, pair.nsec, SECURE_OPTIONS);
+  } catch (e) {
+    if (needsWipe) {
+      try {
+        const { rollbackPendingIdentityWipeMarker } = await import("../chat/chatBlock");
+        await rollbackPendingIdentityWipeMarker();
+      } catch {
+        /* best-effort rollback; nsec write error is rethrown below */
+      }
+    }
+    throw e;
+  }
+  try {
+    const { applyIdentityChangeAfterStore } = await import("../chat/chatBlock");
+    await applyIdentityChangeAfterStore({
+      previousNsecPresent,
+      previousPubkey,
+      newPubkey: pair.pubkey,
+      storeSucceeded: true,
+    });
+  } catch (e) {
+    if (!needsWipe) throw e;
+    const { pendingIdentityWipeMarkerMatches } = await import("../chat/chatBlock");
+    if (!(await pendingIdentityWipeMarkerMatches(pair.pubkey))) {
+      throw e instanceof Error ? e : new Error("Identity-change moderation wipe did not finish.");
+    }
+  }
 }
 
 export async function generateAndStoreNostrIdentity(): Promise<NostrPublicIdentity> {

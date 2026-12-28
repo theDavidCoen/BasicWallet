@@ -6,6 +6,8 @@ import { getAccountDb } from "../account/accountDb";
 import { CURSOR_BOT_CONTACT_ID } from "../agent/botConstants";
 import type { ArkadeNetworkId } from "../config/network";
 import { getFocusedChatContactId } from "./chatThreadFocus";
+import { isPaymentRecord } from "./chatModeration";
+import { isContactBlocked, isNostrPeerBlocked } from "./chatBlockRead";
 import {
   type ChatDirection,
   type ChatFileStatus,
@@ -74,6 +76,10 @@ function notify(): void {
       console.warn("[basic] chat store listener failed", e);
     }
   }
+}
+
+export function notifyChatStore(): void {
+  notify();
 }
 
 function parsePeerFormat(raw: string | null | undefined): ChatPeerFormat {
@@ -210,6 +216,23 @@ export function listChatThreads(opts?: { archived?: boolean }): ChatThread[] {
   return rows.map(rowToThread);
 }
 
+export { isContactBlocked, isNostrPeerBlocked };
+
+function threadPeerBlocked(thread: ChatThread): boolean {
+  if (isContactBlocked(thread.contactId)) return true;
+  if (thread.peerPubkey && isNostrPeerBlocked(thread.peerPubkey)) return true;
+  return false;
+}
+
+/** UI list reader. Payment matching keeps using unfiltered listChatThreads. */
+export function listVisibleChatThreads(opts?: { archived?: boolean }): ChatThread[] {
+  return listChatThreads(opts).filter((thread) => !threadPeerBlocked(thread));
+}
+
+export function countVisibleArchivedChatThreads(): number {
+  return listVisibleChatThreads({ archived: true }).length;
+}
+
 export function setChatThreadArchived(contactId: string, archived: boolean): void {
   ensureChatThread(contactId);
   db().runSync(
@@ -240,6 +263,45 @@ export function listChatMessages(contactId: string, limit = 200): ChatMessage[] 
     [contactId, limit],
   );
   return rows.map(rowToMessage);
+}
+
+/** Newest `limit` rows, returned in ascending created_at order for the thread UI. */
+export function listChatMessagesNewest(contactId: string, limit = 200): ChatMessage[] {
+  const rows = db().getAllSync<MessageRow>(
+    `SELECT * FROM (
+       SELECT * FROM chat_message WHERE contact_id = ? ORDER BY created_at DESC LIMIT ?
+     ) ORDER BY created_at ASC`,
+    [contactId, limit],
+  );
+  return rows.map(rowToMessage);
+}
+
+export function listPaymentRecordsForContact(contactId: string): ChatMessage[] {
+  const rows = db().getAllSync<MessageRow>(
+    `SELECT * FROM chat_message WHERE contact_id = ? ORDER BY created_at ASC`,
+    [contactId],
+  );
+  return rows.map(rowToMessage).filter((row) => isPaymentRecord(row));
+}
+
+export function findOpenOutboundPayRequest(amountSats: number): ChatMessage | null {
+  const abs = Math.abs(Math.floor(amountSats));
+  if (!(abs > 0)) return null;
+  const since = Date.now() - 24 * 60 * 60_000;
+  const rows = db().getAllSync<MessageRow>(
+    `SELECT * FROM chat_message
+     WHERE kind = 'request' AND direction = 'out'
+       AND created_at >= ?
+       AND (status IS NULL OR status NOT IN ('paid', 'declined', 'expired'))
+     ORDER BY created_at DESC`,
+    [since],
+  );
+  for (const row of rows) {
+    if (row.amount_sats == null) continue;
+    if (Math.abs(row.amount_sats - abs) > 1) continue;
+    return rowToMessage(row);
+  }
+  return null;
 }
 
 export function getChatMessage(id: string): ChatMessage | null {
@@ -490,7 +552,8 @@ export function insertChatMessage(input: InsertChatMessageInput): ChatMessage {
   const unreadBump =
     input.bumpUnread &&
     input.direction === "in" &&
-    focusedId !== input.contactId
+    focusedId !== input.contactId &&
+    !isContactBlocked(input.contactId)
       ? 1
       : 0;
   db().runSync(
@@ -594,7 +657,7 @@ export function listUnreadChatThreads(): ChatThread[] {
      WHERE unread_count > 0
      ORDER BY COALESCE(last_message_at, updated_at) DESC`,
   );
-  return rows.map(rowToThread);
+  return rows.map(rowToThread).filter((thread) => !threadPeerBlocked(thread));
 }
 
 export type UnreadChatSummary = {

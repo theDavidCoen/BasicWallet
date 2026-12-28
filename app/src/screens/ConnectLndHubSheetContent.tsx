@@ -3,7 +3,8 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { Alert, ScrollView, StyleSheet, Text } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { ScrollView, StyleSheet, Text } from "react-native";
 import { Button, Caption, ScreenTitle, TextField } from "../components/ui";
 import * as Clipboard from "expo-clipboard";
 import { getNetworkConfig } from "../config/network";

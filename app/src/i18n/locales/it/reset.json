@@ -21,5 +21,6 @@
   "authPrompt": "Conferma reset di fabbrica",
   "authRequired": "Autenticazione richiesta",
   "authNotReset": "L’app non è stata reimpostata.",
-  "failedTitle": "Reimpostazione non riuscita"
+  "failedTitle": "Reimpostazione non riuscita",
+  "bullet12": "Gli elenchi di blocco chat locali e le tombstone dei messaggi eliminati vengono cancellati"
 }

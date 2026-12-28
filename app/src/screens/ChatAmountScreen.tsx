@@ -9,7 +9,8 @@
 import { useNavigation, useRoute } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { StyleSheet, Text, View } from "react-native";
 import { isValidArkAddress } from "@arkade-os/sdk";
 import type { RootNav, RootStackParamList } from "../navigation/types";
 import { ScreenChrome } from "../components/ScreenChrome";

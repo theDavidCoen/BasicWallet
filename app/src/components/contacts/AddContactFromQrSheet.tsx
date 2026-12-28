@@ -4,7 +4,8 @@
  */
 
 import { useMemo } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert } from "../../ui/basicAlert";
+import { StyleSheet, Text, View } from "react-native";
 import {
   findContactByIdentifierValue,
   upsertContact,

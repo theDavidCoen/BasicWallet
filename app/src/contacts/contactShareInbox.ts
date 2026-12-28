@@ -18,6 +18,8 @@ export type ContactShareOffer = {
   fromDisplayName?: string;
   contact: SharedContactPayload;
   sharedAt: number;
+  /** Authenticated rumor sender. Optional so update-install rows still load. */
+  rumorPubkey?: string;
 };
 
 type Listener = () => void;
@@ -68,7 +70,8 @@ function isOffer(o: unknown): o is ContactShareOffer {
     typeof x.fromNpub === "string" &&
     !!x.contact &&
     typeof x.contact === "object" &&
-    typeof x.contact.name === "string"
+    typeof x.contact.name === "string" &&
+    (x.rumorPubkey == null || typeof x.rumorPubkey === "string")
   );
 }
 
@@ -120,9 +123,16 @@ export async function hasPendingContactShares(): Promise<boolean> {
  * Add offer if wrap id not already seen (avoids re-prompting after dismiss).
  * Returns true when newly added.
  */
+export async function markContactShareWrapSeen(wrapEventId: string): Promise<void> {
+  const id = wrapEventId.trim();
+  if (!id) return;
+  await markSeen([id]);
+}
+
 export async function enqueueContactShareOffer(
   wrapEventId: string,
   message: ContactShareMessage,
+  rumorPubkey?: string,
 ): Promise<boolean> {
   const seen = await readSeen();
   if (seen.has(wrapEventId)) return false;
@@ -141,6 +151,7 @@ export async function enqueueContactShareOffer(
     fromDisplayName: message.from.displayName,
     contact: message.contact,
     sharedAt: message.sharedAt,
+    rumorPubkey: rumorPubkey?.trim().toLowerCase() || undefined,
   };
   await writeInbox([offer, ...inbox]);
   await markSeen([wrapEventId]);
@@ -158,4 +169,28 @@ export async function dismissContactShareOffer(id: string): Promise<void> {
 
 export async function clearAllContactShareOffers(): Promise<void> {
   await writeInbox([]);
+}
+
+export async function dismissContactShareOffersFromBlocked(
+  blockedPubkey: string,
+): Promise<void> {
+  const blocked = blockedPubkey.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(blocked)) return;
+  const inbox = await readInbox();
+  const keep: ContactShareOffer[] = [];
+  const dismissed: string[] = [];
+  for (const offer of inbox) {
+    const rumor = offer.rumorPubkey?.trim().toLowerCase() ?? "";
+    if (rumor) {
+      if (rumor === blocked) dismissed.push(offer.id);
+      else keep.push(offer);
+      continue;
+    }
+    const from = offer.fromPubkey.trim().toLowerCase();
+    if (from === blocked) dismissed.push(offer.id);
+    else keep.push(offer);
+  }
+  if (dismissed.length === 0) return;
+  await writeInbox(keep);
+  await markSeen(dismissed);
 }

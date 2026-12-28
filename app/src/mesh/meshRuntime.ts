@@ -7,6 +7,13 @@ import { AppState, PermissionsAndroid, Platform } from "react-native";
 import { readNostrProfile, readPublicIdentity } from "../nostr/identityStore";
 import { ensureBlePermissions } from "../pair/pairBleTransport";
 import { subscribeAppUnlocked } from "../security/appLockEvents";
+import { keepMeshMessagesAfterInboundPersistFailure } from "./meshChatFailClosed";
+import { meshDisablePersistOutcome, meshRadioMayStart } from "./meshDisabledLatch";
+import {
+  clearMeshDisabledOverride,
+  persistMeshDisabledOverride,
+  readMeshDisabledOverride,
+} from "./meshDisabledOverrideStore";
 import { applyMeshRetention, openMeshDatabase } from "./meshDb";
 import { readMeshSecretsForHandoff } from "./meshIdentityStore";
 import { meshEventEmitter, meshNativeModule, meshNativePresent } from "./meshNative";
@@ -65,6 +72,7 @@ const NICKNAME_MAX_BYTES = 255;
 
 let started = false;
 let enabled = false;
+let disabledLatch = false;
 let enabling = false;
 let deferredForPair = false;
 let status: MeshRuntimeStatus = "off";
@@ -107,6 +115,7 @@ export function getMeshRuntimeSnapshot() {
       .filter((row) => !isLocalMeshPeer({ peerIdHex: row.peerIdHex }, localSelf))
       .map(({ lastSeenMs: _last, ...row }) => row),
     messages: [...messages],
+    localPeerIdHex: localSelf.peerIdHex ?? null,
     originateCapBytes,
     readyLinkCount,
     nativePresent: meshNativePresent(),
@@ -291,10 +300,16 @@ function attachEvents(): void {
           direction: "in",
           message_key: ev.messageKey,
         };
-        void insertPublicMessage(msg).then(async () => {
-          messages = await listPublicMessages();
+        void (async () => {
+          try {
+            await insertPublicMessage(msg);
+            messages = await listPublicMessages();
+          } catch {
+            console.warn("[basic] mesh inbound local save failed");
+            messages = keepMeshMessagesAfterInboundPersistFailure(messages);
+          }
           notify();
-        });
+        })();
       },
     ),
   );
@@ -363,6 +378,16 @@ async function refreshNativeStatus(): Promise<void> {
   }
 }
 
+export async function isMeshEnabled(): Promise<boolean> {
+  try {
+    if (await readMeshDisabledOverride()) return false;
+  } catch {
+    return false;
+  }
+  if (disabledLatch) return false;
+  return readMeshEnabled();
+}
+
 export async function startMeshRuntime(): Promise<void> {
   if (started) return;
   started = true;
@@ -374,8 +399,30 @@ export async function startMeshRuntime(): Promise<void> {
     await openMeshDatabase();
     await loadStoredLocalSelf();
     await purgeLocalSelfPins();
-    enabled = await readMeshEnabled();
+    let overridePresent = false;
+    let overrideReadFailed = false;
+    try {
+      overridePresent = await readMeshDisabledOverride();
+    } catch {
+      overrideReadFailed = true;
+    }
+    const storedEnabled = await readMeshEnabled();
+    enabled = meshRadioMayStart({
+      disabledLatch,
+      storedEnabled,
+      overridePresent,
+      overrideReadFailed,
+    });
     if (!enabled) {
+      if (overridePresent) {
+        try {
+          await writeMeshEnabled(false);
+          await clearMeshDisabledOverride();
+          disabledLatch = false;
+        } catch {
+          /* keep the durable override until enabled=0 persists */
+        }
+      }
       setMeshEnabledFlag(false);
       messages = await listPublicMessages();
       status = "off";
@@ -538,20 +585,52 @@ async function enableMeshInternal(): Promise<void> {
 }
 
 export async function setMeshEnabled(next: boolean): Promise<void> {
-  await writeMeshEnabled(next);
-  if (next) {
-    setMeshPairReleaseHandler(resumeDeferredMeshAfterPair);
-    // Hold starting before the enabled flag is visible to pair acquire.
-    setMeshStartingFlag(true);
-    enabled = true;
-    setMeshEnabledFlag(true);
-    started = true;
-    await enableMeshInternal();
-  } else {
+  if (!next) {
     enabled = false;
+    disabledLatch = true;
     setMeshEnabledFlag(false);
     await stopMeshRuntime();
+    let overrideOk = false;
+    let sqliteOk = false;
+    try {
+      await persistMeshDisabledOverride();
+      overrideOk = true;
+    } catch {
+      overrideOk = false;
+    }
+    try {
+      await writeMeshEnabled(false);
+      sqliteOk = true;
+    } catch {
+      sqliteOk = false;
+    }
+    const outcome = meshDisablePersistOutcome({ overrideOk, sqliteOk });
+    if (outcome.clearOverride) {
+      try {
+        await clearMeshDisabledOverride();
+      } catch {
+        disabledLatch = true;
+        console.warn("[basic] mesh disable persist failed");
+        throw new Error("Could not save the mesh setting.");
+      }
+    }
+    disabledLatch = outcome.latch;
+    if (outcome.throwError) {
+      console.warn("[basic] mesh disable persist failed");
+      throw new Error("Could not save the mesh setting.");
+    }
+    return;
   }
+  await writeMeshEnabled(true);
+  await clearMeshDisabledOverride();
+  disabledLatch = false;
+  setMeshPairReleaseHandler(resumeDeferredMeshAfterPair);
+  // Hold starting before the enabled flag is visible to pair acquire.
+  setMeshStartingFlag(true);
+  enabled = true;
+  setMeshEnabledFlag(true);
+  started = true;
+  await enableMeshInternal();
 }
 
 export async function saveMeshNickname(next: string): Promise<"ok" | "NICKNAME_TOO_LONG" | "error"> {
@@ -575,7 +654,13 @@ export async function saveMeshNickname(next: string): Promise<"ok" | "NICKNAME_T
     }
   }
   nickname = trimmed;
-  await writeMeshSetting("nickname", trimmed);
+  try {
+    await writeMeshSetting("nickname", trimmed);
+  } catch {
+    console.warn("[basic] mesh nickname persist failed");
+    notify();
+    return "error";
+  }
   notify();
   return "ok";
 }
@@ -590,19 +675,6 @@ export async function sendMeshPublic(
   await refreshNativeStatus();
   try {
     await mod.sendPublic(body);
-    const key = `out-${Date.now()}-${body.length}`;
-    await insertPublicMessage({
-      id: key,
-      peer_id_hex: "local",
-      nickname,
-      body,
-      timestamp_ms: Date.now(),
-      direction: "out",
-      message_key: key,
-    });
-    messages = await listPublicMessages();
-    notify();
-    return "ok";
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const code = (e as { code?: string })?.code ?? msg;
@@ -612,6 +684,27 @@ export async function sendMeshPublic(
     }
     return "error";
   }
+  const key = `out-${Date.now()}-${body.length}`;
+  const localMsg: MeshPublicMessage = {
+    id: key,
+    peer_id_hex: "local",
+    nickname,
+    body,
+    timestamp_ms: Date.now(),
+    direction: "out",
+    message_key: key,
+  };
+  try {
+    await insertPublicMessage(localMsg);
+    messages = await listPublicMessages();
+  } catch {
+    console.warn("[basic] mesh outbound local save failed");
+    if (!messages.some((row) => row.message_key === key)) {
+      messages = [...messages, localMsg];
+    }
+  }
+  notify();
+  return "ok";
 }
 
 export async function setMeshChannelsVisible(visible: boolean): Promise<void> {
@@ -626,6 +719,11 @@ export async function setMeshChannelsVisible(visible: boolean): Promise<void> {
 export async function tickMeshRetention(): Promise<void> {
   const db = await openMeshDatabase();
   applyMeshRetention(db, Date.now());
+  messages = await listPublicMessages();
+  notify();
+}
+
+export async function reloadMeshRuntimeMessages(): Promise<void> {
   messages = await listPublicMessages();
   notify();
 }

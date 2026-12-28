@@ -21,5 +21,6 @@
   "authPrompt": "Confirm factory reset",
   "authRequired": "Authentication required",
   "authNotReset": "App was not reset.",
-  "failedTitle": "Reset failed"
+  "failedTitle": "Reset failed",
+  "bullet12": "Local chat block lists and deleted-message tombstones are cleared"
 }

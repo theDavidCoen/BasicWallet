@@ -60,6 +60,34 @@ import {
 } from "./chatMediaMarker";
 import { insertChatAttachment } from "./chatAttachmentStore";
 import { t } from "../i18n";
+import { isPaymentEnvelopeType } from "./chatModeration";
+import { ensureChatModerationOwner, mainnetSqlAdapter, readStoredModerationOwner } from "./chatBlock";
+import { decideInboundModeration } from "./chatIngestDecision";
+import { readInboundBlockState } from "./chatModerationFailClosed";
+
+export async function inboundModerationDecision(peerPubkey: string, payment: boolean) {
+  await ensureChatModerationOwner();
+  const db = mainnetSqlAdapter();
+  const owner = readStoredModerationOwner();
+  const state = readInboundBlockState(db, peerPubkey);
+  return decideInboundModeration({
+    ownerPresent: !!owner && state.ownerPresent,
+    queryFailed: state.queryFailed || !db,
+    blocked: state.blocked,
+    payment,
+  });
+}
+
+async function dropBlockedOrdinaryWrap(
+  peerPubkey: string,
+  wrapEventId: string,
+): Promise<"allow" | "dropped" | "refuse"> {
+  const decision = await inboundModerationDecision(peerPubkey, false);
+  if (decision.kind === "refuse_unseen") return "refuse";
+  if (decision.kind !== "drop_blocked") return "allow";
+  markChatWrapSeen(wrapEventId);
+  return "dropped";
+}
 
 function resolveContactId(
   peerPubkey: string,
@@ -117,6 +145,15 @@ export async function ingestChatEnvelope(opts: {
   }
   if (hasSeenChatWrap(wrapEventId) || findMessageByNostrEventId(wrapEventId)) return false;
 
+  const payment = isPaymentEnvelopeType(envelope.type);
+  const moderation = await inboundModerationDecision(peerPubkey, payment);
+  if (moderation.kind === "refuse_unseen") return false;
+  if (moderation.kind === "drop_blocked") {
+    markChatWrapSeen(wrapEventId);
+    return true;
+  }
+  const blocked = moderation.kind === "store_payment_silent";
+
   const contactId = resolveContactId(peerPubkey, envelope.threadContactHint);
   if (!contactId) {
     console.warn("[basic] chat ingest: no matching contact for peer", peerPubkey.slice(0, 12));
@@ -153,6 +190,7 @@ export async function ingestChatEnvelope(opts: {
         content: envelope.body,
         wrapEventId,
         createdAt: sentAt,
+        bumpUnread: !blocked,
       });
       if (stored) return true;
       insertChatMessage({
@@ -163,7 +201,7 @@ export async function ingestChatEnvelope(opts: {
         status: "sent",
         nostrEventId: wrapEventId,
         createdAt: sentAt,
-        bumpUnread: true,
+        bumpUnread: !blocked,
       });
       return true;
     }
@@ -201,7 +239,7 @@ export async function ingestChatEnvelope(opts: {
         createdAt: sentAt,
         payToJson,
         fiatCaption,
-        bumpUnread: true,
+        bumpUnread: !blocked,
       });
       return true;
     }
@@ -226,7 +264,7 @@ export async function ingestChatEnvelope(opts: {
           nostrEventId: wrapEventId,
           createdAt: sentAt,
           payToJson: JSON.stringify(envelope.payTo),
-          bumpUnread: true,
+          bumpUnread: !blocked,
         });
       }
       return true;
@@ -244,7 +282,7 @@ export async function ingestChatEnvelope(opts: {
           requestId: envelope.requestId,
           nostrEventId: wrapEventId,
           createdAt: sentAt,
-          bumpUnread: true,
+          bumpUnread: !blocked,
         });
       }
       return true;
@@ -374,7 +412,7 @@ export async function ingestChatEnvelope(opts: {
         nostrEventId: wrapEventId,
         createdAt: sentAt,
         fiatCaption,
-        bumpUnread: true,
+        bumpUnread: !blocked,
       });
       markPayRequestPaid(contactId, envelope.relatedRequestId);
       // Hard rule: chat pay → chat bubble only; clear mistaken classic toast (α70).
@@ -408,6 +446,7 @@ function redactAndMaybeFile(opts: {
   content: string;
   wrapEventId: string;
   createdAt: number;
+  bumpUnread?: boolean;
 }): boolean {
   const trimmed = opts.content.trim();
   const marker = parseRemoteMediaMarker(trimmed);
@@ -424,7 +463,7 @@ function redactAndMaybeFile(opts: {
       mimeType: marker.m,
       fileSize: marker.s,
       fileStatus: "pending",
-      bumpUnread: true,
+      bumpUnread: opts.bumpUnread !== false,
     });
     const metaBytes = new TextEncoder().encode(
       JSON.stringify({
@@ -465,6 +504,9 @@ export async function ingestBitchat1(opts: {
   }
   const decoded = decodeBitchat1Content(opts.content);
   if (!decoded) return false;
+  const ordinaryGate = await dropBlockedOrdinaryWrap(opts.peerPubkey, opts.wrapEventId);
+  if (ordinaryGate === "refuse") return false;
+  if (ordinaryGate === "dropped") return true;
 
   const contactId = resolveContactId(opts.peerPubkey);
   if (!contactId) return false;
@@ -572,6 +614,9 @@ export async function ingestPlaintextRumor(opts: {
   if (hasSeenChatWrap(opts.wrapEventId) || findMessageByNostrEventId(opts.wrapEventId)) {
     return false;
   }
+  const ordinaryGate = await dropBlockedOrdinaryWrap(opts.peerPubkey, opts.wrapEventId);
+  if (ordinaryGate === "refuse") return false;
+  if (ordinaryGate === "dropped") return true;
   const contactId = resolveContactId(opts.peerPubkey);
   if (!contactId) return false;
   ensureChatThread(contactId, opts.peerPubkey);

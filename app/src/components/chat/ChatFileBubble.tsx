@@ -11,7 +11,7 @@ import type { ChatFileStatus } from "../../chat/types";
 import { getChatAttachment } from "../../chat/chatAttachmentStore";
 import { downloadRemoteMedia } from "../../chat/chatRemoteMedia";
 import { replaceChatAttachmentBytes } from "../../chat/chatAttachmentStore";
-import { updateChatMessage, getChatThread } from "../../chat/chatStore";
+import { updateChatMessage, getChatThread, getChatMessage } from "../../chat/chatStore";
 import { getContact } from "../../contacts/contactStore";
 import { isChatInvitePending } from "../../chat/contactPeer";
 import type { RemoteMediaMarker } from "../../chat/chatMediaMarker";
@@ -79,6 +79,7 @@ export function ChatFileBubble({
   attachmentId,
   outgoing,
   timeLabel,
+  onLongPress,
 }: {
   contactId: string;
   messageId: string;
@@ -89,6 +90,7 @@ export function ChatFileBubble({
   attachmentId: string | null;
   outgoing: boolean;
   timeLabel?: string;
+  onLongPress?: () => void;
 }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -120,12 +122,15 @@ export function ChatFileBubble({
     const att = getChatAttachment(attachmentId);
     if (!att) return;
     const marker = parsePendingMarker(att.bytes);
+    if (!getChatMessage(messageId)) return;
     if (!marker) {
+      if (!getChatMessage(messageId)) return;
       updateChatMessage(messageId, { fileStatus: "failed" });
       setLocalStatus("failed");
       return;
     }
     if (marker.s > MAX_PREVIEW_BYTES) {
+      if (!getChatMessage(messageId)) return;
       updateChatMessage(messageId, { fileStatus: "failed" });
       setLocalStatus("failed");
       setTooLarge(true);
@@ -134,11 +139,13 @@ export function ChatFileBubble({
     setBusy(true);
     try {
       const plain = await downloadRemoteMedia(marker);
+      if (!getChatMessage(messageId)) return;
       if (!plain) {
         updateChatMessage(messageId, { fileStatus: "failed" });
         setLocalStatus("failed");
         return;
       }
+      if (!getChatMessage(messageId)) return;
       replaceChatAttachmentBytes(attachmentId, plain, marker.m);
       updateChatMessage(messageId, {
         fileStatus: "ready",
@@ -148,6 +155,7 @@ export function ChatFileBubble({
       });
       setLocalStatus("ready");
     } catch {
+      if (!getChatMessage(messageId)) return;
       updateChatMessage(messageId, { fileStatus: "failed" });
       setLocalStatus("failed");
     } finally {
@@ -169,6 +177,8 @@ export function ChatFileBubble({
   return (
     <Pressable
       onPress={() => void onTap()}
+      onLongPress={onLongPress}
+      delayLongPress={350}
       accessibilityRole="button"
       accessibilityLabel={name}
     >

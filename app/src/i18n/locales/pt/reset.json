@@ -21,5 +21,6 @@
   "authPrompt": "Confirmar reset de fábrica",
   "authRequired": "Autenticação necessária",
   "authNotReset": "O app não foi redefinido.",
-  "failedTitle": "Falha ao redefinir"
+  "failedTitle": "Falha ao redefinir",
+  "bullet12": "As listas locais de bloqueio de chat e as tombstones de mensagens excluídas são apagadas"
 }

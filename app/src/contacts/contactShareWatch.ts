@@ -13,7 +13,13 @@ import {
   CONTACT_SHARE_KIND,
   parseContactShareMessage,
 } from "./contactShare";
-import { enqueueContactShareOffer } from "./contactShareInbox";
+import {
+  enqueueContactShareOffer,
+  markContactShareWrapSeen,
+} from "./contactShareInbox";
+import { markChatWrapSeen } from "../chat/chatStore";
+import { ensureChatModerationOwner } from "../chat/chatBlock";
+import { inboundModerationDecision } from "../chat/chatIngest";
 import { parseChatEnvelope } from "../chat/chatEnvelope";
 import { ingestChatEnvelope, ingestBitchat1, ingestPlaintextRumor } from "../chat/chatIngest";
 import { flushChatOutbox } from "../chat/chatActions";
@@ -70,6 +76,8 @@ async function handleWrap(ev: Event, sk: Uint8Array, ourPubkey: string): Promise
 
   if (isHomeTourUiOpen()) return;
 
+  await ensureChatModerationOwner();
+
   const classification = classifyChatRumor(rumor.content);
   let botPubkey: string | null = null;
   try {
@@ -110,7 +118,14 @@ async function handleWrap(ev: Event, sk: Uint8Array, ourPubkey: string): Promise
   if (classification === "other_json") {
     const msg = parseContactShareMessage(rumor.content.trimStart());
     if (!msg) return;
-    await enqueueContactShareOffer(ev.id, msg);
+    const shareModeration = await inboundModerationDecision(peer, false);
+    if (shareModeration.kind === "refuse_unseen") return;
+    if (shareModeration.kind === "drop_blocked") {
+      await markContactShareWrapSeen(ev.id);
+      markChatWrapSeen(ev.id);
+      return;
+    }
+    await enqueueContactShareOffer(ev.id, msg, peer);
     return;
   }
 
@@ -281,6 +296,54 @@ export async function catchUpGiftWrapByEventId(eventId: string): Promise<void> {
     }
   } catch (e) {
     console.warn("[basic] gift-wrap by-id catch-up failed", e);
+  }
+}
+
+/**
+ * Unwrap one gift wrap by id and return the rumor sender pubkey.
+ * Same by-id query and wait bound as catchUpGiftWrapByEventId. Does not store a chat row.
+ */
+export async function resolveGiftWrapSenderPubkey(
+  eventId: string,
+): Promise<string | null> {
+  const id = eventId.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(id)) return null;
+  try {
+    if (!(await hasNostrIdentity())) return null;
+    const pair = await loadNostrKeyPairForCrypto();
+    if (!pair) return null;
+    const urls = await resolveChatRelaySet();
+    const pool = new SimplePool();
+    try {
+      const batches = await Promise.all(
+        urls.map(async (url) => {
+          try {
+            return await pool.querySync([url], { ids: [id] }, { maxWait: 1_500 });
+          } catch {
+            return [] as Event[];
+          }
+        }),
+      );
+      for (const events of batches) {
+        for (const ev of events) {
+          if (ev?.id !== id) continue;
+          try {
+            const rumor = unwrapEvent(ev, pair.sk);
+            const peer =
+              typeof rumor?.pubkey === "string" ? rumor.pubkey.toLowerCase() : "";
+            if (/^[0-9a-f]{64}$/.test(peer)) return peer;
+          } catch {
+            return null;
+          }
+        }
+      }
+      return null;
+    } finally {
+      pool.close(urls);
+    }
+  } catch (e) {
+    console.warn("[basic] gift-wrap sender resolve failed", e);
+    return null;
   }
 }
 

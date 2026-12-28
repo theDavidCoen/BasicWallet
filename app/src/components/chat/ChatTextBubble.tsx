@@ -1,7 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import { useMemo } from "react";
+import { Alert } from "../../ui/basicAlert";
 import {
-  Alert,
   Linking,
   Pressable,
   StyleSheet,
@@ -9,6 +9,7 @@ import {
   View,
 } from "react-native";
 import { colors } from "../../theme/colors";
+import { useI18n } from "../../i18n";
 
 const HTTPS_URL_RE = /https:\/\/[^\s<>"'）)\]]+/gi;
 /** `PIN: CODE` or `PIN: CODE https://…` (deeplink attached to PIN value). */
@@ -88,24 +89,27 @@ export function ChatTextBubble({
   outgoing,
   status,
   timeLabel,
+  onLongPress,
 }: {
   body: string;
   outgoing: boolean;
   status?: string | null;
   timeLabel?: string;
+  onLongPress?: () => void;
 }) {
+  const { t } = useI18n();
   const parts = useMemo(() => splitBodyWithLinks(body), [body]);
   const hasLink = parts.some(
     (p) => p.type === "link" || (p.type === "pin" && Boolean(p.url)),
   );
   const hasPinCopy = parts.some((p) => p.type === "pin" && !p.url);
 
-  async function onLongPress() {
+  async function copyMessage() {
     const text = body.trim();
     if (!text) return;
     try {
       await Clipboard.setStringAsync(text);
-      Alert.alert("Copied", "Message copied.");
+      Alert.alert(t("chat.copiedTitle"), t("chat.copiedMessage"));
     } catch {
       /* */
     }
@@ -126,7 +130,7 @@ export function ChatTextBubble({
     }
     try {
       await Clipboard.setStringAsync(p.copyValue);
-      Alert.alert("Copied", "PIN copied.");
+      Alert.alert(t("chat.copiedTitle"), t("chat.copiedPin"));
     } catch {
       /* */
     }
@@ -134,7 +138,10 @@ export function ChatTextBubble({
 
   return (
     <Pressable
-      onLongPress={() => void onLongPress()}
+      onLongPress={() => {
+        if (onLongPress) onLongPress();
+        else void copyMessage();
+      }}
       delayLongPress={350}
       accessibilityRole="text"
       accessibilityHint={

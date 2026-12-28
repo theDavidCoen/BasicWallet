@@ -7,8 +7,8 @@ import * as Clipboard from "expo-clipboard";
 import * as ScreenCapture from "expo-screen-capture";
 import { useNavigation, useRoute, type RouteProp } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert } from "../ui/basicAlert";
 import {
-  Alert,
   AppState,
   type AppStateStatus,
   Pressable,

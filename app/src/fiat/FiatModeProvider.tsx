@@ -21,7 +21,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Alert, AppState, type AppStateStatus } from "react-native";
+import { Alert } from "../ui/basicAlert";
+import { AppState, type AppStateStatus } from "react-native";
 import type { IWallet } from "@arkade-os/sdk";
 import { recordOptimisticArkadeReceive } from "../account/activityStore";
 import {

@@ -15,12 +15,17 @@ import { requestMainTab } from "../navigation/mainTabsStore";
 import {
   catchUpGiftWrapByEventId,
   catchUpGiftWraps,
+  resolveGiftWrapSenderPubkey,
   resumeContactShareWatch,
 } from "../contacts/contactShareWatch";
 import {
   findMessageByNostrEventId,
+  isContactBlocked,
+  isNostrPeerBlocked,
   listUnreadChatThreads,
 } from "../chat/chatStore";
+import { resolvePushTarget } from "../chat/chatPushResolve";
+import { ensureChatModerationOwner } from "../chat/chatBlock";
 import { subscribeAppUnlocked } from "../security/appLockEvents";
 import { readPushNotificationPrefs } from "./prefs";
 import { registerPushWithNotifier } from "./register";
@@ -146,21 +151,28 @@ function responseKey(response: Notifications.NotificationResponse): string {
 /**
  * After catch-up: map wrap event → contact, else single unread thread, else null.
  */
-async function resolvePushContactId(eventId: string): Promise<string | null> {
+async function resolvePushTargetForWake(
+  eventId: string,
+): Promise<{ kind: "blocked_senders" } | { kind: "thread"; contactId: string } | { kind: "hub" }> {
   resumeContactShareWatch();
+  await ensureChatModerationOwner();
   if (eventId) {
     await catchUpGiftWrapByEventId(eventId);
   }
   // One force catch-up for wraps missed while killed (same as prior alias path).
   await catchUpGiftWraps({ force: true });
 
-  if (eventId) {
-    const msg = findMessageByNostrEventId(eventId);
-    if (msg?.contactId) return msg.contactId;
-  }
+  const senderPubkey = eventId ? await resolveGiftWrapSenderPubkey(eventId) : null;
+  const msg = eventId ? findMessageByNostrEventId(eventId) : null;
   const unread = listUnreadChatThreads();
-  if (unread.length === 1) return unread[0]!.contactId;
-  return null;
+  return resolvePushTarget({
+    eventId,
+    senderPubkey,
+    senderBlocked: senderPubkey ? isNostrPeerBlocked(senderPubkey) : false,
+    messageContactId: msg?.contactId ?? null,
+    messageContactBlocked: msg?.contactId ? isContactBlocked(msg.contactId) : false,
+    unreadContactIds: unread.map((thread) => thread.contactId),
+  });
 }
 
 function queueWakeFromResponse(
@@ -185,12 +197,14 @@ function queueWakeFromResponse(
 
 function navigateWake(
   navigationRef: NavigationContainerRefWithCurrent<RootStackParamList>,
-  contactId: string | null,
+  target: { kind: "blocked_senders" } | { kind: "thread"; contactId: string } | { kind: "hub" },
 ): boolean {
   if (!navigationRef.isReady()) return false;
   try {
-    if (contactId) {
-      navigationRef.navigate("ChatThread", { contactId });
+    if (target.kind === "blocked_senders") {
+      navigationRef.navigate("BlockedSenders");
+    } else if (target.kind === "thread") {
+      navigationRef.navigate("ChatThread", { contactId: target.contactId });
     } else {
       requestMainTab("chat");
       navigationRef.navigate("Home");
@@ -220,27 +234,33 @@ export async function flushPendingPushWake(
   if (!nav.isReady()) return false;
 
   pending.attempts += 1;
-  let contactId: string | null = null;
+  let target: { kind: "blocked_senders" } | { kind: "thread"; contactId: string } | { kind: "hub" } =
+    { kind: "hub" };
   try {
-    contactId = await resolvePushContactId(pending.eventId);
+    target = await resolvePushTargetForWake(pending.eventId);
   } catch (e) {
     console.warn("[basic] push resolve contact", e);
   }
 
   // Have an eventId but message not ingested yet — keep pending and retry.
-  if (pending.eventId && !contactId && pending.attempts < MAX_FLUSH_ATTEMPTS) {
+  if (
+    pending.eventId &&
+    target.kind === "hub" &&
+    pending.attempts < MAX_FLUSH_ATTEMPTS
+  ) {
     scheduleFlush(600 * Math.min(pending.attempts, 5));
     return false;
   }
 
-  const ok = navigateWake(nav, contactId);
+  const ok = navigateWake(nav, target);
   if (!ok) {
     scheduleFlush(500);
     return false;
   }
 
   console.warn("[basic] push wake navigated", {
-    contactId: contactId?.slice(0, 12) ?? null,
+    target: target.kind,
+    contactId: target.kind === "thread" ? target.contactId.slice(0, 12) : null,
     eventId: pending.eventId.slice(0, 12) || null,
     attempts: pending.attempts,
   });

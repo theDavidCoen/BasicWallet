@@ -3,8 +3,8 @@
  */
 
 import { useMemo, useState } from "react";
+import { Alert } from "../../ui/basicAlert";
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,

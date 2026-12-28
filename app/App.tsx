@@ -20,6 +20,7 @@ import { ExitJobsProvider } from "./src/exit/ExitJobsProvider";
 import { FiatModeProvider } from "./src/fiat/FiatModeProvider";
 import { FiatModeConvertingOverlay } from "./src/fiat/FiatModeConvertingOverlay";
 import { I18nProvider } from "./src/i18n";
+import { BasicDialogHost } from "./src/ui/BasicDialogHost";
 import { colors } from "./src/theme/colors";
 
 // Dev banner noise — does not hide real redbox errors.
@@ -118,6 +119,7 @@ export default function App() {
                 <RootNavigator />
               </ExitJobsProvider>
               <FiatModeConvertingOverlay />
+              <BasicDialogHost />
               <StatusBar style="light" />
             </FiatModeProvider>
           </WalletProvider>
