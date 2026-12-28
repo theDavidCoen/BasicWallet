@@ -12,6 +12,10 @@ import {
   MeshDbOpenCancelledError,
 } from "../src/mesh/meshDbOpen";
 import {
+  filterMeshChatMessagesForDisplay,
+  keepMeshMessagesAfterInboundPersistFailure,
+} from "../src/mesh/meshChatFailClosed";
+import {
   RETENTION_MAX_AGE_MS,
   RETENTION_MAX_ROWS,
   retainPublicMessages,
@@ -452,6 +456,41 @@ async function runMeshDbOpenContracts() {
   const reopened = await recover.open();
   assert("invalidated connection reopens without keeping the dead handle", live !== reopened && live.closed);
   recover.close();
+
+  const loaded = [
+    { peer_id_hex: "local", message_key: "out-1" },
+    { peer_id_hex: "aabb", message_key: "cleared-1" },
+  ];
+  const inbound = { peer_id_hex: "ccdd", message_key: "in-unverified" };
+  const afterInboundFail = keepMeshMessagesAfterInboundPersistFailure(loaded);
+  assert(
+    "inbound persist failure keeps loaded messages and does not append the unverified row",
+    afterInboundFail.length === 2 &&
+      afterInboundFail.every((row) => row.message_key !== inbound.message_key) &&
+      afterInboundFail[1]?.message_key === "cleared-1",
+  );
+
+  const blocked = new Set(["aabb"]);
+  const chatRows = [
+    { peer_id_hex: "local", message_key: "out-1" },
+    { peer_id_hex: "AABB", message_key: "blocked-1" },
+    { peer_id_hex: "eeff", message_key: "open-1" },
+  ];
+  assert(
+    "blocked-peer loading hides every public message",
+    filterMeshChatMessagesForDisplay(chatRows, blocked, "loading").length === 0,
+  );
+  assert(
+    "blocked-peer load failure hides every public message",
+    filterMeshChatMessagesForDisplay(chatRows, new Set(), "error").length === 0,
+  );
+  const readyVisible = filterMeshChatMessagesForDisplay(chatRows, blocked, "ready");
+  assert(
+    "ready blocked-peer load hides blocked peers and keeps local plus unblocked rows",
+    readyVisible.length === 2 &&
+      readyVisible[0]?.message_key === "out-1" &&
+      readyVisible[1]?.message_key === "open-1",
+  );
 }
 
 async function main() {
@@ -603,6 +642,8 @@ async function main() {
     "meshClearFailed",
     "meshEnableFailed",
     "meshDisableFailed",
+    "meshBlockedLoadFailed",
+    "meshBlockedLoadRetry",
     "transportMeshActive",
     "transportMeshStarting",
     "transportMeshPaused",
@@ -955,10 +996,21 @@ async function main() {
   assert(
     "inbound persistence failures are logged without message contents",
     runtime.includes("mesh inbound local save failed") &&
+      runtime.includes("keepMeshMessagesAfterInboundPersistFailure(messages)") &&
+      !runtime.includes("messages = [...messages, msg]") &&
       !runtime.includes("console.warn(\"[basic] mesh inbound local save failed\", msg") &&
       !runtime.includes("console.warn(\"[basic] mesh inbound local save failed\", ev"),
   );
   const meshChatSrc = read("app/src/screens/MeshBluetoothChatScreen.tsx");
+  assert(
+    "bluetooth chat waits for a clean blocked-peer load before rendering messages",
+    meshChatSrc.includes("filterMeshChatMessagesForDisplay") &&
+      meshChatSrc.includes('useState<MeshBlockedPeerLoadState>("loading")') &&
+      meshChatSrc.includes('setBlockedLoad("error")') &&
+      meshChatSrc.includes('t("chat.meshBlockedLoadFailed")') &&
+      meshChatSrc.includes("reloadBlocked") &&
+      !meshChatSrc.includes(".catch(() => undefined)"),
+  );
   assert(
     "clear history shows a clear error instead of raw native text",
     meshChatSrc.includes('t("chat.meshClearFailed")') &&

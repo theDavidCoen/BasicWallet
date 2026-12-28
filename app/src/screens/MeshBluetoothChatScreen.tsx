@@ -34,6 +34,10 @@ import {
 } from "../mesh/meshRuntime";
 import type { MeshPublicMessage } from "../mesh/meshStore";
 import {
+  filterMeshChatMessagesForDisplay,
+  type MeshBlockedPeerLoadState,
+} from "../mesh/meshChatFailClosed";
+import {
   blockMeshPeer,
   clearMeshPublicHistoryLocal,
   listBlockedMeshPeers,
@@ -89,6 +93,7 @@ export function MeshBluetoothChatScreen() {
   const [composer, setComposer] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [blockedMeshIds, setBlockedMeshIds] = useState<Set<string>>(new Set());
+  const [blockedLoad, setBlockedLoad] = useState<MeshBlockedPeerLoadState>("loading");
   const [sending, setSending] = useState(false);
   const [keyboardTopY, setKeyboardTopY] = useState<number | null>(null);
   const listRef = useRef<FlatList<MeshPublicMessage>>(null);
@@ -97,19 +102,24 @@ export function MeshBluetoothChatScreen() {
   const skipReturnRestoreRef = useRef(false);
 
   const meshUnavailable = !snap.enabled || snap.status !== "active";
-  const visibleMessages = snap.messages.filter((item) => {
-    const id = item.peer_id_hex.trim().toLowerCase();
-    if (!id || id === "local") return true;
-    return !blockedMeshIds.has(id);
-  });
+  const visibleMessages = filterMeshChatMessagesForDisplay(
+    snap.messages,
+    blockedMeshIds,
+    blockedLoad,
+  );
 
   const reloadBlocked = useCallback(() => {
+    setBlockedLoad("loading");
     void listBlockedMeshPeers()
       .then((rows) => {
         if (!mountedRef.current) return;
         setBlockedMeshIds(new Set(rows.map((row) => row.peer_id_hex.trim().toLowerCase())));
+        setBlockedLoad("ready");
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!mountedRef.current) return;
+        setBlockedLoad("error");
+      });
   }, []);
 
   const restoreReturnTarget = useCallback(() => {
@@ -326,92 +336,109 @@ export function MeshBluetoothChatScreen() {
           <Text style={styles.liveStatus}>{t(statusKey(snap.status))}</Text>
         )}
 
-        <FlatList
-          ref={listRef}
-          style={styles.thread}
-          data={visibleMessages}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={[
-            styles.threadContent,
-            visibleMessages.length === 0 && styles.threadEmpty,
-          ]}
-          keyboardShouldPersistTaps="handled"
-          ListEmptyComponent={
-            <EmptyStateCard variant="muted" style={styles.emptyCard}>
-              <Text style={styles.emptyTitle}>{t("chat.filterMeshEmptyTitle")}</Text>
-              <Text style={styles.emptyBody}>{t("chat.meshChatEmptyBody")}</Text>
-            </EmptyStateCard>
-          }
-          renderItem={({ item }) => {
-            const outgoing = item.direction === "out";
-            return (
-              <View style={styles.msgBlock}>
-                {!outgoing ? (
-                  <Text style={styles.sender}>
-                    {item.nickname || item.peer_id_hex}
-                  </Text>
-                ) : null}
-                <ChatTextBubble
-                  body={item.body}
-                  outgoing={outgoing}
-                  timeLabel={formatTime(item.timestamp_ms)}
-                  onLongPress={() => {
-                    pulseLongPressSurface();
-                    const canBlock = isBlockableMeshPeerId(
-                      item.peer_id_hex,
-                      snap.localPeerIdHex,
-                    );
-                    Alert.alert(t("chat.messageActions"), undefined, [
-                      {
-                        text: t("chat.copy"),
-                        onPress: () => {
-                          void Clipboard.setStringAsync(item.body).then(() => {
-                            Alert.alert(t("chat.copiedTitle"), t("chat.copiedMessage"));
-                          });
+        {blockedLoad === "error" ? (
+          <View style={styles.statusCard}>
+            <Text style={styles.statusText}>{t("chat.meshBlockedLoadFailed")}</Text>
+            <Button
+              variant="secondary"
+              onPress={reloadBlocked}
+              accessibilityLabel={t("chat.meshBlockedLoadRetry")}
+            >
+              {t("chat.meshBlockedLoadRetry")}
+            </Button>
+          </View>
+        ) : blockedLoad !== "ready" ? (
+          <View style={styles.threadEmpty}>
+            <ActivityIndicator color="#fff" />
+          </View>
+        ) : (
+          <FlatList
+            ref={listRef}
+            style={styles.thread}
+            data={visibleMessages}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={[
+              styles.threadContent,
+              visibleMessages.length === 0 && styles.threadEmpty,
+            ]}
+            keyboardShouldPersistTaps="handled"
+            ListEmptyComponent={
+              <EmptyStateCard variant="muted" style={styles.emptyCard}>
+                <Text style={styles.emptyTitle}>{t("chat.filterMeshEmptyTitle")}</Text>
+                <Text style={styles.emptyBody}>{t("chat.meshChatEmptyBody")}</Text>
+              </EmptyStateCard>
+            }
+            renderItem={({ item }) => {
+              const outgoing = item.direction === "out";
+              return (
+                <View style={styles.msgBlock}>
+                  {!outgoing ? (
+                    <Text style={styles.sender}>
+                      {item.nickname || item.peer_id_hex}
+                    </Text>
+                  ) : null}
+                  <ChatTextBubble
+                    body={item.body}
+                    outgoing={outgoing}
+                    timeLabel={formatTime(item.timestamp_ms)}
+                    onLongPress={() => {
+                      pulseLongPressSurface();
+                      const canBlock = isBlockableMeshPeerId(
+                        item.peer_id_hex,
+                        snap.localPeerIdHex,
+                      );
+                      Alert.alert(t("chat.messageActions"), undefined, [
+                        {
+                          text: t("chat.copy"),
+                          onPress: () => {
+                            void Clipboard.setStringAsync(item.body).then(() => {
+                              Alert.alert(t("chat.copiedTitle"), t("chat.copiedMessage"));
+                            });
+                          },
                         },
-                      },
-                      ...(canBlock
-                        ? [
-                            {
-                              text: t("chat.blockSender"),
-                              onPress: () => {
-                                Alert.alert(
-                                  t("chat.blockTitle"),
-                                  t("chat.meshBlockBody"),
-                                  [
-                                    { text: t("chat.cancel"), style: "cancel" },
-                                    {
-                                      text: t("chat.blockSender"),
-                                      onPress: () => {
-                                        void (async () => {
-                                          try {
-                                            await blockMeshPeer({
-                                              peerIdHex: item.peer_id_hex,
-                                              nickname: item.nickname,
-                                              localPeerIdHex: snap.localPeerIdHex,
-                                            });
-                                            pulseConfirmSuccess();
-                                            reloadBlocked();
-                                          } catch {
-                                            Alert.alert(t("chat.blockFailed"));
-                                          }
-                                        })();
+                        ...(canBlock
+                          ? [
+                              {
+                                text: t("chat.blockSender"),
+                                onPress: () => {
+                                  Alert.alert(
+                                    t("chat.blockTitle"),
+                                    t("chat.meshBlockBody"),
+                                    [
+                                      { text: t("chat.cancel"), style: "cancel" },
+                                      {
+                                        text: t("chat.blockSender"),
+                                        onPress: () => {
+                                          void (async () => {
+                                            try {
+                                              await blockMeshPeer({
+                                                peerIdHex: item.peer_id_hex,
+                                                nickname: item.nickname,
+                                                localPeerIdHex: snap.localPeerIdHex,
+                                              });
+                                              pulseConfirmSuccess();
+                                              reloadBlocked();
+                                            } catch {
+                                              Alert.alert(t("chat.blockFailed"));
+                                            }
+                                          })();
+                                        },
                                       },
-                                    },
-                                  ],
-                                );
+                                    ],
+                                  );
+                                },
                               },
-                            },
-                          ]
-                        : []),
-                      { text: t("chat.cancel"), style: "cancel" },
-                    ]);
-                  }}
-                />
-              </View>
-            );
-          }}
-        />
+                            ]
+                          : []),
+                        { text: t("chat.cancel"), style: "cancel" },
+                      ]);
+                    }}
+                  />
+                </View>
+              );
+            }}
+          />
+        )}
 
         {sendError ? <Text style={styles.error}>{sendError}</Text> : null}
 

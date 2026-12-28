@@ -7,6 +7,7 @@ import { AppState, PermissionsAndroid, Platform } from "react-native";
 import { readNostrProfile, readPublicIdentity } from "../nostr/identityStore";
 import { ensureBlePermissions } from "../pair/pairBleTransport";
 import { subscribeAppUnlocked } from "../security/appLockEvents";
+import { keepMeshMessagesAfterInboundPersistFailure } from "./meshChatFailClosed";
 import { applyMeshRetention, openMeshDatabase } from "./meshDb";
 import { readMeshSecretsForHandoff } from "./meshIdentityStore";
 import { meshEventEmitter, meshNativeModule, meshNativePresent } from "./meshNative";
@@ -298,9 +299,7 @@ function attachEvents(): void {
             messages = await listPublicMessages();
           } catch {
             console.warn("[basic] mesh inbound local save failed");
-            if (!messages.some((row) => row.message_key === msg.message_key)) {
-              messages = [...messages, msg];
-            }
+            messages = keepMeshMessagesAfterInboundPersistFailure(messages);
           }
           notify();
         })();

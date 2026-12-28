@@ -37,6 +37,10 @@ import {
   type SqlAdapter,
 } from "../src/chat/chatModerationSql";
 import {
+  filterMeshChatMessagesForDisplay,
+  keepMeshMessagesAfterInboundPersistFailure,
+} from "../src/mesh/meshChatFailClosed";
+import {
   MESH_CLEARED_RETENTION_MS,
   MESH_MODERATION_SCHEMA_SQL,
 } from "../src/mesh/meshModerationSql";
@@ -786,6 +790,44 @@ function main(): void {
   assert("resolveGiftWrapSenderPubkey does not insert a chat row", !resolveFn.includes("insertChatMessage"));
   assert("mesh insert skips cleared keys", meshStore.includes("mesh_cleared_message"));
   assert("mesh clear uses a transaction", meshStore.includes("BEGIN IMMEDIATE") && meshStore.includes("clearMeshPublicHistoryLocal"));
+  const loadedAfterFail = keepMeshMessagesAfterInboundPersistFailure([
+    { message_key: "kept-1" },
+  ]);
+  assert(
+    "inbound persist failure does not append an unverified mesh row",
+    loadedAfterFail.length === 1 && loadedAfterFail[0]?.message_key === "kept-1",
+  );
+  assert(
+    "mesh chat hides messages until blocked peers load cleanly",
+    filterMeshChatMessagesForDisplay(
+      [{ peer_id_hex: "aabb", message_key: "blocked-1" }],
+      new Set(["aabb"]),
+      "loading",
+    ).length === 0 &&
+      filterMeshChatMessagesForDisplay(
+        [{ peer_id_hex: "aabb", message_key: "blocked-1" }],
+        new Set(),
+        "error",
+      ).length === 0 &&
+      filterMeshChatMessagesForDisplay(
+        [{ peer_id_hex: "aabb", message_key: "blocked-1" }],
+        new Set(["aabb"]),
+        "ready",
+      ).length === 0,
+  );
+  const meshRuntime = read("app/src/mesh/meshRuntime.ts");
+  const meshChat = read("app/src/screens/MeshBluetoothChatScreen.tsx");
+  assert(
+    "runtime inbound catch does not append unverified messages",
+    meshRuntime.includes("keepMeshMessagesAfterInboundPersistFailure(messages)") &&
+      !meshRuntime.includes("messages = [...messages, msg]"),
+  );
+  assert(
+    "MeshBluetoothChatScreen fail-closes blocked-peer load errors",
+    meshChat.includes('setBlockedLoad("error")') &&
+      meshChat.includes("filterMeshChatMessagesForDisplay") &&
+      meshChat.includes('t("chat.meshBlockedLoadFailed")'),
+  );
 
   const locales = ["en", "it", "pt"] as const;
   const newKeys = [

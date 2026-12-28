@@ -34,8 +34,10 @@ There are no device logs for the Xiaomi session. The concurrent-open sequence is
 
 Concurrent first opens share one in-flight operation. A failed open closes any partial handle and leaves the encrypted file and key in place so a later retry can reopen them. Close, factory reset, and identity-safe reopen bump a generation so a late open cannot publish a stale handle. If a cached connection fails a probe, the opener closes that handle and reopens the existing encrypted database. Recovery never deletes or recreates `basic-mesh.db`.
 
-A successful Bluetooth send stays successful if the local save fails. The composer can clear. The message is not sent again. Inbound persistence failures are logged without message contents or secrets, and the received row stays in memory for the current session. Disable stops the radio even if saving the setting fails. Clear history and mesh toggle errors use plain language instead of raw native text.
+A successful Bluetooth send stays successful if the local save fails. The composer can clear. The message is not sent again. Inbound persistence failures are logged without message contents or secrets. The unverified inbound row is not appended to in-memory messages, so a tombstoned or otherwise unverified message cannot reappear. Already loaded messages stay as they were. Disable stops the radio even if saving the setting fails. Clear history and mesh toggle errors use plain language instead of raw native text.
+
+The `#bluetooth` screen starts with blocked-peer loading in progress and does not render public messages until `listBlockedMeshPeers()` succeeds. If that load fails, the screen shows a plain-language error and a retry action, and it keeps messages hidden.
 
 ## Checks
 
-`check:mesh` covers concurrent first opens, a failed open followed by retry, close or reset during an in-flight open, and reopen after an invalidated handle. Plan CI plus a Metro Android export remain the automated proof. This environment has no emulator or device, so the addendum does not claim a phone test.
+`check:mesh` covers concurrent first opens, a failed open followed by retry, close or reset during an in-flight open, and reopen after an invalidated handle. `check:mesh` and `check:chat-moderation` also cover fail-closed inbound persistence and fail-closed blocked-peer loading. Plan CI plus a Metro Android export remain the automated proof. This environment has no emulator or device, so the addendum does not claim a phone test.
