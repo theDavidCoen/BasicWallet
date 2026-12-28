@@ -11,10 +11,12 @@ import {
   clearMeshDmUnread,
   insertMeshDmMessage,
   insertMeshDmReceipt,
+  hasPlain22Consent,
   insertMeshMedia,
   listMeshNpubLinks,
   listPendingOutboundMeshDm,
   markOutboundMeshDmPending,
+  readMeshMedia,
   meshDmBaseId,
   meshDmPartIndex,
   updateMeshDmMessage,
@@ -217,10 +219,11 @@ async function handleInboundFile(ev: {
     });
     await bumpMeshDmUnread(peerIdHex);
     await sendDeliveredIfAllowed(peerIdHex, messageId);
-    if (!(focusedPeerId === peerIdHex && meshLockLatch.isUnlocked())) {
-      await maybeNotify(peerIdHex);
-    } else {
+    if (focusedPeerId === peerIdHex && meshLockLatch.isUnlocked()) {
+      await sendMeshReadIfAllowed(peerIdHex, messageId);
       await clearMeshDmUnread(peerIdHex);
+    } else {
+      await maybeNotify(peerIdHex);
     }
     lastSaveError = null;
   } catch {
@@ -233,10 +236,32 @@ export async function flushPendingMeshDm(livePeerIds: readonly string[]): Promis
   const live = new Set(livePeerIds.map((id) => id.toLowerCase()));
   const pending = await listPendingOutboundMeshDm();
   const mod = meshNativeModule();
-  if (!mod?.sendPrivateText) return;
+  if (!mod?.sendPrivateText && !mod?.sendPrivateFile) return;
   for (const row of pending) {
     if (!live.has(row.peer_id_hex)) continue;
+    if (row.status === "sent") continue;
+    if (row.kind === "file") {
+      if (!mod?.sendPrivateFile) continue;
+      const media = await readMeshMedia(row.peer_id_hex, row.wire_id);
+      if (!media) continue;
+      try {
+        await updateMeshDmMessage(row.id, { status: "sending" });
+        const consent = await hasPlain22Consent(row.peer_id_hex);
+        await mod.sendPrivateFile(
+          row.peer_id_hex,
+          row.wire_id,
+          media.path,
+          media.file_name,
+          media.mime,
+          consent,
+        );
+      } catch {
+        await updateMeshDmMessage(row.id, { status: "pending" });
+      }
+      continue;
+    }
     if (row.kind !== "text" && row.kind !== "pay") continue;
+    if (!mod?.sendPrivateText) continue;
     try {
       const result = await mod.sendPrivateText(row.peer_id_hex, row.wire_id, row.body ?? "");
       await updateMeshDmMessage(row.id, { status: result.status === "sent" ? "sent" : "pending" });
@@ -306,7 +331,7 @@ export function startMeshDmRuntime(): void {
       if (ev.messageId && ev.peerIdHex && (ev.status === "sent" || ev.status === "failed")) {
         try {
           await updateMeshDmMessage(`${ev.peerIdHex}:${ev.messageId}`, {
-            status: ev.status === "sent" ? "sent" : "failed",
+            status: ev.status === "sent" ? "sent" : "pending",
           });
         } catch {
           /* row may use a different id */

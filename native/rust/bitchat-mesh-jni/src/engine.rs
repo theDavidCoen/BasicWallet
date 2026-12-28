@@ -254,6 +254,7 @@ pub struct Engine {
     pub(crate) transfers: HashMap<String, PendingFile>,
     pub(crate) pending_tx: Vec<Action>,
     pub(crate) cache_inbox: PathBuf,
+    pub(crate) media_root: PathBuf,
     pub(crate) plaintext_consent: HashSet<[u8; 8]>,
     pub(crate) now_hint_ms: u64,
 }
@@ -287,6 +288,7 @@ impl Engine {
             transfers: HashMap::new(),
             pending_tx: Vec::new(),
             cache_inbox: std::env::temp_dir().join("mesh-inbox"),
+            media_root: std::env::temp_dir().join("mesh-media"),
             plaintext_consent: HashSet::new(),
             now_hint_ms: 0,
         })

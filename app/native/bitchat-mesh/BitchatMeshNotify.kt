@@ -11,7 +11,13 @@ import android.os.Build
 /** Opaque local mesh DM notification. No nickname, body, or filename. */
 object BitchatMeshNotify {
   private const val CHANNEL = "basic_mesh_dm"
-  private const val ID = 7104
+  private const val ID_BASE = 7104
+
+  private fun notificationId(peerIdHex: String): Int {
+    val mixed = ID_BASE xor peerIdHex.lowercase().hashCode()
+    val positive = mixed and 0x7fffffff
+    return if (positive == 0) ID_BASE else positive
+  }
 
   fun show(context: Context, title: String, body: String, peerIdHex: String) {
     val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -43,6 +49,6 @@ object BitchatMeshNotify {
       .setContentIntent(pending)
       .setAutoCancel(true)
       .build()
-    mgr.notify(ID, notification)
+    mgr.notify(notificationId(peerIdHex), notification)
   }
 }

@@ -3,15 +3,16 @@
 import { meshNativeModule } from "../mesh/meshNative";
 import {
   insertMeshDmMessage,
+  insertMeshMedia,
   meshDmBaseId,
   meshDmPartIndex,
   updateMeshDmMessage,
 } from "../mesh/meshDmStore";
-import { meshMessageIdOk, meshPeerIdOk } from "../mesh/meshFileSanitize";
+import { meshMessageIdOk, meshPeerIdOk, sanitizeChatFileName, sanitizeChatMime } from "../mesh/meshFileSanitize";
 import { evaluateMeshPayGate } from "./meshPayEligibility";
 import { isChatEnvelopeJson } from "../chat/chatEnvelope";
 
-function newMeshMessageId(): string {
+export function newMeshMessageId(): string {
   return `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
 }
 
@@ -66,13 +67,20 @@ export async function sendMeshDmText(
 
 export async function sendMeshDmFile(opts: {
   peerIdHex: string;
+  messageId: string;
   path: string;
   fileName: string;
   mime: string;
+  size: number;
   plaintextConsent: boolean;
 }): Promise<{ ok: true; transferId: string; messageId: string } | { ok: false; message: string }> {
   const peer = opts.peerIdHex.trim().toLowerCase();
-  const messageId = newMeshMessageId();
+  const messageId = opts.messageId;
+  if (!meshPeerIdOk(peer) || !meshMessageIdOk(messageId)) {
+    return { ok: false, message: "Invalid message id." };
+  }
+  const fileName = sanitizeChatFileName(opts.fileName);
+  const mime = sanitizeChatMime(opts.mime);
   const mod = meshNativeModule();
   if (!mod?.sendPrivateFile) return { ok: false, message: "Mesh native module is unavailable." };
   await insertMeshDmMessage({
@@ -83,7 +91,7 @@ export async function sendMeshDmFile(opts: {
     part_index: 1,
     kind: "file",
     direction: "out",
-    body: opts.fileName,
+    body: fileName,
     status: "sending",
     timestamp_ms: Date.now(),
     request_id: null,
@@ -93,13 +101,23 @@ export async function sendMeshDmFile(opts: {
     pay_to_json: null,
     rail: null,
   });
+  await insertMeshMedia({
+    message_id: messageId,
+    peer_id_hex: peer,
+    path: opts.path,
+    file_name: fileName,
+    mime,
+    size: opts.size,
+    sha256_hex: null,
+    direction: "out",
+  });
   try {
     const result = await mod.sendPrivateFile(
       peer,
       messageId,
       opts.path,
-      opts.fileName,
-      opts.mime,
+      fileName,
+      mime,
       opts.plaintextConsent,
     );
     return { ok: true, transferId: result.transferId, messageId };

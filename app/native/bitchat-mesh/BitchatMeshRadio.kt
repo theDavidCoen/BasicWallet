@@ -206,7 +206,8 @@ class BitchatMeshRadio(
       paused = false
       txQueue.clearAll()
       try {
-        BitchatMeshNative.nativeDropSessions()
+        val dropped = parseNative(BitchatMeshNative.nativeDropSessions())
+        dispatchActions(dropped?.optJSONArray("actions"))
       } catch (_: Exception) {
       }
       scanner?.stop()
@@ -240,7 +241,8 @@ class BitchatMeshRadio(
       paused = true
       txQueue.clearAll()
       try {
-        BitchatMeshNative.nativeDropSessions()
+        val dropped = parseNative(BitchatMeshNative.nativeDropSessions())
+        dispatchActions(dropped?.optJSONArray("actions"))
       } catch (_: Exception) {
       }
       scanner?.stop()

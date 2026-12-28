@@ -796,8 +796,8 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeDropSession
     _class: JClass,
 ) -> jstring {
     let out = with_engine(|engine| {
-        engine.drop_sessions();
-        Ok(json!({"ok": true}))
+        let actions = engine.drop_sessions();
+        Ok(actions_json(actions))
     });
     to_jstring(&mut env, out)
 }
@@ -843,6 +843,20 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSetCacheInb
     let out = with_engine(|engine| {
         let p = jstring_to_rust(&mut env, path)?;
         engine.set_cache_inbox(std::path::PathBuf::from(p));
+        Ok(json!({"ok": true}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSetMediaRoot(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let p = jstring_to_rust(&mut env, path)?;
+        engine.set_media_root(std::path::PathBuf::from(p));
         Ok(json!({"ok": true}))
     });
     to_jstring(&mut env, out)

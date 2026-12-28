@@ -25,6 +25,7 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   }
 
   private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "bitchat-mesh") }
+  private val compressExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "bitchat-mesh-compress") }
   private var radio: BitchatMeshRadio? = null
   @Volatile private var started = false
   @Volatile private var starting = false
@@ -259,6 +260,14 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
               BitchatMeshNative.nativeShutdown()
               return@onMesh inbox
                 ?: JSONObject().put("ok", false).put("code", "PATH_JAIL").put("message", "mesh inbox failed")
+            }
+            val mediaRoot = parseJson(
+              BitchatMeshNative.nativeSetMediaRoot(BitchatMeshMediaStore.meshMediaDir(reactContext).path),
+            )
+            if (mediaRoot == null || !mediaRoot.optBoolean("ok")) {
+              BitchatMeshNative.nativeShutdown()
+              return@onMesh mediaRoot
+                ?: JSONObject().put("ok", false).put("code", "PATH_JAIL").put("message", "mesh media root failed")
             }
             val blockedJson = opts.getString("blockedPeersJson") ?: "[]"
             val loaded = opts.getString("blockListLoaded") == "1"
@@ -619,7 +628,7 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun compressMeshImage(path: String, maxBytes: Int, promise: Promise) {
-    executor.execute {
+    compressExecutor.execute {
       try {
         val obj = BitchatMeshImageCompress.compress(reactContext, path, maxBytes)
         if (!obj.optBoolean("ok")) {
@@ -638,10 +647,41 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun canonicalizeMeshPath(path: String, promise: Promise) {
+    executor.execute {
+      try {
+        val raw = if (path.startsWith("file://")) path.removePrefix("file://") else path
+        val map = Arguments.createMap()
+        if (path.startsWith("content://") || raw.startsWith("content://")) {
+          map.putString("canonical", path)
+          map.putBoolean("symlink", false)
+          map.putBoolean("exists", true)
+          promise.resolve(map)
+          return@execute
+        }
+        val file = java.io.File(raw)
+        val symlink = BitchatMeshMediaStore.isSymlink(file)
+        map.putString("canonical", file.canonicalFile.path)
+        map.putBoolean("symlink", symlink)
+        map.putBoolean("exists", file.exists())
+        promise.resolve(map)
+      } catch (e: Exception) {
+        promise.reject("PATH_JAIL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
   fun dropSessions(promise: Promise) {
     executor.execute {
       try {
         val obj = parseOrReject(BitchatMeshNative.nativeDropSessions(), promise) ?: return@execute
+        val actions = obj.optJSONArray("actions")
+        if (actions != null) {
+          for (i in 0 until actions.length()) {
+            emitNativeAction(actions.getJSONObject(i))
+          }
+        }
         promise.resolve(obj.optBoolean("ok"))
       } catch (e: Exception) {
         promise.reject("INTERNAL", e.message, e)

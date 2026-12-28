@@ -48,8 +48,7 @@ fn two_link_caps_share_one_fragment_train() {
     );
     a.set_link_mtu("link-b", 185).unwrap();
     establish_session(&mut a, &mut b, NOW);
-    let path = std::env::temp_dir().join("m4-frag-train.jpg");
-    std::fs::write(&path, vec![0x44; 1800]).unwrap();
+    let path = write_media_file(&a, "m4-frag-train.jpg", &vec![0x44; 1800]);
     a.send_private_file(
         peer_id_of(&b),
         "frag-1",

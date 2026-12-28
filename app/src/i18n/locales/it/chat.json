@@ -266,6 +266,7 @@
   "meshDmPickImage": "Foto",
   "meshDmPickFile": "File",
   "meshDmFileCap": "Questo file supera il limite del collegamento vicino attuale.",
+  "meshDmSaveError": "Impossibile salvare questo messaggio nelle vicinanze.",
   "meshNotifyTitle": "Basic",
   "meshNotifyBody": "Nuovo messaggio vicino"
 }

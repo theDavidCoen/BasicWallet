@@ -6,6 +6,15 @@ impl Engine {
         self.cache_inbox = path;
     }
 
+    pub fn set_media_root(&mut self, path: PathBuf) {
+        let _ = std::fs::create_dir_all(&path);
+        self.media_root = path;
+    }
+
+    pub fn media_root(&self) -> &std::path::Path {
+        &self.media_root
+    }
+
     pub fn set_blocked_peers(&mut self, peers: &[[u8; 8]]) {
         let set: HashSet<[u8; 8]> = peers.iter().copied().collect();
         for peer in &set {
@@ -21,16 +30,25 @@ impl Engine {
         }
     }
 
-    pub fn drop_sessions(&mut self) {
+    pub fn drop_sessions(&mut self) -> Vec<Action> {
         self.noise.drop_all();
-        for transfer in self.transfers.values_mut() {
-            if !matches!(
-                transfer.state,
-                PendingFileState::Failed | PendingFileState::NeedConsent
-            ) {
-                transfer.state = PendingFileState::Failed;
+        let ids: Vec<String> = self.transfers.keys().cloned().collect();
+        let mut actions = Vec::new();
+        for id in ids {
+            if let Some(transfer) = self.transfers.remove(&id) {
+                actions.push(Action::Transfer {
+                    transfer_id: id,
+                    peer_id_hex: hex::encode(transfer.peer),
+                    status: "failed".into(),
+                    message_id: transfer.message_id,
+                });
             }
         }
+        actions
+    }
+
+    pub fn session_is_initiator(&self, peer: [u8; 8]) -> Option<bool> {
+        self.noise.sessions.get(&peer).map(|session| session.initiator)
     }
 
     pub fn record_plaintext_consent(&mut self, peer: [u8; 8]) {
@@ -157,7 +175,8 @@ impl Engine {
         if !self.tofu.contains_key(&peer) {
             return Err(EngineError::new("NO_PIN", "no TOFU pin for peer"));
         }
-        let bytes = std::fs::read(path).map_err(|_| EngineError::path_jail())?;
+        let jailed = self.jail_outbound_media_path(path)?;
+        let bytes = std::fs::read(&jailed).map_err(|_| EngineError::path_jail())?;
         if bytes.is_empty() || bytes.len() > NOISE_FILE_CAP {
             return Err(EngineError::new("FILE_CAP", "file exceeds the 1 MiB wire cap"));
         }
@@ -170,7 +189,6 @@ impl Engine {
         if plaintext_consent {
             self.plaintext_consent.insert(peer);
         }
-        let _ = path;
         self.transfers.insert(
             transfer_id.clone(),
             PendingFile {
@@ -662,15 +680,11 @@ impl Engine {
                 reason: "cache dir failed".into(),
             }];
         }
-        let path = self.cache_inbox.join(format!("{}.bin", random_id_hex()));
-        if path.exists() {
-            let _ = std::fs::remove_file(&path);
-        }
-        if std::fs::write(&path, &file.content).is_err() {
+        let Some(path) = self.write_new_inbound_cache_file(&file.content) else {
             return vec![Action::Drop {
                 reason: "cache write failed".into(),
             }];
-        }
+        };
         let mut hasher = Sha256::new();
         hasher.update(&file.content);
         vec![Action::File {
@@ -1055,6 +1069,68 @@ impl Engine {
         }
         self.advance_one_file(transfer_id, now_ms);
         Ok(())
+    }
+
+    fn jail_outbound_media_path(&self, path: &str) -> EngineResult<PathBuf> {
+        if path.is_empty() || path.contains('\0') {
+            return Err(EngineError::path_jail());
+        }
+        let root = std::fs::canonicalize(&self.media_root).map_err(|_| EngineError::path_jail())?;
+        let candidate = PathBuf::from(path);
+        let meta = std::fs::symlink_metadata(&candidate).map_err(|_| EngineError::path_jail())?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(EngineError::path_jail());
+        }
+        let mut cursor = candidate.clone();
+        loop {
+            if let Ok(parent_meta) = std::fs::symlink_metadata(&cursor) {
+                if parent_meta.file_type().is_symlink() {
+                    return Err(EngineError::path_jail());
+                }
+            }
+            if cursor == self.media_root || cursor == root {
+                break;
+            }
+            if !cursor.pop() {
+                break;
+            }
+        }
+        let canonical = std::fs::canonicalize(&candidate).map_err(|_| EngineError::path_jail())?;
+        if canonical == root || !canonical.starts_with(&root) {
+            return Err(EngineError::path_jail());
+        }
+        Ok(canonical)
+    }
+
+    fn write_new_inbound_cache_file(&self, content: &[u8]) -> Option<PathBuf> {
+        use std::io::Write;
+        for _ in 0..8 {
+            let path = self.cache_inbox.join(format!("{}.bin", random_id_hex()));
+            if std::fs::symlink_metadata(&path).is_ok() {
+                continue;
+            }
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path);
+            let mut file = match opened {
+                Ok(file) => file,
+                Err(_) => continue,
+            };
+            if std::fs::symlink_metadata(&path)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(true)
+            {
+                let _ = std::fs::remove_file(&path);
+                return None;
+            }
+            if file.write_all(content).is_err() {
+                let _ = std::fs::remove_file(&path);
+                return None;
+            }
+            return Some(path);
+        }
+        None
     }
 }
 

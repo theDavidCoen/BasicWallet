@@ -51,4 +51,5 @@ object BitchatMeshNative {
   @JvmStatic external fun nativeProveCaps(peerIdHex: String): String
   @JvmStatic external fun nativeConfirmLegacyFile(transferId: String): String
   @JvmStatic external fun nativeSetCacheInbox(path: String): String
+  @JvmStatic external fun nativeSetMediaRoot(path: String): String
 }

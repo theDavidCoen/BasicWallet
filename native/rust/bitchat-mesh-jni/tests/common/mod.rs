@@ -10,6 +10,7 @@ pub fn local_engine() -> Engine {
     let mut e = Engine::init([0x11; 32], [0x22; 32], "local", None).unwrap();
     e.set_link_mtu("link-a", 512).unwrap();
     e.set_block_list_loaded(true);
+    e.set_media_root(std::env::temp_dir().join("mesh-media-local"));
     e
 }
 
@@ -18,7 +19,16 @@ pub fn m4_engine(noise: [u8; 32], seed: [u8; 32], nick: &str) -> Engine {
     e.set_link_mtu("link-a", 512).unwrap();
     e.set_block_list_loaded(true);
     e.set_cache_inbox(std::env::temp_dir().join(format!("mesh-inbox-{nick}")));
+    e.set_media_root(std::env::temp_dir().join(format!("mesh-media-{nick}")));
     e
+}
+
+pub fn write_media_file(engine: &Engine, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let root = engine.media_root().to_path_buf();
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
 }
 
 pub fn peer_id_of(engine: &Engine) -> [u8; 8] {

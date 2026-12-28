@@ -22,6 +22,7 @@ export function buildMeshPayRequest(opts: {
   asset: ChatAsset;
   memo?: string;
   preferredReceive?: string | null;
+  lightningInvoice?: string | null;
   nowMs?: number;
 }): { envelope: PayRequestEnvelope; wire: string } {
   const now = opts.nowMs ?? Date.now();
@@ -37,6 +38,7 @@ export function buildMeshPayRequest(opts: {
     ...(opts.preferredReceive
       ? { preferredReceive: { kind: "ark" as const, value: opts.preferredReceive } }
       : {}),
+    ...(opts.lightningInvoice ? { lightningInvoice: opts.lightningInvoice } : {}),
   };
   return { envelope, wire: buildMeshPayEnvelope(envelope) };
 }

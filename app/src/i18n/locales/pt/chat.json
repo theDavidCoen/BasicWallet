@@ -266,6 +266,7 @@
   "meshDmPickImage": "Foto",
   "meshDmPickFile": "Arquivo",
   "meshDmFileCap": "Este arquivo e maior do que o enlace proximo atual permite.",
+  "meshDmSaveError": "Nao foi possivel salvar esta mensagem proxima.",
   "meshNotifyTitle": "Basic",
   "meshNotifyBody": "Nova mensagem proxima"
 }

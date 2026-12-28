@@ -1,7 +1,8 @@
 /** Classify inbound mesh DM text. Envelope parse stays outside app/src/mesh. */
 
 import { isChatEnvelopeJson, parseChatEnvelope } from "../chat/chatEnvelope";
-import { DEFAULT_MIN_VTXO_SATS } from "../wallet/arkMultiSend";
+import { DEFAULT_MIN_VTXO_SATS, readMinVtxoSats } from "../wallet/arkMultiSend";
+import { getOpenWallet } from "../wallet/hdWallet";
 import {
   findMeshDmByRequestId,
   listMeshDmMessages,
@@ -10,6 +11,16 @@ import {
 import { checkInboundPayEnvelope, payRequestExpired } from "./meshPayChecks";
 import { evaluateMeshPayGate } from "./meshPayEligibility";
 import { getMeshRuntimeSnapshot } from "../mesh/meshRuntime";
+
+async function inboundDustSats(): Promise<number> {
+  const wallet = getOpenWallet();
+  if (!wallet) return DEFAULT_MIN_VTXO_SATS;
+  try {
+    return await readMinVtxoSats(wallet);
+  } catch {
+    return DEFAULT_MIN_VTXO_SATS;
+  }
+}
 
 export async function classifyInboundMeshDmText(
   peerIdHex: string,
@@ -44,7 +55,7 @@ export async function classifyInboundMeshDmText(
     nowMs: Date.now(),
     localRequestIds,
     requestAmountSats: requestRow?.amount_sats ?? undefined,
-    dust: DEFAULT_MIN_VTXO_SATS,
+    dust: await inboundDustSats(),
   });
   if (!checked.ok) return;
   const id = `${peerIdHex}:${messageId}`;
@@ -56,7 +67,14 @@ export async function classifyInboundMeshDmText(
       request_id: parsed.requestId,
       amount_sats: parsed.amountSats,
       asset: parsed.asset,
-      pay_to_json: parsed.preferredReceive ? JSON.stringify(parsed.preferredReceive) : null,
+      pay_to_json: parsed.preferredReceive
+        ? JSON.stringify({
+            ...parsed.preferredReceive,
+            ...(parsed.lightningInvoice ? { lightningInvoice: parsed.lightningInvoice } : {}),
+          })
+        : parsed.lightningInvoice
+          ? JSON.stringify({ kind: "bolt11", value: parsed.lightningInvoice })
+          : null,
     });
     return;
   }

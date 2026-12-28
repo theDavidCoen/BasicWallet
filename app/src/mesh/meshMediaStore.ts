@@ -7,6 +7,7 @@ import {
   sanitizeChatFileName,
   sanitizeChatMime,
 } from "./meshFileSanitize";
+import { meshNativeModule } from "./meshNative";
 
 export const MESH_PICKER_MAX_BYTES = 30 * 1024 * 1024;
 export const MESH_NOISE_FILE_CAP = 1_048_576;
@@ -32,15 +33,41 @@ export function toNativePath(uri: string): string {
   return uri.startsWith("file://") ? uri.slice("file://".length) : uri;
 }
 
-function assertInside(uri: string, root: string): void {
+function textualJail(uri: string, root: string): void {
   const path = toNativePath(uri);
   const base = toNativePath(root);
-  if (path.includes("..") || path.includes("\\")) {
+  if (path.includes("..") || path.includes("\\") || path.includes("\0")) {
     throw new Error("PATH_JAIL");
   }
   if (path !== base.replace(/\/$/, "") && !path.startsWith(base)) {
     throw new Error("PATH_JAIL");
   }
+}
+
+async function canonicalizePath(path: string): Promise<{ canonical: string; symlink: boolean }> {
+  const mod = meshNativeModule();
+  if (!mod?.canonicalizeMeshPath) throw new Error("PATH_JAIL");
+  const result = await mod.canonicalizeMeshPath(toNativePath(path));
+  if (!result.canonical) throw new Error("PATH_JAIL");
+  return result;
+}
+
+async function assertCanonicalInside(uri: string, root: string): Promise<string> {
+  textualJail(uri, root);
+  const rootInfo = await canonicalizePath(root);
+  const pathInfo = await canonicalizePath(uri);
+  if (rootInfo.symlink || pathInfo.symlink) throw new Error("PATH_JAIL");
+  const base = rootInfo.canonical.replace(/\/$/, "");
+  if (pathInfo.canonical !== base && !pathInfo.canonical.startsWith(`${base}/`)) {
+    throw new Error("PATH_JAIL");
+  }
+  return pathInfo.canonical;
+}
+
+async function refuseSourceSymlink(sourceUri: string): Promise<void> {
+  if (sourceUri.startsWith("content://")) return;
+  const info = await canonicalizePath(sourceUri);
+  if (info.symlink) throw new Error("PATH_JAIL");
 }
 
 export async function ensureMeshMediaDir(): Promise<void> {
@@ -58,14 +85,16 @@ export async function copyPickerIntoMeshMedia(
   if (!meshPeerIdOk(peerIdHex) || !meshMessageIdOk(messageId)) {
     throw new Error("PATH_JAIL");
   }
+  await refuseSourceSymlink(sourceUri);
   await ensureMeshMediaDir();
   const safeName = sanitizeChatFileName(fileName);
   const dir = `${rootDir()}${peerIdHex.toLowerCase()}/`;
   const dirInfo = await FileSystem.getInfoAsync(dir);
   if (!dirInfo.exists) await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
   const dest = `${dir}${messageId}-${safeName}`;
-  assertInside(dest, rootDir());
+  await assertCanonicalInside(dest, rootDir());
   await FileSystem.copyAsync({ from: sourceUri, to: dest });
+  await assertCanonicalInside(dest, rootDir());
   const info = await FileSystem.getInfoAsync(dest);
   const size = info.exists && "size" in info && typeof info.size === "number" ? info.size : 0;
   return { uri: dest, path: toNativePath(dest), size, fileName: safeName };
@@ -82,7 +111,7 @@ export async function copyInboundMeshFile(opts: {
     throw new Error("PATH_JAIL");
   }
   const source = opts.cachePath.startsWith("file://") ? opts.cachePath : `file://${opts.cachePath}`;
-  assertInside(source, cacheInboxDir());
+  await assertCanonicalInside(source, cacheInboxDir());
   await ensureMeshMediaDir();
   const safeName = sanitizeChatFileName(opts.fileName);
   const mime = sanitizeChatMime(opts.mime);
@@ -90,9 +119,10 @@ export async function copyInboundMeshFile(opts: {
   const dirInfo = await FileSystem.getInfoAsync(dir);
   if (!dirInfo.exists) await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
   const dest = `${dir}${opts.messageId}`;
-  assertInside(dest, rootDir());
+  await assertCanonicalInside(dest, rootDir());
   try {
     await FileSystem.copyAsync({ from: source, to: dest });
+    await assertCanonicalInside(dest, rootDir());
   } catch (error) {
     try {
       await FileSystem.deleteAsync(source, { idempotent: true });
@@ -111,12 +141,14 @@ export async function copyInboundMeshFile(opts: {
 
 export async function deleteMeshMediaFile(path: string): Promise<void> {
   const uri = path.startsWith("file://") ? path : `file://${path}`;
-  assertInside(uri, rootDir());
+  await assertCanonicalInside(uri, rootDir());
   await FileSystem.deleteAsync(uri, { idempotent: true });
 }
 
 export async function deleteMeshMediaTree(): Promise<void> {
   const root = rootDir();
+  const info = await canonicalizePath(root);
+  if (info.symlink) throw new Error("PATH_JAIL");
   await FileSystem.deleteAsync(root, { idempotent: true });
 }
 
@@ -131,6 +163,6 @@ export async function deleteCompressTemp(path: string): Promise<void> {
   if (!cache) return;
   const uri = path.startsWith("file://") ? path : `file://${path}`;
   const compressRoot = cache.endsWith("/") ? `${cache}mesh-compress/` : `${cache}/mesh-compress/`;
-  assertInside(uri, compressRoot);
+  await assertCanonicalInside(uri, compressRoot);
   await FileSystem.deleteAsync(uri, { idempotent: true });
 }

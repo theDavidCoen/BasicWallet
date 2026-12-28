@@ -266,6 +266,7 @@
   "meshDmPickImage": "Photo",
   "meshDmPickFile": "File",
   "meshDmFileCap": "This file is larger than the current nearby link allows.",
+  "meshDmSaveError": "Could not save this nearby message.",
   "meshNotifyTitle": "Basic",
   "meshNotifyBody": "New nearby message"
 }

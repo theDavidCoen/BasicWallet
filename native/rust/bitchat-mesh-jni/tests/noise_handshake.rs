@@ -45,7 +45,20 @@ fn tofu_noise_pin_equality_binds_and_inequality_drops() {
 
 #[test]
 fn glare_smaller_id_stays_initiator() {
-    let (mut a, mut b) = pair();
+    assert_glare_roles(
+        m4_engine([0x31; 32], [0x41; 32], "alice"),
+        m4_engine([0x32; 32], [0x42; 32], "bob"),
+    );
+    assert_glare_roles(
+        m4_engine([0x32; 32], [0x42; 32], "bob"),
+        m4_engine([0x31; 32], [0x41; 32], "alice"),
+    );
+}
+
+fn assert_glare_roles(
+    mut a: bitchat_mesh_jni::engine::Engine,
+    mut b: bitchat_mesh_jni::engine::Engine,
+) {
     announce_pair(&mut a, &mut b, NOW);
     let a_id = peer_id_of(&a);
     let b_id = peer_id_of(&b);
@@ -54,6 +67,13 @@ fn glare_smaller_id_stays_initiator() {
     settle(&mut a, &mut b, NOW);
     assert!(a.session_up(b_id));
     assert!(b.session_up(a_id));
+    if a_id < b_id {
+        assert_eq!(a.session_is_initiator(b_id), Some(true));
+        assert_eq!(b.session_is_initiator(a_id), Some(false));
+    } else {
+        assert_eq!(a.session_is_initiator(b_id), Some(false));
+        assert_eq!(b.session_is_initiator(a_id), Some(true));
+    }
 }
 
 #[test]

@@ -13,6 +13,7 @@ import { getMeshRuntimeSnapshot } from "../mesh/meshRuntime";
 import type { RootNav, RootStackParamList } from "../navigation/types";
 import { fonts } from "../theme/typography";
 import { Alert } from "../ui/basicAlert";
+import { tryRequestArkadeLnReceive } from "../lightning/arkadeLnSwap";
 import { useWallet } from "../wallet/WalletProvider";
 import { evaluateMeshPayGate } from "./meshPayEligibility";
 import { buildMeshPayRequest } from "./meshPayEnvelope";
@@ -24,7 +25,7 @@ export function MeshDmAmountScreen() {
   const route = useRoute<RouteProp<RootStackParamList, "MeshDmAmount">>();
   const { t } = useI18n();
   const { fiatMode } = useFiatMode();
-  const { arkAddress, rotateReceiveAddress } = useWallet();
+  const { arkAddress, rotateReceiveAddress, wallet, selectedWallet } = useWallet();
   const [satsText, setSatsText] = useState("");
   const [busy, setBusy] = useState(false);
   const peerIdHex = route.params.peerIdHex;
@@ -56,10 +57,21 @@ export function MeshDmAmountScreen() {
           preferred = null;
         }
       }
+      let lightningInvoice: string | undefined;
+      if (!fiatMode && wallet && selectedWallet?.id) {
+        const minted = await tryRequestArkadeLnReceive({
+          wallet,
+          networkId: network.id,
+          walletId: selectedWallet.id,
+          amountSats,
+        });
+        if (minted?.bolt11) lightningInvoice = minted.bolt11;
+      }
       const built = buildMeshPayRequest({
         amountSats,
         asset,
         preferredReceive: preferred,
+        lightningInvoice,
       });
       const sent = await sendMeshDmText(peerIdHex, built.wire, "pay", peer?.npubHex ?? null);
       if (!sent.ok) {
@@ -73,8 +85,15 @@ export function MeshDmAmountScreen() {
         asset: built.envelope.asset,
         status: "pending",
         pay_to_json: built.envelope.preferredReceive
-          ? JSON.stringify(built.envelope.preferredReceive)
-          : null,
+          ? JSON.stringify({
+              ...built.envelope.preferredReceive,
+              ...(built.envelope.lightningInvoice
+                ? { lightningInvoice: built.envelope.lightningInvoice }
+                : {}),
+            })
+          : built.envelope.lightningInvoice
+            ? JSON.stringify({ kind: "bolt11", value: built.envelope.lightningInvoice })
+            : null,
       });
       navigation.goBack();
     } finally {

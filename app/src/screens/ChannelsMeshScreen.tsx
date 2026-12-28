@@ -23,7 +23,7 @@ import {
   type MeshRuntimeStatus,
 } from "../mesh/meshRuntime";
 import { listMeshDmInbox, type MeshInboxRow } from "../mesh/meshDmStore";
-import { subscribeMeshDm } from "../mesh/meshDmRuntime";
+import { meshDmLastSaveError, subscribeMeshDm } from "../mesh/meshDmRuntime";
 import type { RootNav } from "../navigation/types";
 import { fonts } from "../theme/typography";
 
@@ -69,6 +69,7 @@ export function ChannelsMeshScreen() {
   const [busy, setBusy] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [inbox, setInbox] = useState<MeshInboxRow[]>([]);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => () => {
     mountedRef.current = false;
@@ -88,8 +89,10 @@ export function ChannelsMeshScreen() {
     });
     const unsubDm = subscribeMeshDm(() => {
       void listMeshDmInbox().then(setInbox).catch(() => setInbox([]));
+      setSaveError(meshDmLastSaveError());
     });
     void listMeshDmInbox().then(setInbox).catch(() => setInbox([]));
+    setSaveError(meshDmLastSaveError());
     return () => {
       unsubRuntime();
       unsubDm();
@@ -253,6 +256,7 @@ export function ChannelsMeshScreen() {
 
         <View style={styles.card}>
           <Text style={styles.title}>{t("chat.meshDmInboxTitle")}</Text>
+          {saveError ? <Text style={styles.body}>{t("chat.meshDmSaveError")}</Text> : null}
           {inbox.length === 0 ? (
             <Text style={styles.body}>{t("chat.meshDmInboxEmpty")}</Text>
           ) : (

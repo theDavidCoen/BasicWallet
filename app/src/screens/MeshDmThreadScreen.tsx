@@ -1,6 +1,6 @@
 import { useFocusEffect, useNavigation, useRoute } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
@@ -28,6 +28,7 @@ import {
   type MeshDmDisplay,
 } from "../mesh/meshDmStore";
 import {
+  meshDmLastSaveError,
   sendMeshReadIfAllowed,
   setMeshDmThreadFocus,
   subscribeMeshDm,
@@ -51,7 +52,7 @@ import { fonts } from "../theme/typography";
 import { Alert } from "../ui/basicAlert";
 import { useWallet } from "../wallet/WalletProvider";
 import { subscribeMeshPlaintextConsent, takeMeshPlaintextConsent } from "./meshDmConsent";
-import { sendMeshDmFile, sendMeshDmText } from "./meshDmSend";
+import { newMeshMessageId, sendMeshDmFile, sendMeshDmText } from "./meshDmSend";
 import { evaluateMeshPayGate } from "./meshPayEligibility";
 import { settleMeshArkadePay, settleMeshLightningPay } from "./meshPaySettle";
 
@@ -68,6 +69,9 @@ export function MeshDmThreadScreen() {
   const [nostrContactId, setNostrContactId] = useState<string | null>(null);
   const [warning, setWarning] = useState(false);
   const [compressOffer, setCompressOffer] = useState<{ path: string; name: string; mime: string } | null>(null);
+  const [lastImagePath, setLastImagePath] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const overCapTempRef = useRef<string | null>(null);
   const snap = getMeshRuntimeSnapshot();
   const peer = snap.peers.find((row) => row.peerIdHex.toLowerCase() === peerIdHex);
 
@@ -90,6 +94,7 @@ export function MeshDmThreadScreen() {
       setWarning(true);
       markMeshDmStorageWarningShown();
     }
+    setSaveError(meshDmLastSaveError());
   }, [peer?.npubHex, peerIdHex]);
 
   useFocusEffect(
@@ -103,7 +108,12 @@ export function MeshDmThreadScreen() {
           if (row.direction === "in") await sendMeshReadIfAllowed(peerIdHex, row.wire_id);
         }
       })();
-      return () => setMeshDmThreadFocus(null);
+      return () => {
+        setMeshDmThreadFocus(null);
+        const temp = overCapTempRef.current;
+        overCapTempRef.current = null;
+        if (temp) void deleteMeshMediaFile(temp);
+      };
     }, [peerIdHex, reload]),
   );
 
@@ -150,30 +160,57 @@ export function MeshDmThreadScreen() {
     await reload();
   }
 
+  async function discardOverCapTemp(): Promise<void> {
+    const temp = overCapTempRef.current;
+    overCapTempRef.current = null;
+    setCompressOffer(null);
+    if (temp) {
+      try {
+        await deleteMeshMediaFile(temp);
+      } catch {
+        /* temp cleanup */
+      }
+    }
+  }
+
   async function sendPicked(uri: string, name: string, mime: string) {
+    await discardOverCapTemp();
     const size = await pickerFileSize(uri);
     if (size > MESH_PICKER_MAX_BYTES) {
       Alert.alert(t("chat.meshDmFileTooLarge"));
       return;
     }
-    const messageId = `f${Date.now().toString(36)}`;
+    const messageId = newMeshMessageId();
     const copied = await copyPickerIntoMeshMedia(uri, peerIdHex, messageId, name);
+    if (sanitizeChatMime(mime).startsWith("image/")) setLastImagePath(copied.path);
     const cap = await activeWireCap();
     if (copied.size > cap) {
       if (sanitizeChatMime(mime).startsWith("image/")) {
+        overCapTempRef.current = copied.path;
         setCompressOffer({ path: copied.path, name: copied.fileName, mime });
-        Alert.alert(t("chat.meshDmFileCap"));
+        Alert.alert(t("chat.meshDmFileCap"), undefined, [
+          {
+            text: t("chat.cancel"),
+            style: "cancel",
+            onPress: () => {
+              void discardOverCapTemp();
+            },
+          },
+        ]);
         return;
       }
+      await deleteMeshMediaFile(copied.path);
       Alert.alert(t("chat.meshDmFileCap"));
       return;
     }
     const consent = await hasPlain22Consent(peerIdHex);
     const sent = await sendMeshDmFile({
       peerIdHex,
+      messageId,
       path: copied.path,
       fileName: copied.fileName,
       mime: sanitizeChatMime(mime),
+      size: copied.size,
       plaintextConsent: consent,
     });
     if (!sent.ok) {
@@ -211,22 +248,26 @@ export function MeshDmThreadScreen() {
     try {
       const compressed = await meshNativeModule()?.compressMeshImage?.(path, cap);
       if (!compressed) return;
+      const messageId = newMeshMessageId();
       const copied = await copyPickerIntoMeshMedia(
         compressed.path.startsWith("file://") ? compressed.path : `file://${compressed.path}`,
         peerIdHex,
-        `c${Date.now().toString(36)}`,
+        messageId,
         name.replace(/\.[^.]+$/, "") + ".jpg",
       );
       await deleteCompressTemp(compressed.path);
       const consent = await hasPlain22Consent(peerIdHex);
       await sendMeshDmFile({
         peerIdHex,
+        messageId,
         path: copied.path,
         fileName: copied.fileName,
         mime: "image/jpeg",
+        size: copied.size,
         plaintextConsent: consent,
       });
-      setCompressOffer(null);
+      setLastImagePath(copied.path);
+      await discardOverCapTemp();
       await reload();
     } catch {
       Alert.alert(t("chat.meshDmNotImage"));
@@ -235,7 +276,9 @@ export function MeshDmThreadScreen() {
 
   async function onPay(row: MeshDmDisplay) {
     if (!meshLockLatch.isUnlocked() || !payEligible || !row.request_id) return;
-    const dest = row.pay_to_json ? (JSON.parse(row.pay_to_json) as { kind?: string }) : null;
+    const dest = row.pay_to_json
+      ? (JSON.parse(row.pay_to_json) as { kind?: string; lightningInvoice?: string })
+      : null;
     const hooks = {
       wallet: wallet.wallet,
       selectedWallet: wallet.selectedWallet,
@@ -250,8 +293,12 @@ export function MeshDmThreadScreen() {
       holdAutoInboundForPay: fiat.holdAutoInboundForPay,
       convertDepixToSatsForPay: fiat.convertDepixToSatsForPay,
     };
+    const lightningDest =
+      dest?.kind === "bolt11" ||
+      dest?.kind === "lnurl" ||
+      (!fiat.fiatMode && !!dest?.lightningInvoice);
     const result =
-      dest?.kind === "bolt11" || dest?.kind === "lnurl"
+      lightningDest
         ? await settleMeshLightningPay({
             peerIdHex,
             npubHex: peer?.npubHex ?? null,
@@ -339,6 +386,7 @@ export function MeshDmThreadScreen() {
         </Button>
       ) : null}
       {warning ? <Text style={styles.warn}>{t("chat.meshDmStorageWarning")}</Text> : null}
+      {saveError ? <Text style={styles.warn}>{t("chat.meshDmSaveError")}</Text> : null}
       <FlatList
         data={rows}
         keyExtractor={(item) => item.id}
@@ -367,9 +415,12 @@ export function MeshDmThreadScreen() {
         )}
       />
       {compressOffer ? (
-        <Button onPress={() => void onCompress(compressOffer.path, compressOffer.name)}>
-          {t("chat.meshDmCompressResend")}
-        </Button>
+        <>
+          <Button onPress={() => void onCompress(compressOffer.path, compressOffer.name)}>
+            {t("chat.meshDmCompressResend")}
+          </Button>
+          <Button onPress={() => void discardOverCapTemp()}>{t("chat.cancel")}</Button>
+        </>
       ) : null}
       <TextField value={draft} onChangeText={setDraft} placeholder={t("chat.meshDmPlaceholder")} />
       <View style={styles.actions}>
@@ -383,9 +434,10 @@ export function MeshDmThreadScreen() {
               return;
             }
             void (async () => {
-              const media = rows.find((row) => row.kind === "file" && row.direction === "out");
-              const stored = media ? await readMeshMedia(peerIdHex, media.wire_id) : null;
-              if (stored) await onCompress(stored.path, stored.file_name);
+              const path = lastImagePath ?? compressOffer?.path ?? null;
+              if (!path) return;
+              const name = compressOffer?.name ?? "image.jpg";
+              await onCompress(path, name);
             })();
           }}
         >

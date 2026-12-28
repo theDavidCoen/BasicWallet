@@ -752,6 +752,7 @@ async function main() {
     "meshDmBlock",
     "meshDmDeleteThread",
     "meshDmVerifiedNpub",
+    "meshDmSaveError",
     "meshNotifyTitle",
     "meshNotifyBody",
   ];

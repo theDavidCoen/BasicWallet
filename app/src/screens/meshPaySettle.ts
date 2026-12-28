@@ -62,12 +62,25 @@ async function meshInternetAvailable(): Promise<boolean> {
   }
 }
 
-function destinationFromRow(payToJson: string | null): { kind: "ark" | "bolt11" | "lnurl"; value: string } | null {
+function destinationFromRow(
+  payToJson: string | null,
+): { kind: "ark" | "bolt11" | "lnurl"; value: string; lightningInvoice?: string } | null {
   if (!payToJson) return null;
   try {
-    const parsed = JSON.parse(payToJson) as { kind?: string; value?: string };
+    const parsed = JSON.parse(payToJson) as {
+      kind?: string;
+      value?: string;
+      lightningInvoice?: string;
+    };
     if ((parsed.kind === "ark" || parsed.kind === "bolt11" || parsed.kind === "lnurl") && parsed.value) {
-      return { kind: parsed.kind, value: parsed.value };
+      return {
+        kind: parsed.kind,
+        value: parsed.value,
+        lightningInvoice: parsed.lightningInvoice,
+      };
+    }
+    if (parsed.lightningInvoice) {
+      return { kind: "bolt11", value: parsed.lightningInvoice, lightningInvoice: parsed.lightningInvoice };
     }
   } catch {
     return null;
@@ -153,10 +166,7 @@ export async function settleMeshArkadePay(opts: {
   });
   if (opts.hooks.fiatMode) opts.hooks.holdAutoInboundForPay(180_000);
 
-  const paymentId = newChatId("pay");
-  await updateMeshDmMessage(row.id, { payment_id: paymentId, status: "sending" });
-
-  opts.hooks.beginOutboundSend();
+  let paymentId: string | null = null;
   try {
     const dust = await readMinVtxoSats(payWallet.wallet);
     if (amount < dust) return { ok: false, message: "Amount is below the minimum send." };
@@ -171,6 +181,9 @@ export async function settleMeshArkadePay(opts: {
     if (plan.amountBumped) {
       await updateMeshDmMessage(row.id, { amount_sats: payAmount });
     }
+    paymentId = newChatId("pay");
+    await updateMeshDmMessage(row.id, { payment_id: paymentId, status: "sending" });
+    opts.hooks.beginOutboundSend();
     const prevAvailable =
       plan.totalAvailable != null && plan.totalAvailable > 0 ? plan.totalAvailable : ensured.spendable;
     const recipients = [{ address, amount: payAmount }];
@@ -202,6 +215,7 @@ export async function settleMeshArkadePay(opts: {
       upgradeLatestPendingSendTxid(networkId, walletId, txid);
     }
     opts.hooks.bumpActivity();
+    if (!paymentId) return { ok: false, message: "Payment failed." };
     await updateMeshDmMessage(row.id, { status: "paid", payment_id: paymentId, rail: "arkade" });
     await sendReceipt(opts.peerIdHex, opts.requestId, paymentId, payAmount, "arkade");
     return { ok: true };
@@ -209,7 +223,7 @@ export async function settleMeshArkadePay(opts: {
     await updateMeshDmMessage(row.id, { status: "pending", payment_id: null });
     return { ok: false, message: e instanceof Error ? e.message : "Payment failed." };
   } finally {
-    opts.hooks.endOutboundSend();
+    if (paymentId) opts.hooks.endOutboundSend();
   }
 }
 
@@ -227,6 +241,9 @@ export async function settleMeshLightningPay(opts: {
   if (!row || row.amount_sats == null) return { ok: false, message: "Payment request is missing." };
   if (secondSettleRefused(row.payment_id)) return { ok: false, message: "This request is already being paid." };
   let dest = destinationFromRow(row.pay_to_json);
+  if (dest?.lightningInvoice && dest.kind === "ark") {
+    dest = { kind: "bolt11", value: dest.lightningInvoice, lightningInvoice: dest.lightningInvoice };
+  }
   if (!dest || (dest.kind !== "bolt11" && dest.kind !== "lnurl")) {
     const { listMeshDmMessages } = await import("../mesh/meshDmStore");
     const rows = await listMeshDmMessages(opts.peerIdHex);

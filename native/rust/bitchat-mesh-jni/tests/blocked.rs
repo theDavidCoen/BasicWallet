@@ -55,23 +55,50 @@ fn missing_pin_handshake_relays() {
 #[test]
 fn session_table_full_of_in_flight_refuses_new_handshake() {
     let mut local = m4_engine([0x11; 32], [0x22; 32], "local");
-    // Fill the table by establishing sessions with 32 peers, then pin them in-flight
-    // through a pending file. If setup is heavy, at least prove busy on handshake cap.
+    let mut remotes = Vec::new();
+    for i in 0..32u8 {
+        let mut remote = m4_engine([0x40 + i; 32], [0x80 + i; 32], &format!("p{i}"));
+        announce_pair(&mut local, &mut remote, NOW);
+        local.start_handshake(peer_id_of(&remote), NOW).unwrap();
+        let _held = settle_handshake_only(&mut local, &mut remote, NOW);
+        assert!(local.session_up(peer_id_of(&remote)));
+        let path = write_media_file(&local, &format!("pin-{i}.bin"), &[1, 2, 3, 4]);
+        local
+            .send_private_file(
+                peer_id_of(&remote),
+                &format!("pin-{i}"),
+                path.to_str().unwrap(),
+                "pin.bin",
+                "image/jpeg",
+                false,
+                NOW,
+            )
+            .unwrap();
+        remotes.push(remote);
+    }
+    assert_eq!(local.session_count(), 32);
+    let mut extra = m4_engine([0x70; 32], [0x71; 32], "extra");
+    announce_pair(&mut local, &mut extra, NOW);
+    let err = local.start_handshake(peer_id_of(&extra), NOW);
+    assert!(err.is_err(), "full in-flight session table must refuse a new handshake");
+    assert!(!local.handshake_pending(peer_id_of(&extra)));
+    let _ = remotes;
+}
+
+#[test]
+fn handshake_cap_refuses_seventeenth_incomplete_handshake() {
+    let mut local = m4_engine([0x11; 32], [0x22; 32], "local");
     let mut remotes = Vec::new();
     for i in 0..16u8 {
-        let mut remote = m4_engine([0x80 + i; 32], [0x90 + i; 32], &format!("p{i}"));
+        let mut remote = m4_engine([0xa0 + i; 32], [0xb0 + i; 32], &format!("h{i}"));
         announce_pair(&mut local, &mut remote, NOW);
         remotes.push(remote);
     }
     for remote in remotes.iter_mut() {
-        local.start_handshake(peer_id_of(remote), NOW).ok();
+        local.start_handshake(peer_id_of(remote), NOW).unwrap();
     }
-    // Handshake cap is 16. A 17th concurrent handshake must be busy or wait.
     let mut extra = m4_engine([0x70; 32], [0x71; 32], "extra");
     announce_pair(&mut local, &mut extra, NOW);
     let err = local.start_handshake(peer_id_of(&extra), NOW);
-    assert!(
-        err.is_err() || local.handshake_pending(peer_id_of(&extra)),
-        "new handshake should be refused or serialized when the table is busy"
-    );
+    assert!(err.is_err(), "handshake cap must refuse a 17th incomplete handshake");
 }

@@ -244,7 +244,7 @@ export async function listPendingOutboundMeshDm(): Promise<MeshDmMessage[]> {
 export async function markOutboundMeshDmPending(): Promise<void> {
   const db = await openMeshDatabase();
   db.runSync(
-    "UPDATE mesh_dm_message SET status = 'pending' WHERE direction = 'out' AND status IN ('sending', 'sent')",
+    "UPDATE mesh_dm_message SET status = 'pending' WHERE direction = 'out' AND status = 'sending'",
   );
 }
 

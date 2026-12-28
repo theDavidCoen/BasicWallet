@@ -15,17 +15,46 @@ fn pair() -> (bitchat_mesh_jni::engine::Engine, bitchat_mesh_jni::engine::Engine
     )
 }
 
-fn write_temp(name: &str, bytes: &[u8]) -> PathBuf {
-    let path = std::env::temp_dir().join(name);
-    fs::write(&path, bytes).unwrap();
-    path
+fn write_temp(engine: &bitchat_mesh_jni::engine::Engine, name: &str, bytes: &[u8]) -> PathBuf {
+    write_media_file(engine, name, bytes)
+}
+
+fn reassemble_original(frames: &[Vec<u8>]) -> Vec<u8> {
+    let mut parts: Vec<(u16, Vec<u8>)> = Vec::new();
+    let mut total = 0u16;
+    let mut saw_fragment = false;
+    for frame in frames {
+        let packet = Packet::decode(frame).unwrap();
+        if packet.type_ != 0x20 {
+            continue;
+        }
+        saw_fragment = true;
+        let frag = bitchat_protocol::fragment::Fragment::decode_payload(&packet.payload).unwrap();
+        total = frag.total;
+        parts.push((frag.index, frag.chunk));
+    }
+    if !saw_fragment {
+        assert_eq!(frames.len(), 1);
+        return frames[0].clone();
+    }
+    parts.sort_by_key(|(index, _)| *index);
+    assert_eq!(parts.len() as u16, total);
+    let mut out = Vec::new();
+    for (_, chunk) in parts {
+        out.extend(chunk);
+    }
+    out
+}
+
+fn incompressible(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
 }
 
 #[test]
 fn noise_file_sends_after_proven_private_media() {
     let (mut a, mut b) = pair();
     establish_session(&mut a, &mut b, NOW);
-    let path = write_temp("m4-small.jpg", &[0xff, 0xd8, 0xff, 0xd9]);
+    let path = write_temp(&a, "m4-small.jpg", &[0xff, 0xd8, 0xff, 0xd9]);
     let transfer = a
         .send_private_file(
             peer_id_of(&b),
@@ -52,7 +81,7 @@ fn proof_wait_is_non_blocking_and_does_not_emit_legacy_early() {
     a.start_handshake(peer_id_of(&b), NOW).unwrap();
     let (held_for_a, held_for_b) = settle_handshake_only(&mut a, &mut b, NOW);
     assert!(a.session_up(peer_id_of(&b)));
-    let path = write_temp("m4-wait.jpg", &[1, 2, 3, 4]);
+    let path = write_temp(&a, "m4-wait.jpg", &[1, 2, 3, 4]);
     a.send_private_file(
         peer_id_of(&b),
         "file-wait",
@@ -97,7 +126,7 @@ fn proof_timeout_without_consent_asks_and_sends_no_legacy() {
     a.start_handshake(peer_id_of(&b), NOW).unwrap();
     let _held = settle_handshake_only(&mut a, &mut b, NOW);
     assert!(a.session_up(peer_id_of(&b)));
-    let path = write_temp("m4-consent.jpg", &[9, 9, 9]);
+    let path = write_temp(&a, "m4-consent.jpg", &[9, 9, 9]);
     a.send_private_file(
         peer_id_of(&b),
         "file-c",
@@ -125,7 +154,7 @@ fn announce_bit_alone_does_not_select_noise_media() {
     let _held = settle_handshake_only(&mut a, &mut b, NOW);
     assert!(a.session_up(peer_id_of(&b)));
     assert_eq!(a.prove_caps(peer_id_of(&b)), (false, false));
-    let path = write_temp("m4-bit.jpg", &[7, 7, 7]);
+    let path = write_temp(&a, "m4-bit.jpg", &[7, 7, 7]);
     a.send_private_file(
         peer_id_of(&b),
         "file-bit",
@@ -149,7 +178,7 @@ fn large_noise_file_and_legacy_file_use_v2_and_reassemble() {
     let (mut a, mut b) = pair();
     establish_session(&mut a, &mut b, NOW);
     let big = vec![0x5a; 70_000];
-    let path = write_temp("m4-big.bin", &big);
+    let path = write_temp(&a, "m4-big.bin", &big);
     a.send_private_file(
         peer_id_of(&b),
         "file-big",
@@ -166,12 +195,46 @@ fn large_noise_file_and_legacy_file_use_v2_and_reassemble() {
     assert_eq!(first.type_, 0x20);
     let frag = bitchat_protocol::fragment::Fragment::decode_payload(&first.payload).unwrap();
     assert_eq!(frag.original_type, 0x11);
+    let original = reassemble_original(&frames);
+    let decoded = Packet::decode(&original).unwrap();
+    assert_eq!(decoded.version, 2);
+    assert_eq!(decoded.type_, 0x11);
     let (_, b_acts) = {
         let acts = deliver(&mut b, &frames, NOW);
         settle(&mut a, &mut b, NOW);
         ((), acts)
     };
     assert!(b_acts.iter().any(|act| matches!(act, Action::File { size, .. } if *size == 70_000)));
+
+    let (mut c, mut d) = pair();
+    announce_pair(&mut c, &mut d, NOW);
+    c.start_handshake(peer_id_of(&d), NOW).unwrap();
+    let _held = settle_handshake_only(&mut c, &mut d, NOW);
+    assert!(c.session_up(peer_id_of(&d)));
+    let legacy = incompressible(112_640);
+    let legacy_path = write_temp(&c, "m4-legacy-near.bin", &legacy);
+    c.send_private_file(
+        peer_id_of(&d),
+        "file-legacy-near",
+        legacy_path.to_str().unwrap(),
+        "near.jpg",
+        "image/jpeg",
+        true,
+        NOW,
+    )
+    .unwrap();
+    let tick_acts = c.tick(NOW + 3_000);
+    let mut legacy_frames = tx_frames(&tick_acts);
+    legacy_frames.extend(c.take_tx_frames());
+    assert!(legacy_frames.len() > 1);
+    let legacy_first = Packet::decode(&legacy_frames[0]).unwrap();
+    assert_eq!(legacy_first.type_, 0x20);
+    let legacy_frag = bitchat_protocol::fragment::Fragment::decode_payload(&legacy_first.payload).unwrap();
+    assert_eq!(legacy_frag.original_type, 0x22);
+    let legacy_original = reassemble_original(&legacy_frames);
+    let legacy_decoded = Packet::decode(&legacy_original).unwrap();
+    assert_eq!(legacy_decoded.version, 2);
+    assert_eq!(legacy_decoded.type_, 0x22);
 }
 
 #[test]
@@ -181,7 +244,7 @@ fn legacy_file_above_cap_is_refused() {
     a.start_handshake(peer_id_of(&b), NOW).unwrap();
     let _held = settle_handshake_only(&mut a, &mut b, NOW);
     let big = vec![0x11; 112_641];
-    let path = write_temp("m4-legacy.bin", &big);
+    let path = write_temp(&a, "m4-legacy.bin", &big);
     a.send_private_file(
         peer_id_of(&b),
         "file-leg",
@@ -202,7 +265,7 @@ fn legacy_file_above_cap_is_refused() {
 fn one_mib_noise_file_round_trips_after_proof() {
     let (mut a, mut b) = pair();
     establish_session(&mut a, &mut b, NOW);
-    let path = write_temp("m4-1mib.jpg", &vec![0x33; 1_048_576]);
+    let path = write_temp(&a, "m4-1mib.jpg", &vec![0x33; 1_048_576]);
     a.send_private_file(
         peer_id_of(&b),
         "file-1m",
@@ -250,4 +313,52 @@ fn inbound_legacy_file_requires_signature() {
         .unwrap();
     let actions = local.ingest_frame(&frame, NOW, None);
     assert!(!actions.iter().any(|a| matches!(a, Action::File { .. })));
+}
+
+#[test]
+fn outbound_file_outside_media_root_is_path_jail() {
+    let (mut a, mut b) = pair();
+    establish_session(&mut a, &mut b, NOW);
+    let outside = std::env::temp_dir().join("m4-outside-jail.bin");
+    fs::write(&outside, [1, 2, 3, 4]).unwrap();
+    let err = a
+        .send_private_file(
+            peer_id_of(&b),
+            "file-jail",
+            outside.to_str().unwrap(),
+            "jail.bin",
+            "image/jpeg",
+            false,
+            NOW,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "PATH_JAIL");
+}
+
+#[test]
+fn drop_sessions_emits_failed_and_clears_transfers() {
+    let (mut a, mut b) = pair();
+    announce_pair(&mut a, &mut b, NOW);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    let _held = settle_handshake_only(&mut a, &mut b, NOW);
+    assert!(a.session_up(peer_id_of(&b)));
+    let path = write_temp(&a, "m4-drop.bin", &[1, 2, 3, 4]);
+    let transfer = a
+        .send_private_file(
+            peer_id_of(&b),
+            "file-drop",
+            path.to_str().unwrap(),
+            "drop.bin",
+            "image/jpeg",
+            false,
+            NOW,
+        )
+        .unwrap();
+    let actions = a.drop_sessions();
+    assert!(actions.iter().any(|act| matches!(
+        act,
+        Action::Transfer { transfer_id, status, message_id, .. }
+            if transfer_id == &transfer && status == "failed" && message_id == "file-drop"
+    )));
+    assert!(a.drop_sessions().is_empty());
 }
