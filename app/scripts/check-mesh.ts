@@ -1827,6 +1827,56 @@ async function main() {
     radioStopFn.includes("clearPeripheralNotifyDrain") &&
       radioPauseFn.includes("clearPeripheralNotifyDrain"),
   );
+  const applyMtuFn = radioKt.slice(
+    radioKt.indexOf("private fun applyMtu"),
+    radioKt.indexOf("private fun onPeripheralSubscribed"),
+  );
+  const subscribeCentralFn = radioKt.slice(
+    radioKt.indexOf("private fun subscribeCentral"),
+    radioKt.indexOf("private fun scheduleMtuFallback"),
+  );
+  const maybeConnectFn = radioKt.slice(
+    radioKt.indexOf("private fun maybeConnect"),
+    radioKt.indexOf("private fun onPeripheralConnected"),
+  );
+  const peripheralConnectedFn = radioKt.slice(
+    radioKt.indexOf("private fun onPeripheralConnected"),
+    radioKt.indexOf("private fun onPeripheralMtu"),
+  );
+  const peripheralSubscribedFn = radioKt.slice(
+    radioKt.indexOf("private fun onPeripheralSubscribed"),
+    radioKt.indexOf("private fun markPeripheralReady"),
+  );
+  const gattCallbackSrc = radioKt.slice(radioKt.indexOf("private fun gattCallback"));
+  assert(
+    "central link stays unready until CCCD descriptor write completes",
+    gattCallbackSrc.includes("onDescriptorWrite") &&
+      gattCallbackSrc.includes("BitchatMeshUuids.CCCD") &&
+      gattCallbackSrc.includes("BluetoothGatt.GATT_SUCCESS") &&
+      applyMtuFn.includes("subscribeCentral") &&
+      !applyMtuFn.includes("link.ready = true") &&
+      subscribeCentralFn.includes("subscribeStarted") &&
+      radioKt.includes("dropLink(link.id)"),
+  );
+  assert(
+    "central GATT setup times out and drops a hung unready link",
+    uuids.includes("CENTRAL_SETUP_TIMEOUT_MS") &&
+      radioKt.includes("central setup timeout") &&
+      maybeConnectFn.includes("scheduleCentralSetupTimeout") &&
+      radioKt.includes("CENTRAL_SETUP_TIMEOUT_MS") &&
+      radioKt.includes("!link.ready"),
+  );
+  assert(
+    "unsubscribed peripheral links time out and do not block central connect",
+    uuids.includes("PERIPHERAL_SUBSCRIBE_TIMEOUT_MS") &&
+      radioKt.includes("peripheral subscribe timeout") &&
+      peripheralConnectedFn.includes("schedulePeripheralSubscribeTimeout") &&
+      radioKt.includes("PERIPHERAL_SUBSCRIBE_TIMEOUT_MS") &&
+      maybeConnectFn.includes("subscribed") &&
+      maybeConnectFn.includes("releaseUnsubscribedPeripheral") &&
+      peripheralSubscribedFn.includes("reserveSlot") &&
+      !peripheralSubscribedFn.includes("cancelConnection"),
+  );
   const cancelJni = read("native/rust/bitchat-mesh-jni/src/lib.rs");
   const cancelFn = cancelJni.slice(
     cancelJni.indexOf("nativeCancelLegacyFile"),

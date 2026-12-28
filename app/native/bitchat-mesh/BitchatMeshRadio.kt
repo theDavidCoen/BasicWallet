@@ -39,6 +39,8 @@ class BitchatMeshRadio(
   private val peripheralNotifyDrain = ConcurrentHashMap<String, PeripheralNotifyDrain>()
   private val peripheralNotifyDrainTimeouts = ConcurrentHashMap<String, Runnable>()
   private val pendingMtu = ConcurrentHashMap<String, Int>()
+  private val centralSetupTimeouts = ConcurrentHashMap<String, Runnable>()
+  private val peripheralSubscribeTimeouts = ConcurrentHashMap<String, Runnable>()
   private val PERIPHERAL_NOTIFY_DRAIN_MS = 2_000L
   private val pendingConnects = AtomicInteger(0)
   private val reservedSlots = AtomicInteger(0)
@@ -78,6 +80,8 @@ class BitchatMeshRadio(
     var connectSettled: Boolean = false,
     var closing: Boolean = false,
     var subscribed: Boolean = false,
+    var subscribeStarted: Boolean = false,
+    var mtuApplied: Boolean = false,
   )
 
   private data class PendingTx(val frame: ByteArray, val transferId: String?)
@@ -489,7 +493,16 @@ class BitchatMeshRadio(
         return
       }
     }
-    if (links.containsKey("c:${device.address}") || links.containsKey("p:${device.address}")) return
+    if (links.containsKey("c:${device.address}")) return
+    val peripheral = links["p:${device.address}"]
+    if (peripheral != null) {
+      if (peripheral.subscribed && peripheral.ready) return
+      if (!peripheral.subscribed) {
+        releaseUnsubscribedPeripheral(peripheral)
+      } else {
+        return
+      }
+    }
     if (!reserveSlot()) return
     if (pendingConnects.get() >= BitchatMeshUuids.MAX_PENDING_CONNECTS) {
       releaseSlot()
@@ -502,16 +515,11 @@ class BitchatMeshRadio(
     Log.d("BitchatMesh", "central connect")
     val gatt = device.connectGatt(context, false, gattCallback(link), BluetoothDevice.TRANSPORT_LE)
     if (gatt == null) {
-      settleConnect(link)
-      links.remove(id)
-      releaseSlot()
-      try {
-        BitchatMeshNative.nativeClearLink(id)
-      } catch (_: Exception) {
-      }
+      dropLink(id)
       return
     }
     link.gatt = gatt
+    scheduleCentralSetupTimeout(link)
   }
 
   private fun onPeripheralConnected(device: BluetoothDevice) {
@@ -542,6 +550,7 @@ class BitchatMeshRadio(
     link.subscribed = gattServer?.isSubscribed(device) == true
     links[id] = link
     Log.d("BitchatMesh", "peripheral link up")
+    schedulePeripheralSubscribeTimeout(link)
     if (link.mtu > 23) {
       applyMtu(link, link.mtu)
     } else {
@@ -566,17 +575,14 @@ class BitchatMeshRadio(
 
   private fun applyMtu(link: MeshLink, mtu: Int) {
     link.mtu = mtu
+    link.mtuApplied = true
     try {
       BitchatMeshNative.nativeSetLinkMtu(link.id, mtu)
     } catch (e: Exception) {
       Log.d("BitchatMesh", "set mtu ${e.javaClass.simpleName}")
     }
     if (link.central) {
-      link.ready = true
       subscribeCentral(link)
-      flushPendingUntilReady()
-      emitStatus()
-      if (running && !paused) announceNow()
     } else if (link.subscribed) {
       markPeripheralReady(link)
     } else {
@@ -586,9 +592,27 @@ class BitchatMeshRadio(
   }
 
   private fun onPeripheralSubscribed(device: BluetoothDevice, enabled: Boolean) {
-    val link = links["p:${device.address}"] ?: return
+    val id = "p:${device.address}"
+    var link = links[id]
+    if (link == null) {
+      if (!enabled || !running || paused) return
+      if (links["c:${device.address}"]?.ready == true) return
+      if (links.containsKey("c:${device.address}")) return
+      if (!reserveSlot()) return
+      link = MeshLink(id = id, device = device, central = false, subscribed = true)
+      pendingMtu.remove(device.address)?.let { link.mtu = it }
+      links[id] = link
+      Log.d("BitchatMesh", "peripheral link up")
+      if (link.mtu > 23) {
+        applyMtu(link, link.mtu)
+      } else {
+        scheduleMtuFallback(link)
+      }
+      return
+    }
     link.subscribed = enabled
     if (enabled) {
+      cancelPeripheralSubscribeTimeout(link.id)
       if (link.mtu >= 23) markPeripheralReady(link)
     } else {
       link.ready = false
@@ -608,11 +632,21 @@ class BitchatMeshRadio(
 
   @SuppressLint("MissingPermission")
   private fun subscribeCentral(link: MeshLink) {
-    val gatt = link.gatt ?: return
-    val ch = link.characteristic ?: return
+    if (link.subscribeStarted || link.closing) return
+    val gatt = link.gatt
+    val ch = link.characteristic
+    if (gatt == null || ch == null) {
+      dropLink(link.id)
+      return
+    }
+    link.subscribeStarted = true
     try {
       gatt.setCharacteristicNotification(ch, true)
-      val cccd = ch.getDescriptor(BitchatMeshUuids.CCCD) ?: return
+      val cccd = ch.getDescriptor(BitchatMeshUuids.CCCD)
+      if (cccd == null) {
+        markCentralReady(link)
+        return
+      }
       val started =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
           gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ==
@@ -625,9 +659,21 @@ class BitchatMeshRadio(
           }
         }
       Log.d("BitchatMesh", if (started) "central subscribe" else "central subscribe failed")
+      if (!started) dropLink(link.id)
     } catch (e: Exception) {
       Log.d("BitchatMesh", "central subscribe ${e.javaClass.simpleName}")
+      dropLink(link.id)
     }
+  }
+
+  private fun markCentralReady(link: MeshLink) {
+    if (links[link.id] !== link || link.closing) return
+    link.subscribed = true
+    link.ready = true
+    cancelCentralSetupTimeout(link.id)
+    flushPendingUntilReady()
+    emitStatus()
+    if (running && !paused) announceNow()
   }
 
   private fun scheduleMtuFallback(link: MeshLink) {
@@ -635,11 +681,57 @@ class BitchatMeshRadio(
     link.fallbackPosted = true
     main.postDelayed({
       post {
-        if (!link.ready && links.containsKey(link.id)) {
+        if (links[link.id] === link && !link.closing && !link.mtuApplied) {
           applyMtu(link, 23)
         }
       }
     }, BitchatMeshUuids.MTU_FALLBACK_MS)
+  }
+
+  private fun scheduleCentralSetupTimeout(link: MeshLink) {
+    cancelCentralSetupTimeout(link.id)
+    val timeout =
+      Runnable {
+        post {
+          val current = links[link.id]
+          if (current === link && !link.ready) {
+            Log.d("BitchatMesh", "central setup timeout")
+            dropLink(link.id)
+          }
+        }
+      }
+    centralSetupTimeouts[link.id] = timeout
+    main.postDelayed(timeout, BitchatMeshUuids.CENTRAL_SETUP_TIMEOUT_MS)
+  }
+
+  private fun cancelCentralSetupTimeout(linkId: String) {
+    centralSetupTimeouts.remove(linkId)?.let { main.removeCallbacks(it) }
+  }
+
+  private fun schedulePeripheralSubscribeTimeout(link: MeshLink) {
+    cancelPeripheralSubscribeTimeout(link.id)
+    val timeout =
+      Runnable {
+        post {
+          val current = links[link.id]
+          if (current === link && !link.subscribed) {
+            Log.d("BitchatMesh", "peripheral subscribe timeout")
+            releaseUnsubscribedPeripheral(link)
+          }
+        }
+      }
+    peripheralSubscribeTimeouts[link.id] = timeout
+    main.postDelayed(timeout, BitchatMeshUuids.PERIPHERAL_SUBSCRIBE_TIMEOUT_MS)
+  }
+
+  private fun cancelPeripheralSubscribeTimeout(linkId: String) {
+    peripheralSubscribeTimeouts.remove(linkId)?.let { main.removeCallbacks(it) }
+  }
+
+  private fun releaseUnsubscribedPeripheral(link: MeshLink) {
+    if (link.central || link.subscribed) return
+    if (links[link.id] !== link) return
+    dropLink(link.id)
   }
 
   @SuppressLint("MissingPermission")
@@ -662,6 +754,8 @@ class BitchatMeshRadio(
   }
 
   private fun dropLink(linkId: String) {
+    cancelCentralSetupTimeout(linkId)
+    cancelPeripheralSubscribeTimeout(linkId)
     txQueue.clearLink(linkId)
     val link = links.remove(linkId) ?: return
     if (!link.central) beginPeripheralNotifyDrain(link)
@@ -998,6 +1092,19 @@ class BitchatMeshRadio(
         post {
           if (links[link.id]?.gatt !== gatt) return@post
           txQueue.onComplete(link.id, status == BluetoothGatt.GATT_SUCCESS)
+        }
+      }
+
+      override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+        post {
+          if (links[link.id]?.gatt !== gatt) return@post
+          if (descriptor.uuid != BitchatMeshUuids.CCCD) return@post
+          if (link.closing) return@post
+          if (status == BluetoothGatt.GATT_SUCCESS) {
+            markCentralReady(link)
+          } else {
+            dropLink(link.id)
+          }
         }
       }
 
