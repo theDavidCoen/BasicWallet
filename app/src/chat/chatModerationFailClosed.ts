@@ -34,7 +34,7 @@ export function pendingMarkerAfterPersistAttempt(opts: {
   return { memory: next, ok: true };
 }
 
-export type PendingWipeConsumeAction = "wipe" | "clear_stale" | "none";
+export type PendingWipeConsumeAction = "wipe" | "clear_stale" | "defer" | "none";
 
 /** Wipe only when the pending marker matches the active stored identity. */
 export function pendingWipeConsumeAction(
@@ -44,7 +44,8 @@ export function pendingWipeConsumeAction(
   const marker = normalizePubkeyHex(pendingMarkerPubkey);
   if (!marker) return "none";
   const active = normalizePubkeyHex(activeOwnerPubkey);
-  if (active && marker === active) return "wipe";
+  if (!active) return "defer";
+  if (marker === active) return "wipe";
   return "clear_stale";
 }
 

@@ -1122,6 +1122,43 @@ function main(): void {
     "pending marker matching the active identity runs the Q7 wipe",
     pendingWipeConsumeAction(OWNER_B, OWNER_B) === "wipe",
   );
+  assert(
+    "missing active pubkey defers the pending wipe without clearing the marker",
+    pendingWipeConsumeAction(OWNER_B, null) === "defer" &&
+      pendingWipeConsumeAction(OWNER_B, "") === "defer",
+  );
+  const lockedDb = new DatabaseSync(":memory:");
+  applyM3Schema(lockedDb);
+  lockedDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  const lockedAdapter = adapterFor(lockedDb);
+  writeModerationOwner(lockedAdapter, OWNER_A);
+  writeNostrBlock(lockedAdapter, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  markWrapSeenOnDb(lockedAdapter, "locked-seen");
+  let lockedMarker: string | null = OWNER_B;
+  if (pendingWipeConsumeAction(lockedMarker, null) === "wipe") {
+    runPendingIdentityWipeOnDb(lockedAdapter, OWNER_B);
+    lockedMarker = null;
+  } else if (pendingWipeConsumeAction(lockedMarker, null) === "clear_stale") {
+    lockedMarker = null;
+  }
+  assert(
+    "applyChatModerationOwner(null) keeps the pending marker and does not wipe",
+    lockedMarker === OWNER_B &&
+      readModerationOwner(lockedAdapter) === OWNER_A &&
+      isNostrPeerBlockedOnDb(lockedAdapter, PEER) &&
+      hasSeenWrapOnDb(lockedAdapter, "locked-seen"),
+  );
+  if (pendingWipeConsumeAction(lockedMarker, OWNER_B) === "wipe") {
+    runPendingIdentityWipeOnDb(lockedAdapter, OWNER_B);
+    lockedMarker = null;
+  }
+  assert(
+    "next unlock with the matching new pubkey still executes the Q7 wipe",
+    lockedMarker === null &&
+      readModerationOwner(lockedAdapter) === OWNER_B &&
+      !isNostrPeerBlockedOnDb(lockedAdapter, PEER) &&
+      !hasSeenWrapOnDb(lockedAdapter, "locked-seen"),
+  );
   const staleDb = new DatabaseSync(":memory:");
   applyM3Schema(staleDb);
   staleDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
@@ -1212,7 +1249,8 @@ function main(): void {
     "identity change persists a pending wipe marker when the mainnet DB cannot open",
     chatBlockSrc.includes("PENDING_IDENTITY_WIPE_SLOT") &&
       chatBlockSrc.includes("persistPendingIdentityWipe") &&
-      chatBlockSrc.includes("consumePendingIdentityWipeBeforeOwnerPersist"),
+      chatBlockSrc.includes("consumePendingIdentityWipeBeforeOwnerPersist") &&
+      chatBlockSrc.includes('action === "defer"'),
   );
   const resetSrc = read("app/src/screens/ResetAppScreen.tsx");
   assert(
@@ -1255,6 +1293,7 @@ function main(): void {
     "consumePendingIdentityWipeBeforeOwnerPersist wipes only when the marker matches the active identity",
     consumeFn.includes("pendingWipeConsumeAction") &&
       consumeFn.includes('action === "clear_stale"') &&
+      consumeFn.includes('action === "defer"') &&
       consumeFn.includes("runPendingIdentityWipeOnDb"),
   );
   const chatBlockRead = read("app/src/chat/chatBlockRead.ts");

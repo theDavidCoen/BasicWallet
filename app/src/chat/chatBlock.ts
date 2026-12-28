@@ -142,7 +142,7 @@ async function consumePendingIdentityWipeBeforeOwnerPersist(
 ): Promise<void> {
   const marker = await readPendingIdentityWipe();
   const action = pendingWipeConsumeAction(marker, activeOwnerPubkey);
-  if (action === "none") return;
+  if (action === "none" || action === "defer") return;
   if (action === "clear_stale") {
     await clearPendingIdentityWipe();
     return;
