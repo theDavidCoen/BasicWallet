@@ -350,7 +350,6 @@ class BitchatMeshRadio(
     var opened: String? = null
     onMesh {
       paused = false
-      stampPausedPendingOsDisconnects()
       if (serverClosedByPause || gattServer?.isOpen() != true) {
         serverClosedByPause = false
         opened = openServerAndRadio(peerId)
@@ -392,6 +391,9 @@ class BitchatMeshRadio(
         emitStatus()
       }
       return false
+    }
+    onMesh {
+      stampPausedPendingOsDisconnects()
     }
     return true
   }
@@ -574,7 +576,7 @@ class BitchatMeshRadio(
 
   private fun onPeripheralConnected(device: BluetoothDevice) {
     if (!running || paused) {
-      cancelPeripheralConnection(device)
+      cancelPeripheralConnection(device, if (paused) Long.MAX_VALUE else PENDING_OS_DISCONNECT_TTL_MS)
       return
     }
     val id = "p:${device.address}"

@@ -2188,13 +2188,25 @@ async function main() {
       !radioKt.includes("PAUSE_PENDING_OS_DISCONNECT_TTL_MS"),
   );
   assert(
-    "resumeAfterPair stamps paused pending OS disconnects before advertising",
+    "resumeAfterPair stamps paused pending OS disconnects only after radio is live",
     radioResumeFn.includes("onMesh") &&
       radioResumeFn.includes("stampPausedPendingOsDisconnects") &&
       radioKt.includes("Long.MAX_VALUE") &&
       radioKt.includes("stampPausedPendingOsDisconnects") &&
-      radioResumeFn.indexOf("stampPausedPendingOsDisconnects") < radioResumeFn.indexOf("startAdvertiseAndScan") &&
+      radioResumeFn.indexOf("stampPausedPendingOsDisconnects") >
+        radioResumeFn.indexOf("startAdvertiseAndScan") &&
+      radioResumeFn.indexOf("stampPausedPendingOsDisconnects") > radioResumeFn.lastIndexOf("radioLive()") &&
+      radioResumeFn.indexOf("stampPausedPendingOsDisconnects") >
+        radioResumeFn.indexOf("openServerAndRadio") &&
+      !radioResumeFn.slice(0, radioResumeFn.indexOf("openServerAndRadio")).includes("stampPausedPendingOsDisconnects") &&
       pendingMapOnlyOnMesh(radioResumeFn),
+  );
+  assert(
+    "paused peripheral connect reject uses Long.MAX_VALUE pending tokens",
+    peripheralConnectedFn.includes("if (!running || paused)") &&
+      peripheralConnectedFn.includes("Long.MAX_VALUE") &&
+      peripheralConnectedFn.includes("cancelPeripheralConnection") &&
+      /if\s*\(\s*!running\s*\|\|\s*paused\s*\)[\s\S]*Long\.MAX_VALUE/.test(peripheralConnectedFn),
   );
   assert(
     "Chats tab surfaces a Nostr transport tag without editing PayHubScreen",
@@ -2444,7 +2456,11 @@ async function main() {
         typeof peri.sweepVerifiedDownLinks !== "function" ||
         typeof peri.pauseForPair !== "function" ||
         typeof peri.cancelPeripheralConnection !== "function" ||
-        typeof peri.resumeAfterPair !== "function"
+        typeof peri.resumeAfterPair !== "function" ||
+        typeof peri.startResumeAfterPair !== "function" ||
+        typeof peri.completeResumeAfterPair !== "function" ||
+        typeof peri.failResumeAfterPair !== "function" ||
+        typeof peri.onPeripheralConnected !== "function"
       ) {
         assert("subscribe timeout drop reconnect then real L2 disconnect drops L2", false);
         assert("sweep verified-down drop without OS callback lets later L2 disconnect drop L2", false);
@@ -2455,6 +2471,9 @@ async function main() {
         assert("pause longer than 12.5s keeps L2 across late L1 disconnect after resume", false);
         assert("post-resume missing pause callback expires so later L2 disconnect drops L2", false);
         assert("pause callback during pause lets later L2 disconnect drop L2", false);
+        assert("resume wait longer than 2.5s keeps L2 across late L1 disconnect after resume completes", false);
+        assert("failed resume keeps Infinity tokens until a later successful resume", false);
+        assert("paused rejected peripheral connect keeps L2 across late disconnect after resume", false);
       } else {
         const grace = new MeshLinkGuardSim();
         const g1 = grace.addLink("p:hh", false);
@@ -2610,6 +2629,89 @@ async function main() {
         assert(
           "pause callback during pause lets later L2 disconnect drop L2",
           pausedDuring.live("p:mr") == null && pausedDuring.slotCount() === 0 && pausedDuring.nativeReadyCount() === 0,
+        );
+        const slowResume = new MeshLinkGuardSim();
+        const sr1 = slowResume.addLink("p:ms", false);
+        slowResume.markReady(sr1);
+        slowResume.cancelPeripheralConnection("ms", Number.POSITIVE_INFINITY);
+        slowResume.dropLinkInstance(sr1, false, false);
+        slowResume.pauseForPair();
+        slowResume.nowMs += 60_000;
+        slowResume.startResumeAfterPair();
+        slowResume.nowMs += 6_000;
+        slowResume.completeResumeAfterPair();
+        const sr2 = slowResume.addLink("p:ms", false);
+        slowResume.markReady(sr2);
+        slowResume.nowMs += 1_000;
+        slowResume.onOsPeripheralDisconnected("ms");
+        const slowResumeKept = slowResume.live("p:ms") === sr2 && slowResume.slotCount() === 1;
+        slowResume.onOsPeripheralDisconnected("ms");
+        assert(
+          "resume wait longer than 2.5s keeps L2 across late L1 disconnect after resume completes",
+          slowResumeKept &&
+            slowResume.live("p:ms") == null &&
+            slowResume.slotCount() === 0 &&
+            slowResume.nativeReadyCount() === 0,
+        );
+        const failedResume = new MeshLinkGuardSim();
+        const fr1 = failedResume.addLink("p:mt", false);
+        failedResume.markReady(fr1);
+        failedResume.cancelPeripheralConnection("mt", Number.POSITIVE_INFINITY);
+        failedResume.dropLinkInstance(fr1, false, false);
+        failedResume.pauseForPair();
+        failedResume.startResumeAfterPair();
+        failedResume.nowMs += 4_000;
+        failedResume.failResumeAfterPair();
+        failedResume.nowMs += 20_000;
+        failedResume.startResumeAfterPair();
+        failedResume.completeResumeAfterPair();
+        const fr2 = failedResume.addLink("p:mt", false);
+        failedResume.markReady(fr2);
+        failedResume.onOsPeripheralDisconnected("mt");
+        const failedResumeKept = failedResume.live("p:mt") === fr2 && failedResume.slotCount() === 1;
+        failedResume.onOsPeripheralDisconnected("mt");
+        const failedResumeDropped =
+          failedResume.live("p:mt") == null && failedResume.slotCount() === 0 && failedResume.nativeReadyCount() === 0;
+        const failedResumeExpire = new MeshLinkGuardSim();
+        const fe1 = failedResumeExpire.addLink("p:mu", false);
+        failedResumeExpire.markReady(fe1);
+        failedResumeExpire.cancelPeripheralConnection("mu", Number.POSITIVE_INFINITY);
+        failedResumeExpire.dropLinkInstance(fe1, false, false);
+        failedResumeExpire.pauseForPair();
+        failedResumeExpire.startResumeAfterPair();
+        failedResumeExpire.nowMs += 4_000;
+        failedResumeExpire.failResumeAfterPair();
+        failedResumeExpire.nowMs += 20_000;
+        failedResumeExpire.startResumeAfterPair();
+        failedResumeExpire.completeResumeAfterPair();
+        failedResumeExpire.nowMs += 2_501;
+        const fe2 = failedResumeExpire.addLink("p:mu", false);
+        failedResumeExpire.markReady(fe2);
+        failedResumeExpire.onOsPeripheralDisconnected("mu");
+        assert(
+          "failed resume keeps Infinity tokens until a later successful resume",
+          failedResumeKept &&
+            failedResumeDropped &&
+            failedResumeExpire.live("p:mu") == null &&
+            failedResumeExpire.slotCount() === 0 &&
+            failedResumeExpire.nativeReadyCount() === 0,
+        );
+        const pausedReject = new MeshLinkGuardSim();
+        pausedReject.pauseForPair();
+        pausedReject.onPeripheralConnected("mv");
+        pausedReject.nowMs += 20_000;
+        pausedReject.resumeAfterPair();
+        const pv2 = pausedReject.addLink("p:mv", false);
+        pausedReject.markReady(pv2);
+        pausedReject.onOsPeripheralDisconnected("mv");
+        const pausedRejectKept = pausedReject.live("p:mv") === pv2 && pausedReject.slotCount() === 1;
+        pausedReject.onOsPeripheralDisconnected("mv");
+        assert(
+          "paused rejected peripheral connect keeps L2 across late disconnect after resume",
+          pausedRejectKept &&
+            pausedReject.live("p:mv") == null &&
+            pausedReject.slotCount() === 0 &&
+            pausedReject.nativeReadyCount() === 0,
         );
       }
     }

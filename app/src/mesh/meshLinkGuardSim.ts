@@ -22,6 +22,7 @@ export class MeshLinkGuardSim {
   private readonly nativeReady = new Set<string>();
   private queuedTimeout: MeshSimLink | null = null;
   private readonly pendingOsDisconnects = new Map<string, number[]>();
+  paused = false;
 
   addLink(id: string, central: boolean): MeshSimLink {
     const link: MeshSimLink = {
@@ -121,10 +122,33 @@ export class MeshLinkGuardSim {
 
   pauseForPair(): void {
     this.prunePendingOsDisconnects();
+    this.paused = true;
+  }
+
+  startResumeAfterPair(): void {
+    this.paused = false;
+  }
+
+  completeResumeAfterPair(): void {
+    this.stampPausedPendingOsDisconnects();
+    this.paused = false;
+  }
+
+  failResumeAfterPair(): void {
+    this.paused = true;
   }
 
   resumeAfterPair(): void {
-    this.stampPausedPendingOsDisconnects();
+    this.startResumeAfterPair();
+    this.completeResumeAfterPair();
+  }
+
+  onPeripheralConnected(address: string): void {
+    if (this.paused) {
+      this.cancelPeripheralConnection(address, Number.POSITIVE_INFINITY);
+      return;
+    }
+    this.cancelPeripheralConnection(address);
   }
 
   queueTxTimeout(link: MeshSimLink): void {
