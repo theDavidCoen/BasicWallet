@@ -52,7 +52,13 @@ class BitchatMeshRadio(
   private val txQueue = BitchatMeshTxQueue(
     startWrite = { linkId, frame, fragment -> startLinkWrite(linkId, frame, fragment) },
     onFail = { transferId -> failPendingTransfer(transferId) },
-    onStall = { linkId -> post { dropLink(linkId) } },
+    onLinkTimeout = { linkId ->
+      links[linkId]?.let { link ->
+        link.closing = true
+        link.ready = false
+      }
+      post { onLinkTimeout(linkId) }
+    },
   )
 
   private data class MeshLink(
@@ -146,7 +152,13 @@ class BitchatMeshRadio(
           onMtu = { device, mtu -> post { onPeripheralMtu(device, mtu) } },
           onConnected = { device -> post { onPeripheralConnected(device) } },
           onDisconnected = { device -> post { dropLink("p:${device.address}") } },
-          onNotifySent = { device, ok -> post { txQueue.onComplete("p:${device.address}", ok) } },
+          onNotifySent = { device, ok ->
+            post {
+              val id = "p:${device.address}"
+              if (!links.containsKey(id)) return@post
+              txQueue.onComplete(id, ok)
+            }
+          },
           onSubscribed = { device, enabled -> post { onPeripheralSubscribed(device, enabled) } },
           onServiceReady = {
             post {
@@ -601,6 +613,24 @@ class BitchatMeshRadio(
     }, BitchatMeshUuids.MTU_FALLBACK_MS)
   }
 
+  @SuppressLint("MissingPermission")
+  private fun onLinkTimeout(linkId: String) {
+    val link = links[linkId]
+    Log.d("BitchatMesh", "tx timeout reset link")
+    if (link != null) {
+      link.closing = true
+      if (link.central) {
+        try {
+          link.gatt?.disconnect()
+        } catch (_: Exception) {
+        }
+      } else {
+        gattServer?.cancelConnection(link.device)
+      }
+    }
+    dropLink(linkId)
+  }
+
   private fun dropLink(linkId: String) {
     txQueue.clearLink(linkId)
     val link = links.remove(linkId) ?: return
@@ -811,6 +841,7 @@ class BitchatMeshRadio(
   @SuppressLint("MissingPermission")
   private fun startLinkWrite(linkId: String, frame: ByteArray, fragment: Boolean): Boolean {
     val link = links[linkId] ?: return false
+    if (!link.ready || link.closing) return false
     return try {
       if (link.central) {
         val gatt = link.gatt ?: return false
@@ -889,7 +920,10 @@ class BitchatMeshRadio(
       }
 
       override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-        post { txQueue.onComplete(link.id, status == BluetoothGatt.GATT_SUCCESS) }
+        post {
+          if (links[link.id]?.gatt !== gatt) return@post
+          txQueue.onComplete(link.id, status == BluetoothGatt.GATT_SUCCESS)
+        }
       }
 
       override fun onCharacteristicChanged(

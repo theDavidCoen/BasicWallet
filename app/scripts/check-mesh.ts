@@ -1654,29 +1654,31 @@ async function main() {
     !txKt.includes("q.clear()") && txKt.includes("retry"),
   );
   const onCompleteFn = txKt.slice(txKt.indexOf("fun onComplete"), txKt.indexOf("fun clearLink"));
-  const pumpFn = txKt.slice(txKt.indexOf("private fun pump"), txKt.indexOf("private fun onSoftTimeout"));
-  const softTimeoutFn = txKt.slice(txKt.indexOf("private fun onSoftTimeout"), txKt.indexOf("private fun onHardTimeout"));
+  const pumpFn = txKt.slice(txKt.indexOf("private fun pump"), txKt.indexOf("private fun retryOrDrop"));
   assert(
-    "TX queue keeps a timed-out write in flight until its callback arrives",
+    "TX queue resets the hung GATT link on a 2 s write timeout",
     pumpFn.includes("2_000") &&
-      pumpFn.includes("onSoftTimeout") &&
-      !softTimeoutFn.includes("retryOrDrop") &&
-      !softTimeoutFn.includes("inFlight.remove") &&
-      softTimeoutFn.includes("tx timeout waiting callback"),
+      pumpFn.includes("onLinkTimeout") &&
+      !txKt.includes("awaitingStaleCallback") &&
+      !txKt.includes("discardNextCallback") &&
+      !txKt.includes("onSoftTimeout") &&
+      !txKt.includes("onHardTimeout") &&
+      radioKt.includes("onLinkTimeout") &&
+      radioKt.includes("gatt?.disconnect()") &&
+      radioKt.includes("dropLink"),
   );
   assert(
-    "late TX success after timeout completes the write instead of counting a failed attempt",
-    onCompleteFn.includes("pollFirst") &&
-      !onCompleteFn.includes("awaitingStaleCallback") &&
-      onCompleteFn.includes("if (!success)") &&
-      /if \(!success\) \{\s*retryOrDrop/.test(onCompleteFn),
+    "TX onComplete ignores callbacks when the write is not in flight",
+    onCompleteFn.includes("if (!inFlight.contains(linkId))") &&
+      onCompleteFn.includes("return") &&
+      onCompleteFn.includes("pollFirst") &&
+      /if \(!success\) \{\s*retryOrDrop/.test(onCompleteFn) &&
+      !onCompleteFn.includes("awaitingStaleCallback"),
   );
   assert(
-    "TX queue does not start the next write while a timed-out callback is outstanding",
-    pumpFn.includes("discardNextCallback") &&
-      txKt.includes("discardNextCallback") &&
-      onCompleteFn.includes("discardNextCallback") &&
-      radioKt.includes("onStall"),
+    "radio discards write callbacks from a closed or replaced GATT link",
+    radioKt.includes("links[link.id]?.gatt !== gatt") &&
+      radioKt.includes("if (!links.containsKey(id)) return@post"),
   );
   const bufferFn = radioKt.slice(
     radioKt.indexOf("private fun bufferUntilReady"),
