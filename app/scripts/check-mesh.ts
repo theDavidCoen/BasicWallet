@@ -1781,7 +1781,7 @@ async function main() {
   );
   assert(
     "radio discards write callbacks from a closed or replaced GATT link",
-    radioKt.includes("links[link.id]?.gatt !== gatt"),
+    radioKt.includes("links[link.id] !== link") && radioKt.includes("link.gatt !== gatt"),
   );
   assert(
     "peripheral notify completion is bound to the MeshLink that started the notify",
@@ -1829,7 +1829,7 @@ async function main() {
   );
   const applyMtuFn = radioKt.slice(
     radioKt.indexOf("private fun applyMtu"),
-    radioKt.indexOf("private fun onPeripheralSubscribed"),
+    radioKt.indexOf("private fun publishLinkMtu"),
   );
   const subscribeCentralFn = radioKt.slice(
     radioKt.indexOf("private fun subscribeCentral"),
@@ -1856,7 +1856,7 @@ async function main() {
       applyMtuFn.includes("subscribeCentral") &&
       !applyMtuFn.includes("link.ready = true") &&
       subscribeCentralFn.includes("subscribeStarted") &&
-      radioKt.includes("dropLink(link.id)"),
+      radioKt.includes("dropLink(link)"),
   );
   assert(
     "central GATT setup times out and drops a hung unready link",
@@ -1876,6 +1876,57 @@ async function main() {
       maybeConnectFn.includes("releaseUnsubscribedPeripheral") &&
       peripheralSubscribedFn.includes("reserveSlot") &&
       !peripheralSubscribedFn.includes("cancelConnection"),
+  );
+  const connectionStateFn = gattCallbackSrc.slice(
+    gattCallbackSrc.indexOf("onConnectionStateChange"),
+    gattCallbackSrc.indexOf("onServicesDiscovered"),
+  );
+  const servicesDiscoveredFn = gattCallbackSrc.slice(
+    gattCallbackSrc.indexOf("onServicesDiscovered"),
+    gattCallbackSrc.indexOf("onMtuChanged"),
+  );
+  const mtuChangedFn = gattCallbackSrc.slice(
+    gattCallbackSrc.indexOf("onMtuChanged"),
+    gattCallbackSrc.indexOf("onCharacteristicWrite"),
+  );
+  const markCentralReadyFn = radioKt.slice(
+    radioKt.indexOf("private fun markCentralReady"),
+    radioKt.indexOf("private fun scheduleMtuFallback"),
+  );
+  const markPeripheralReadyFn = radioKt.slice(
+    radioKt.indexOf("private fun markPeripheralReady"),
+    radioKt.indexOf("private fun subscribeCentral"),
+  );
+  assert(
+    "stale central GATT callbacks cannot mutate or drop a replacement link",
+    connectionStateFn.includes("links[link.id] !== link") &&
+      connectionStateFn.includes("link.gatt === gatt") &&
+      connectionStateFn.includes("settleConnect(link)") &&
+      connectionStateFn.includes("dropLink(link)") &&
+      !connectionStateFn.includes("dropLink(link.id)") &&
+      servicesDiscoveredFn.includes("links[link.id] !== link") &&
+      servicesDiscoveredFn.includes("link.gatt !== gatt") &&
+      mtuChangedFn.includes("links[link.id] !== link") &&
+      mtuChangedFn.includes("link.gatt !== gatt") &&
+      radioKt.includes("fun dropLink(link: MeshLink)"),
+  );
+  assert(
+    "nativeSetLinkMtu runs only after a mesh link is ready",
+    !applyMtuFn.includes("nativeSetLinkMtu") &&
+      markCentralReadyFn.includes("nativeSetLinkMtu") &&
+      markPeripheralReadyFn.includes("nativeSetLinkMtu"),
+  );
+  assert(
+    "maybeConnect gives a fresh unsubscribed peripheral a subscribe grace window",
+    uuids.includes("PERIPHERAL_SUBSCRIBE_GRACE_MS") &&
+      maybeConnectFn.includes("PERIPHERAL_SUBSCRIBE_GRACE_MS") &&
+      radioKt.includes("createdAtMs"),
+  );
+  assert(
+    "late peripheral subscribe drops an unready central instead of ignoring the peer",
+    peripheralSubscribedFn.includes("dropLink(central)") &&
+      peripheralSubscribedFn.includes("!central.ready") &&
+      !peripheralSubscribedFn.includes("links.containsKey(\"c:${device.address}\")"),
   );
   const cancelJni = read("native/rust/bitchat-mesh-jni/src/lib.rs");
   const cancelFn = cancelJni.slice(
