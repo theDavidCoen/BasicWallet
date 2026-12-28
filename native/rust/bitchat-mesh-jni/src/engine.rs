@@ -28,7 +28,8 @@ use crate::files::{
 use crate::identity::MeshIdentity;
 use crate::noise_sessions::{
     bind_remote_static, local_is_initiator, proven_caps, HandshakePhase, HandshakeSlot,
-    NoiseTables, ProvenPeerState, SessionSlot,
+    NoiseTables, ProvenPeerState, SessionSlot, HANDSHAKE_RETRY_MS, NO_SESSION_RESET_AFTER,
+    QUEUED_PRIVATE_TEXT_CAP,
 };
 use crate::private_dm::{
     decode_private_message, encode_delivered, encode_outbound_texts, encode_read, is_private_file_type,
@@ -257,6 +258,15 @@ pub struct Engine {
     pub(crate) media_root: PathBuf,
     pub(crate) plaintext_consent: HashSet<[u8; 8]>,
     pub(crate) now_hint_ms: u64,
+    pub(crate) queued_private_text: Vec<QueuedPrivateText>,
+    pub(crate) no_session_drops: HashMap<[u8; 8], u8>,
+}
+
+#[derive(Clone)]
+pub(crate) struct QueuedPrivateText {
+    pub(crate) peer: [u8; 8],
+    pub(crate) message_id: String,
+    pub(crate) text: String,
 }
 
 impl Engine {
@@ -291,6 +301,8 @@ impl Engine {
             media_root: std::env::temp_dir().join("mesh-media"),
             plaintext_consent: HashSet::new(),
             now_hint_ms: 0,
+            queued_private_text: Vec::new(),
+            no_session_drops: HashMap::new(),
         })
     }
 

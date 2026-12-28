@@ -49,6 +49,54 @@ fn legacy_split_uses_hash_suffix_ids() {
 }
 
 #[test]
+fn no_session_encrypted_dm_resets_stale_handshake() {
+    let (mut a, mut b) = pair();
+    announce_pair(&mut a, &mut b, NOW);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    let m1 = a.take_tx_frames();
+    let b_m1 = deliver(&mut b, &m1, NOW);
+    let mut m2 = tx_frames(&b_m1);
+    m2.extend(b.take_tx_frames());
+    let a_m2 = deliver(&mut a, &m2, NOW);
+    let _ = a_m2;
+    let _m3_and_state = a.take_tx_frames();
+    assert!(a.session_up(peer_id_of(&b)));
+    assert!(!b.session_up(peer_id_of(&a)));
+    assert!(b.handshake_pending(peer_id_of(&a)));
+
+    a.send_private_text(peer_id_of(&b), "lost-m3", "Hi", NOW)
+        .unwrap();
+    let dm = a.take_tx_frames();
+    let first = deliver(&mut b, &dm, NOW);
+    assert!(first
+        .iter()
+        .any(|act| matches!(act, Action::Drop { reason } if reason == "no session")));
+
+    a.send_private_text(peer_id_of(&b), "lost-m3b", "Hi", NOW)
+        .unwrap();
+    let dm2 = a.take_tx_frames();
+    let second = deliver(&mut b, &dm2, NOW);
+    assert!(second
+        .iter()
+        .any(|act| matches!(act, Action::Drop { reason } if reason == "no session")));
+    assert!(
+        !b.handshake_pending(peer_id_of(&a)),
+        "repeated no-session drops must clear the stale responder handshake"
+    );
+
+    a.reset_peer_session(peer_id_of(&b));
+    assert!(!a.session_up(peer_id_of(&b)));
+    a.send_private_text(peer_id_of(&b), "recovered", "Hi", NOW)
+        .unwrap();
+    let (_, b_acts) = settle(&mut a, &mut b, NOW);
+    assert!(b.session_up(peer_id_of(&a)));
+    assert!(b_acts.iter().any(|act| matches!(
+        act,
+        Action::Dm { message_id, text, .. } if message_id == "recovered" && text == "Hi"
+    )));
+}
+
+#[test]
 fn composer_rejects_over_2000_chars() {
     let (mut a, mut b) = pair();
     establish_session(&mut a, &mut b, NOW);
@@ -57,6 +105,43 @@ fn composer_rejects_over_2000_chars() {
         .send_private_text(peer_id_of(&b), "mid", &text, NOW)
         .unwrap_err();
     assert_eq!(err.code, "BAD_ARGS");
+}
+
+#[test]
+fn send_before_handshake_queues_and_delivers_after_session() {
+    let (mut a, mut b) = pair();
+    announce_pair(&mut a, &mut b, NOW);
+    assert_eq!(
+        a.send_private_text(peer_id_of(&b), "queued-1", "Hi", NOW)
+            .unwrap(),
+        "pending"
+    );
+    assert!(a.handshake_pending(peer_id_of(&b)));
+    let queued_frames = a.take_tx_frames();
+    assert!(
+        queued_frames.iter().any(|frame| frame.get(1) == Some(&0x10)),
+        "handshake m1 must be transmitted while the DM is queued"
+    );
+    assert!(
+        queued_frames.iter().all(|frame| frame.get(1) != Some(&0x11)),
+        "queued DM must not be encrypted before the Noise session exists"
+    );
+    let b_m1 = deliver(&mut b, &queued_frames, NOW);
+    let mut to_a = tx_frames(&b_m1);
+    to_a.extend(b.take_tx_frames());
+    let a_m2 = deliver(&mut a, &to_a, NOW);
+    let mut to_b = tx_frames(&a_m2);
+    to_b.extend(a.take_tx_frames());
+    let b_m3 = deliver(&mut b, &to_b, NOW);
+    let (a_acts, mut b_acts) = settle(&mut a, &mut b, NOW);
+    b_acts.extend(b_m3);
+    let _ = a_acts;
+    assert!(a.session_up(peer_id_of(&b)));
+    assert!(b.session_up(peer_id_of(&a)));
+    assert!(b_acts.iter().any(|act| matches!(
+        act,
+        Action::Dm { message_id, text, .. } if message_id == "queued-1" && text == "Hi"
+    )));
 }
 
 #[test]

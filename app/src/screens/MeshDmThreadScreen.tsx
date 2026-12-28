@@ -1,7 +1,18 @@
 import { useFocusEffect, useNavigation, useRoute } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  FlatList,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { npubEncode } from "nostr-tools/nip19";
@@ -9,7 +20,8 @@ import { ScreenChrome } from "../components/ScreenChrome";
 import { MeshFileBubble } from "../components/mesh/MeshFileBubble";
 import { ChatPaymentCard } from "../components/chat/ChatPaymentCard";
 import { ChatRequestCard } from "../components/chat/ChatRequestCard";
-import { Button, ScreenTitle, TextField } from "../components/ui";
+import { ChatTextBubble } from "../components/chat/ChatTextBubble";
+import { Button } from "../components/ui";
 import { findContactIdByPeerPubkey } from "../chat/contactPeer";
 import { isChatEnvelopeJson, parseChatEnvelope } from "../chat/chatEnvelope";
 import { listContacts } from "../contacts/contactStore";
@@ -31,13 +43,15 @@ import {
 } from "../mesh/meshDmStore";
 import {
   meshDmLastSaveError,
+  meshDmSessionUp,
   sendFocusedMeshDmReads,
   sendMeshReadIfAllowed,
   setMeshDmThreadFocus,
   subscribeMeshDm,
 } from "../mesh/meshDmRuntime";
 import { meshLockLatch } from "../mesh/meshLockLatch";
-import { getMeshRuntimeSnapshot } from "../mesh/meshRuntime";
+import { meshPeerDisplayBadge } from "../mesh/meshPayGate";
+import { getMeshRuntimeSnapshot, subscribeMeshRuntime } from "../mesh/meshRuntime";
 import { meshNativeModule } from "../mesh/meshNative";
 import {
   MESH_LEGACY_FILE_CAP,
@@ -51,12 +65,13 @@ import {
 import { meshPreviewMimeAllowed, sanitizeChatMime } from "../mesh/meshFileSanitize";
 import { blockMeshPeer } from "../mesh/meshStore";
 import type { RootNav, RootStackParamList } from "../navigation/types";
+import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
 import { Alert } from "../ui/basicAlert";
 import { useWallet } from "../wallet/WalletProvider";
 import { subscribeMeshPlaintextConsent, takeMeshPlaintextConsent } from "./meshDmConsent";
 import { newMeshMessageId, sendMeshDmFile, sendMeshDmText } from "./meshDmSend";
-import { evaluateMeshPayGate } from "./meshPayEligibility";
+import { evaluateMeshBasicProof, evaluateMeshPayGate } from "./meshPayEligibility";
 import { meshOverCapTempMayDelete, meshPayUsesLightningRail } from "./meshPayChecks";
 import { settleMeshArkadePay, settleMeshLightningPay } from "./meshPaySettle";
 
@@ -67,29 +82,47 @@ export function MeshDmThreadScreen() {
   const { t } = useI18n();
   const wallet = useWallet();
   const fiat = useFiatMode();
+  const { height: windowHeight } = useWindowDimensions();
   const [rows, setRows] = useState<MeshDmDisplay[]>([]);
   const [draft, setDraft] = useState("");
   const [payEligible, setPayEligible] = useState(false);
+  const [basicProof, setBasicProof] = useState(false);
   const [nostrContactId, setNostrContactId] = useState<string | null>(null);
   const [warning, setWarning] = useState(false);
   const [compressOffer, setCompressOffer] = useState<{ path: string; name: string; mime: string } | null>(null);
-  const [lastImagePath, setLastImagePath] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [keyboardTopY, setKeyboardTopY] = useState<number | null>(null);
+  const [snap, setSnap] = useState(() => getMeshRuntimeSnapshot());
   const overCapTempRef = useRef<string | null>(null);
   const compressReadingRef = useRef<string | null>(null);
   const pendingOverCapDeleteRef = useRef<string | null>(null);
   const threadAliveRef = useRef(true);
-  const snap = getMeshRuntimeSnapshot();
+  const listRef = useRef<FlatList<MeshDmDisplay>>(null);
   const peer = snap.peers.find((row) => row.peerIdHex.toLowerCase() === peerIdHex);
+  const badge = meshPeerDisplayBadge({
+    basicProof,
+    sonarVerified: peer?.badge === "sonar" || !!peer?.npubHex,
+  });
+  const badgeLabel =
+    badge === "basic"
+      ? t("chat.meshBadgeBasic")
+      : badge === "sonar"
+        ? t("chat.meshBadgeSonar")
+        : t("chat.meshBadgeBitchat");
+  const sessionLabel = meshDmSessionUp(peerIdHex) ? t("chat.meshDmSessionUp") : t("chat.meshDmSessionPending");
 
   const reload = useCallback(async () => {
     const next = await listMeshDmDisplay(peerIdHex);
     setRows(next);
-    const gate = await evaluateMeshPayGate(peerIdHex, peer?.npubHex ?? null);
+    const liveNpub = getMeshRuntimeSnapshot().peers.find((row) => row.peerIdHex.toLowerCase() === peerIdHex)
+      ?.npubHex ?? null;
+    const proof = await evaluateMeshBasicProof(peerIdHex, liveNpub);
+    setBasicProof(proof.basicProof);
+    const gate = await evaluateMeshPayGate(peerIdHex, liveNpub);
     setPayEligible(gate.eligible && meshLockLatch.isUnlocked());
     try {
-      if (peer?.npubHex) {
-        setNostrContactId(findContactIdByPeerPubkey(peer.npubHex, listContacts()));
+      if (liveNpub) {
+        setNostrContactId(findContactIdByPeerPubkey(liveNpub, listContacts()));
       } else {
         setNostrContactId(null);
       }
@@ -102,7 +135,7 @@ export function MeshDmThreadScreen() {
       markMeshDmStorageWarningShown();
     }
     setSaveError(meshDmLastSaveError());
-  }, [peer?.npubHex, peerIdHex]);
+  }, [peerIdHex]);
 
   useFocusEffect(
     useCallback(() => {
@@ -110,8 +143,8 @@ export function MeshDmThreadScreen() {
       void clearMeshDmUnread(peerIdHex);
       void reload();
       void (async () => {
-        const rows = await listMeshDmMessages(peerIdHex);
-        for (const row of rows) {
+        const messages = await listMeshDmMessages(peerIdHex);
+        for (const row of messages) {
           if (row.direction === "in") await sendMeshReadIfAllowed(peerIdHex, row.wire_id);
         }
         await sendFocusedMeshDmReads();
@@ -144,6 +177,41 @@ export function MeshDmThreadScreen() {
   }, [peerIdHex]);
 
   useEffect(() => subscribeMeshDm(() => void reload()), [reload]);
+  useEffect(() => subscribeMeshRuntime(() => setSnap(getMeshRuntimeSnapshot())), []);
+
+  useEffect(() => {
+    const showEvt = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvt = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const onShow = Keyboard.addListener(showEvt, (e) => {
+      const screenY = e.endCoordinates?.screenY;
+      const height = e.endCoordinates?.height ?? 0;
+      if (typeof screenY === "number" && screenY > 0) {
+        setKeyboardTopY(screenY);
+      } else if (height > 0) {
+        setKeyboardTopY(Math.max(0, windowHeight - height));
+      } else {
+        setKeyboardTopY(null);
+      }
+    });
+    const onHide = Keyboard.addListener(hideEvt, () => setKeyboardTopY(null));
+    return () => {
+      onShow.remove();
+      onHide.remove();
+    };
+  }, [windowHeight]);
+
+  useEffect(() => {
+    if (keyboardTopY == null) return;
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToEnd({ animated: true });
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [keyboardTopY]);
+
+  const androidComposerLift =
+    Platform.OS === "android" && keyboardTopY != null
+      ? Math.max(0, windowHeight - keyboardTopY)
+      : 0;
 
   useEffect(() => {
     return subscribeMeshPlaintextConsent(() => {
@@ -235,7 +303,6 @@ export function MeshDmThreadScreen() {
     }
     const messageId = newMeshMessageId();
     const copied = await copyPickerIntoMeshMedia(uri, peerIdHex, messageId, name);
-    if (sanitizeChatMime(mime).startsWith("image/")) setLastImagePath(copied.path);
     const cap = await activeWireCap();
     if (copied.size > cap) {
       if (sanitizeChatMime(mime).startsWith("image/")) {
@@ -292,6 +359,47 @@ export function MeshDmThreadScreen() {
     await sendPicked(asset.uri, asset.name ?? "file.bin", asset.mimeType ?? "application/octet-stream");
   }
 
+  function openAttach() {
+    Alert.alert(t("chat.meshDmAttach"), undefined, [
+      { text: t("chat.meshDmPickImage"), onPress: () => void onPickImage() },
+      { text: t("chat.meshDmPickFile"), onPress: () => void onPickFile() },
+      { text: t("chat.cancel"), style: "cancel" },
+    ]);
+  }
+
+  function openOverflow() {
+    const buttons: { text: string; style?: "cancel" | "destructive"; onPress?: () => void }[] = [];
+    if (nostrContactId) {
+      buttons.push({
+        text: t("chat.meshDmOpenNostr"),
+        onPress: () => navigation.navigate("ChatThread", { contactId: nostrContactId }),
+      });
+    }
+    buttons.push({
+      text: t("chat.meshDmBlock"),
+      style: "destructive",
+      onPress: () => {
+        void (async () => {
+          await blockMeshPeer({ peerIdHex, nickname: peer?.nickname ?? null });
+          navigation.goBack();
+        })();
+      },
+    });
+    buttons.push({
+      text: t("chat.meshDmDeleteThread"),
+      style: "destructive",
+      onPress: () => {
+        void (async () => {
+          const paths = await deleteMeshDmThread(peerIdHex);
+          for (const path of paths) await deleteMeshMediaFile(path);
+          navigation.goBack();
+        })();
+      },
+    });
+    buttons.push({ text: t("chat.cancel"), style: "cancel" });
+    Alert.alert(t("chat.threadActions"), undefined, buttons);
+  }
+
   async function onCompress(path: string, name: string) {
     if (!meshLockLatch.isUnlocked()) {
       Alert.alert(t("chat.meshDmLocked"));
@@ -324,7 +432,6 @@ export function MeshDmThreadScreen() {
         size: copied.size,
         plaintextConsent: consent,
       });
-      setLastImagePath(copied.path);
       compressReadingRef.current = null;
       await discardOverCapTemp("compress_success");
       await reload();
@@ -389,9 +496,21 @@ export function MeshDmThreadScreen() {
     await reload();
   }
 
+  function receiptLabel(item: MeshDmDisplay): string {
+    if (item.read) return t("chat.meshDmReceiptRead");
+    if (item.delivered) return t("chat.meshDmReceiptDelivered");
+    return item.status;
+  }
+
   function renderBody(item: MeshDmDisplay) {
+    const outgoing = item.direction === "out";
     if (item.kind === "file") {
-      return <FileRow peerIdHex={peerIdHex} item={item} />;
+      return (
+        <View style={[styles.bubbleWrap, outgoing ? styles.outWrap : styles.inWrap]}>
+          <FileRow peerIdHex={peerIdHex} item={item} />
+          {outgoing ? <Text style={styles.receipt}>{receiptLabel(item)}</Text> : null}
+        </View>
+      );
     }
     if (item.body && isChatEnvelopeJson(item.body)) {
       const parsed = parseChatEnvelope(item.body);
@@ -399,7 +518,7 @@ export function MeshDmThreadScreen() {
         if (parsed.type === "basic.wallet.chat.pay_request" || item.request_id) {
           return (
             <ChatRequestCard
-              outgoing={item.direction === "out"}
+              outgoing={outgoing}
               amountSats={
                 item.amount_sats ??
                 (parsed.type === "basic.wallet.chat.pay_request" ? parsed.amountSats : 0)
@@ -417,7 +536,7 @@ export function MeshDmThreadScreen() {
         if (parsed.type === "basic.wallet.chat.payment_receipt") {
           return (
             <ChatPaymentCard
-              outgoing={item.direction === "out"}
+              outgoing={outgoing}
               amountSats={parsed.amountSats}
               status="paid"
             />
@@ -425,125 +544,136 @@ export function MeshDmThreadScreen() {
         }
       }
       if (parsed && !payEligible) {
-        return <Text style={styles.body}>{item.body}</Text>;
+        return (
+          <ChatTextBubble
+            body={item.body}
+            outgoing={outgoing}
+            status={outgoing ? receiptLabel(item) : null}
+          />
+        );
       }
     }
     return (
-      <View>
-        <Text style={styles.body}>{item.pendingParts ? t("chat.meshDmPendingParts") : item.displayBody}</Text>
-        {item.direction === "out" ? (
-          <Text style={styles.meta}>
-            {item.read ? t("chat.meshDmReceiptRead") : item.delivered ? t("chat.meshDmReceiptDelivered") : item.status}
-          </Text>
-        ) : null}
+      <View style={[styles.bubbleWrap, outgoing ? styles.outWrap : styles.inWrap]}>
+        <ChatTextBubble
+          body={item.pendingParts ? t("chat.meshDmPendingParts") : item.displayBody}
+          outgoing={outgoing}
+          status={item.status === "failed" ? "failed" : item.status === "pending" ? "pending_out" : null}
+          onLongPress={() => {
+            Alert.alert(t("chat.meshDmDeleteMessage"), undefined, [
+              { text: t("chat.cancel"), style: "cancel" },
+              {
+                text: t("chat.delete"),
+                style: "destructive",
+                onPress: () => {
+                  void (async () => {
+                    const paths = await deleteMeshDmMessage(peerIdHex, item.wire_id);
+                    for (const path of paths) await deleteMeshMediaFile(path);
+                    await reload();
+                  })();
+                },
+              },
+            ]);
+          }}
+        />
+        {outgoing ? <Text style={styles.receipt}>{receiptLabel(item)}</Text> : null}
       </View>
     );
   }
 
   return (
-    <ScreenChrome>
-      <ScreenTitle>{peer?.nickname || peerIdHex}</ScreenTitle>
-      <Text style={styles.meta}>
-        {t("chat.meshPeerIdLabel")} {peerIdHex}
-      </Text>
-      <Text style={styles.meta}>
-        {peer?.badge === "sonar" ? t("chat.meshBadgeSonar") : t("chat.meshBadgeBitchat")}
-      </Text>
-      {peer?.npubHex ? (
-        <Text style={styles.meta}>
-          {t("chat.meshDmVerifiedNpub")} {safeNpub(peer.npubHex)}
-        </Text>
-      ) : null}
-      {nostrContactId ? (
-        <Button onPress={() => navigation.navigate("ChatThread", { contactId: nostrContactId })}>
-          {t("chat.meshDmOpenNostr")}
-        </Button>
-      ) : null}
-      {warning ? <Text style={styles.warn}>{t("chat.meshDmStorageWarning")}</Text> : null}
-      {saveError ? <Text style={styles.warn}>{t("chat.meshDmSaveError")}</Text> : null}
-      <FlatList
-        data={rows}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => (
+    <ScreenChrome logoScale={0.77}>
+      <KeyboardAvoidingView
+        style={[styles.flex, androidComposerLift > 0 && { paddingBottom: androidComposerLift }]}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        keyboardVerticalOffset={8}
+      >
+        <View style={styles.headerRow}>
           <Pressable
-            onLongPress={() => {
-              Alert.alert(t("chat.meshDmDeleteMessage"), undefined, [
-                { text: t("chat.cancel"), style: "cancel" },
-                {
-                  text: t("chat.delete"),
-                  style: "destructive",
-                  onPress: () => {
-                    void (async () => {
-                      const paths = await deleteMeshDmMessage(peerIdHex, item.wire_id);
-                      for (const path of paths) await deleteMeshMediaFile(path);
-                      await reload();
-                    })();
-                  },
-                },
-              ]);
-            }}
-            style={styles.row}
+            onPress={() => navigation.goBack()}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t("common.back")}
           >
-            {renderBody(item)}
+            <Text style={styles.editLink}>{t("common.back")}</Text>
           </Pressable>
-        )}
-      />
-      {compressOffer ? (
-        <>
-          <Button onPress={() => void onCompress(compressOffer.path, compressOffer.name)}>
-            {t("chat.meshDmCompressResend")}
-          </Button>
-          <Button onPress={() => void discardOverCapTemp("cancel")}>{t("chat.cancel")}</Button>
-        </>
-      ) : null}
-      <TextField value={draft} onChangeText={setDraft} placeholder={t("chat.meshDmPlaceholder")} />
-      <View style={styles.actions}>
-        <Button onPress={() => void onSend()}>{t("chat.meshDmSend")}</Button>
-        <Button onPress={() => void onPickImage()}>{t("chat.meshDmPickImage")}</Button>
-        <Button onPress={() => void onPickFile()}>{t("chat.meshDmPickFile")}</Button>
-        <Button
-          onPress={() => {
-            if (!meshLockLatch.isUnlocked()) {
-              Alert.alert(t("chat.meshDmLocked"));
-              return;
-            }
-            void (async () => {
-              const path = lastImagePath ?? compressOffer?.path ?? null;
-              if (!path) return;
-              const name = compressOffer?.name ?? "image.jpg";
-              await onCompress(path, name);
-            })();
-          }}
-        >
-          {t("chat.meshDmCompress")}
-        </Button>
-        {payEligible && meshLockLatch.isUnlocked() ? (
-          <Button onPress={() => navigation.navigate("MeshDmAmount", { peerIdHex, mode: "request" })}>
-            {t("chat.meshDmRequest")}
-          </Button>
+          <View style={styles.headerMeta}>
+            <Text style={styles.headerName}>{peer?.nickname || peerIdHex}</Text>
+            <Text style={styles.headerSub}>
+              {badgeLabel} · {sessionLabel}
+              {peer?.npubHex ? ` · ${safeNpub(peer.npubHex)}` : ""}
+            </Text>
+          </View>
+          <Pressable
+            onPress={openOverflow}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t("chat.threadActionsA11y")}
+          >
+            <Text style={styles.overflow}>⋯</Text>
+          </Pressable>
+        </View>
+        {warning ? <Text style={styles.warn}>{t("chat.meshDmStorageWarning")}</Text> : null}
+        {saveError ? <Text style={styles.warn}>{t("chat.meshDmSaveError")}</Text> : null}
+        <FlatList
+          ref={listRef}
+          style={styles.thread}
+          data={rows}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.threadContent}
+          keyboardShouldPersistTaps="handled"
+          renderItem={({ item }) => renderBody(item)}
+        />
+        {compressOffer ? (
+          <View style={styles.retryBanner}>
+            <Button onPress={() => void onCompress(compressOffer.path, compressOffer.name)}>
+              {t("chat.meshDmCompressResend")}
+            </Button>
+            <Button variant="secondary" onPress={() => void discardOverCapTemp("cancel")}>
+              {t("chat.cancel")}
+            </Button>
+          </View>
         ) : null}
-        <Button
-          onPress={() => {
-            void (async () => {
-              await blockMeshPeer({ peerIdHex, nickname: peer?.nickname ?? null });
-              navigation.goBack();
-            })();
-          }}
-        >
-          {t("chat.meshDmBlock")}
-        </Button>
-        <Button
-          onPress={() => {
-            void (async () => {
-              const paths = await deleteMeshDmThread(peerIdHex);
-              for (const path of paths) await deleteMeshMediaFile(path);
-              navigation.goBack();
-            })();
-          }}
-        >
-          {t("chat.meshDmDeleteThread")}
-        </Button>
-      </View>
+        {payEligible && meshLockLatch.isUnlocked() ? (
+          <View style={styles.actionBar}>
+            <Button
+              variant="secondary"
+              style={styles.actionBtn}
+              textStyle={styles.actionBtnText}
+              onPress={() => navigation.navigate("MeshDmAmount", { peerIdHex, mode: "request" })}
+            >
+              {t("chat.meshDmRequest")}
+            </Button>
+          </View>
+        ) : null}
+        <View style={styles.composerRow}>
+          <Pressable
+            onPress={openAttach}
+            style={styles.attachBtn}
+            accessibilityRole="button"
+            accessibilityLabel={t("chat.meshDmAttach")}
+          >
+            <Text style={styles.attachText}>+</Text>
+          </Pressable>
+          <TextInput
+            value={draft}
+            onChangeText={setDraft}
+            placeholder={t("chat.meshDmPlaceholder")}
+            placeholderTextColor={colors.hint}
+            style={styles.composer}
+            multiline
+          />
+          <Pressable
+            style={[styles.sendDraft, !draft.trim() && styles.sendDraftDisabled]}
+            disabled={!draft.trim()}
+            onPress={() => void onSend()}
+            accessibilityRole="button"
+            accessibilityLabel={t("chat.sendMessageA11y")}
+          >
+            <Text style={styles.sendDraftText}>↑</Text>
+          </Pressable>
+        </View>
+      </KeyboardAvoidingView>
     </ScreenChrome>
   );
 }
@@ -572,16 +702,113 @@ function safeNpub(npubHex: string): string {
 }
 
 const styles = StyleSheet.create({
-  meta: { color: "#999999", fontFamily: fonts.regular, fontSize: 12, marginTop: 4 },
-  body: { color: "#f5f5f5", fontFamily: fonts.regular, fontSize: 15 },
-  warn: { color: "#f5c542", fontFamily: fonts.regular, fontSize: 13, marginTop: 8 },
-  row: {
-    marginTop: 8,
-    backgroundColor: "#141414",
-    borderColor: "#333333",
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
+  flex: { flex: 1 },
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginBottom: 12,
   },
-  actions: { gap: 8, marginTop: 8, marginBottom: 16 },
+  headerMeta: { flex: 1, minWidth: 0 },
+  headerName: {
+    fontFamily: "JetBrainsMono_700Bold",
+    fontSize: 16,
+    color: colors.fg,
+  },
+  headerSub: {
+    fontFamily: "JetBrainsMono_400Regular",
+    fontSize: 11,
+    color: colors.hint,
+    marginTop: 2,
+  },
+  editLink: {
+    fontFamily: "JetBrainsMono_400Regular",
+    fontSize: 12,
+    color: colors.caption,
+  },
+  overflow: {
+    fontFamily: "JetBrainsMono_700Bold",
+    fontSize: 22,
+    color: colors.fg,
+    paddingHorizontal: 4,
+  },
+  thread: { flex: 1 },
+  threadContent: {
+    paddingVertical: 8,
+    paddingBottom: 16,
+  },
+  warn: { color: "#f5c542", fontFamily: fonts.regular, fontSize: 13, marginBottom: 8 },
+  bubbleWrap: { marginVertical: 4, maxWidth: "88%" },
+  outWrap: { alignSelf: "flex-end" },
+  inWrap: { alignSelf: "flex-start" },
+  receipt: {
+    marginTop: 4,
+    fontFamily: fonts.regular,
+    fontSize: 10,
+    color: colors.hint,
+    textAlign: "right",
+  },
+  retryBanner: { gap: 8, marginBottom: 8 },
+  actionBar: {
+    flexDirection: "row",
+    gap: 10,
+    marginBottom: 10,
+  },
+  actionBtn: {
+    flex: 1,
+    marginTop: 0,
+    paddingVertical: 14,
+  },
+  actionBtnText: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    color: colors.fg,
+  },
+  composerRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 8,
+  },
+  attachBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  attachText: {
+    fontFamily: fonts.bold,
+    fontSize: 22,
+    color: colors.fg,
+  },
+  composer: {
+    flex: 1,
+    minHeight: 44,
+    maxHeight: 120,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    color: colors.fg,
+    fontFamily: "JetBrainsMono_400Regular",
+    fontSize: 13,
+    backgroundColor: "#111",
+  },
+  sendDraft: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: colors.fg,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sendDraftDisabled: { opacity: 0.35 },
+  sendDraftText: {
+    fontFamily: "JetBrainsMono_700Bold",
+    fontSize: 18,
+    color: colors.onPrimary,
+  },
 });

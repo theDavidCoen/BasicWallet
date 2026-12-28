@@ -24,6 +24,8 @@ import {
 } from "../mesh/meshRuntime";
 import { listMeshDmInbox, type MeshInboxRow } from "../mesh/meshDmStore";
 import { meshDmLastSaveError, subscribeMeshDm } from "../mesh/meshDmRuntime";
+import { meshPeerDisplayBadge } from "../mesh/meshPayGate";
+import { evaluateMeshBasicProof } from "./meshPayEligibility";
 import type { RootNav } from "../navigation/types";
 import { fonts } from "../theme/typography";
 
@@ -70,6 +72,7 @@ export function ChannelsMeshScreen() {
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [inbox, setInbox] = useState<MeshInboxRow[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [basicProofs, setBasicProofs] = useState<Record<string, boolean>>({});
 
   useEffect(() => () => {
     mountedRef.current = false;
@@ -98,6 +101,21 @@ export function ChannelsMeshScreen() {
       unsubDm();
     };
   }, [t]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const next: Record<string, boolean> = {};
+      for (const peer of snap.peers) {
+        const proof = await evaluateMeshBasicProof(peer.peerIdHex, peer.npubHex);
+        next[peer.peerIdHex] = proof.basicProof;
+      }
+      if (!cancelled) setBasicProofs(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [snap.peers]);
 
   useFocusEffect(
     useCallback(() => {
@@ -236,7 +254,17 @@ export function ChannelsMeshScreen() {
                   {t("chat.meshPeerIdLabel")} {peer.peerIdHex}
                 </Text>
                 <Text style={styles.peerMeta}>
-                  {peer.badge === "sonar" ? t("chat.meshBadgeSonar") : t("chat.meshBadgeBitchat")}
+                  {(() => {
+                    const badge = meshPeerDisplayBadge({
+                      basicProof: !!basicProofs[peer.peerIdHex],
+                      sonarVerified: peer.badge === "sonar" || !!peer.npubHex,
+                    });
+                    return badge === "basic"
+                      ? t("chat.meshBadgeBasic")
+                      : badge === "sonar"
+                        ? t("chat.meshBadgeSonar")
+                        : t("chat.meshBadgeBitchat");
+                  })()}
                 </Text>
                 {peer.npubHex ? (
                   <Text style={styles.peerMeta}>

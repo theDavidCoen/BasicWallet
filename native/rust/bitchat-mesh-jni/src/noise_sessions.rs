@@ -9,7 +9,10 @@ use bitchat_protocol::peer_id::peer_id_bytes;
 pub const SESSION_CAP: usize = 32;
 pub const HANDSHAKE_CAP: usize = 16;
 pub const HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
+pub const HANDSHAKE_RETRY_MS: u64 = 2_500;
 pub const SESSION_IDLE_EVICT_MS: u64 = 60_000;
+pub const QUEUED_PRIVATE_TEXT_CAP: usize = 32;
+pub const NO_SESSION_RESET_AFTER: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandshakePhase {
@@ -22,6 +25,8 @@ pub struct HandshakeSlot {
     pub handshake: NoiseHandshake,
     pub phase: HandshakePhase,
     pub started_ms: u64,
+    pub last_tx_ms: u64,
+    pub last_payload: Vec<u8>,
     pub initiator: bool,
 }
 

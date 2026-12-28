@@ -154,6 +154,7 @@
   "meshRadarEmpty": "Nenhum peer próximo ainda",
   "meshBadgeBitchat": "bitchat",
   "meshBadgeSonar": "Sonar",
+  "meshBadgeBasic": "Basic",
   "meshNpubLabel": "npub",
   "meshRoomTitle": "#bluetooth",
   "meshPublicNotice": "As mensagens em #bluetooth são públicas. Peers próximos podem lê-las.",
@@ -267,6 +268,9 @@
   "meshDmPickFile": "Arquivo",
   "meshDmFileCap": "Este arquivo e maior do que o enlace proximo atual permite.",
   "meshDmSaveError": "Nao foi possivel salvar esta mensagem proxima.",
+  "meshDmSessionUp": "Criptografado",
+  "meshDmSessionPending": "Conectando",
+  "meshDmAttach": "Anexar",
   "meshNotifyTitle": "Basic",
   "meshNotifyBody": "Nova mensagem proxima"
 }

@@ -672,6 +672,24 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun resetPeerSession(peerIdHex: String, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeResetPeerSession(peerIdHex), promise) ?: return@execute
+        val actions = obj.optJSONArray("actions")
+        if (actions != null) {
+          for (i in 0 until actions.length()) {
+            emitNativeAction(actions.getJSONObject(i))
+          }
+        }
+        promise.resolve(obj.optBoolean("ok"))
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
   fun dropSessions(promise: Promise) {
     executor.execute {
       try {

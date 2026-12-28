@@ -803,6 +803,20 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeDropSession
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeResetPeerSession(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
+        let actions = engine.reset_peer_session(peer);
+        Ok(actions_json(actions))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeProveCaps(
     mut env: JNIEnv,
     _class: JClass,

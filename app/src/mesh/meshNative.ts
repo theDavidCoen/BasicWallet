@@ -47,6 +47,7 @@ type NativeMesh = {
     maxBytes: number,
   ) => Promise<{ path: string; size: number; mime: string }>;
   dropSessions?: () => Promise<boolean>;
+  resetPeerSession?: (peerIdHex: string) => Promise<boolean>;
   canonicalizeMeshPath?: (
     path: string,
   ) => Promise<{ canonical: string; symlink: boolean; exists: boolean }>;

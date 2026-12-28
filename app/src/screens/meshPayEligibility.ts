@@ -9,11 +9,10 @@ import { meshPayEligible } from "../mesh/meshPayGate";
 import { meshDmSessionUp } from "../mesh/meshDmRuntime";
 import { readMeshBasicPeer, writeMeshBasicPeer } from "../mesh/meshDmStore";
 
-export async function evaluateMeshPayGate(
+export async function evaluateMeshBasicProof(
   peerIdHex: string,
   npubHex: string | null,
-): Promise<{ eligible: boolean; lookupThrew: boolean }> {
-  const sessionUp = meshDmSessionUp(peerIdHex);
+): Promise<{ basicProof: boolean; lookupThrew: boolean }> {
   const live = npubHex?.trim().toLowerCase() ?? "";
   let contactPinBasic = false;
   let lookupThrew = false;
@@ -47,20 +46,32 @@ export async function evaluateMeshPayGate(
       storedProofMatchesLiveNpub = false;
     }
   }
-  const eligible = meshPayEligible({
-    sessionUp,
-    npubHex: live || null,
-    contactPinBasic,
-    kind0Basic,
-    storedProofMatchesLiveNpub,
-    contactLookupThrew: lookupThrew,
-  });
-  if (eligible && (contactPinBasic || kind0Basic)) {
+  const contactProof = lookupThrew ? false : contactPinBasic;
+  const basicProof = contactProof || kind0Basic || storedProofMatchesLiveNpub;
+  if (basicProof && (contactPinBasic || kind0Basic) && /^[0-9a-f]{64}$/.test(live)) {
     try {
       await writeMeshBasicPeer(peerIdHex, live, contactPinBasic ? "contact_pin" : "kind0");
     } catch {
-      /* proof row is advisory; gate already passed */
+      /* proof row is advisory */
     }
   }
-  return { eligible, lookupThrew };
+  return { basicProof, lookupThrew };
+}
+
+export async function evaluateMeshPayGate(
+  peerIdHex: string,
+  npubHex: string | null,
+): Promise<{ eligible: boolean; lookupThrew: boolean }> {
+  const sessionUp = meshDmSessionUp(peerIdHex);
+  const live = npubHex?.trim().toLowerCase() ?? "";
+  const proof = await evaluateMeshBasicProof(peerIdHex, npubHex);
+  const eligible = meshPayEligible({
+    sessionUp,
+    npubHex: live || null,
+    contactPinBasic: proof.basicProof,
+    kind0Basic: false,
+    storedProofMatchesLiveNpub: false,
+    contactLookupThrew: proof.lookupThrew && !proof.basicProof,
+  });
+  return { eligible, lookupThrew: proof.lookupThrew };
 }

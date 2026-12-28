@@ -2,11 +2,13 @@ package app.basic.wallet
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import java.util.ArrayDeque
 
 /**
  * One in-flight GATT write or notify per link. Queue cap 256.
  * Fragment trains use write-with-response and must complete well under 30 s.
+ * A single failed write retries that item, then drops only that item.
  */
 class BitchatMeshTxQueue(
   private val startWrite: (linkId: String, frame: ByteArray, fragment: Boolean) -> Boolean,
@@ -16,6 +18,7 @@ class BitchatMeshTxQueue(
     val frame: ByteArray,
     val transferId: String?,
     val fragment: Boolean,
+    var attempts: Int = 0,
   )
 
   private val queues = HashMap<String, ArrayDeque<Item>>()
@@ -39,12 +42,12 @@ class BitchatMeshTxQueue(
   fun onComplete(linkId: String, success: Boolean) {
     cancelTimeout(linkId)
     val q = queues[linkId]
-    val current = if (inFlight.remove(linkId)) q?.pollFirst() else null
+    val current = if (inFlight.remove(linkId)) q?.peekFirst() else null
     if (!success) {
-      onFail(current?.transferId)
-      q?.clear()
+      retryOrDrop(linkId, current)
       return
     }
+    q?.pollFirst()
     pump(linkId)
   }
 
@@ -69,23 +72,40 @@ class BitchatMeshTxQueue(
     val started = startWrite(linkId, next.frame, next.fragment)
     if (!started) {
       inFlight.remove(linkId)
-      q.pollFirst()
-      onFail(next.transferId)
-      q.clear()
+      retryOrDrop(linkId, next)
       return
     }
     val timeout = Runnable {
       synchronized(this) {
         if (inFlight.contains(linkId)) {
           inFlight.remove(linkId)
-          val failed = queues[linkId]?.pollFirst()
-          onFail(failed?.transferId)
-          queues[linkId]?.clear()
+          retryOrDrop(linkId, queues[linkId]?.peekFirst())
         }
       }
     }
     timeouts[linkId] = timeout
     main.postDelayed(timeout, 2_000)
+  }
+
+  @Synchronized
+  private fun retryOrDrop(linkId: String, current: Item?) {
+    val q = queues[linkId] ?: return
+    if (current == null) {
+      pump(linkId)
+      return
+    }
+    current.attempts += 1
+    if (current.attempts < 3) {
+      Log.d("BitchatMesh", "tx retry link attempt=${current.attempts}")
+      main.postDelayed({
+        synchronized(this) { pump(linkId) }
+      }, 80)
+      return
+    }
+    q.pollFirst()
+    onFail(current.transferId)
+    Log.d("BitchatMesh", "tx drop after retry")
+    pump(linkId)
   }
 
   private fun cancelTimeout(linkId: String) {

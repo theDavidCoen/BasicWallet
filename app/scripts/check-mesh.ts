@@ -691,6 +691,10 @@ async function main() {
     "meshRadarEmpty",
     "meshBadgeBitchat",
     "meshBadgeSonar",
+    "meshBadgeBasic",
+    "meshDmSessionUp",
+    "meshDmSessionPending",
+    "meshDmAttach",
     "meshNpubLabel",
     "meshRoomTitle",
     "meshPublicNotice",
@@ -1508,6 +1512,71 @@ async function main() {
   );
   const threadSrc = read("app/src/screens/MeshDmThreadScreen.tsx");
   assert("consent cancel fails the native transfer", threadSrc.includes("cancelPlaintextFile"));
+  const flushSrc = read("app/src/mesh/meshDmRuntime.ts");
+  const storeSrc = read("app/src/mesh/meshDmStore.ts");
+  assert(
+    "flushPendingMeshDm retries undelivered sent DMs until a receipt or retries exhaust",
+    flushSrc.includes("listRetryableOutboundMeshDm") &&
+      flushSrc.includes("MESH_DM_RETRY_MAX") &&
+      flushSrc.includes("delivered") &&
+      !flushSrc.includes('if (row.status === "sent") continue'),
+  );
+  assert(
+    "retryable outbound mesh DMs include sent rows without a delivered receipt",
+    storeSrc.includes("listRetryableOutboundMeshDm") && storeSrc.includes("mesh_dm_receipt"),
+  );
+  const { meshPeerDisplayBadge } = await import("../src/mesh/meshPayGate");
+  assert(
+    "Basic proof labels the peer Basic even after a verified sonar announce",
+    meshPeerDisplayBadge({ basicProof: true, sonarVerified: true }) === "basic",
+  );
+  assert(
+    "verified sonar announce without Basic proof stays Sonar",
+    meshPeerDisplayBadge({ basicProof: false, sonarVerified: true }) === "sonar",
+  );
+  assert(
+    "peer without Basic proof or sonar announce stays bitchat",
+    meshPeerDisplayBadge({ basicProof: false, sonarVerified: false }) === "bitchat",
+  );
+  assert(
+    "Mesh DM thread labels Basic from proof rather than raw sonar badge",
+    threadSrc.includes("meshPeerDisplayBadge") &&
+      threadSrc.includes("meshBadgeBasic") &&
+      !threadSrc.includes('peer?.badge === "sonar" ? t("chat.meshBadgeSonar")'),
+  );
+  assert(
+    "Mesh DM thread matches ChatThread keyboard, bubbles, overflow, and composer",
+    threadSrc.includes("KeyboardAvoidingView") &&
+      threadSrc.includes("androidComposerLift") &&
+      threadSrc.includes("styles.thread") &&
+      threadSrc.includes("flex: 1") &&
+      threadSrc.includes("composerRow") &&
+      threadSrc.includes("sendDraft") &&
+      threadSrc.includes("threadActions") &&
+      threadSrc.includes("actionBar") &&
+      threadSrc.includes("payEligible && meshLockLatch.isUnlocked()") &&
+      !threadSrc.includes("<Button onPress={() => void onSend()}") &&
+      !threadSrc.includes("<Button onPress={() => void onPickImage()}") &&
+      !threadSrc.includes("{t(\"chat.meshDmCompress\")}"),
+  );
+  const radioKt = read("app/native/bitchat-mesh/BitchatMeshRadio.kt");
+  const gattKt = read("app/native/bitchat-mesh/BitchatMeshGattServer.kt");
+  const txKt = read("app/native/bitchat-mesh/BitchatMeshTxQueue.kt");
+  assert(
+    "mesh radio logs BLE link and packet diagnostics without payloads",
+    radioKt.includes('Log.d("BitchatMesh"') &&
+      gattKt.includes('Log.d("BitchatMesh"') &&
+      radioKt.includes("0x10") &&
+      radioKt.includes("0x11"),
+  );
+  assert(
+    "peripheral TX waits for CCCD subscribe before notify",
+    radioKt.includes("subscribed") && gattKt.includes("onSubscribed"),
+  );
+  assert(
+    "TX queue does not wipe the whole link on a single failure",
+    !txKt.includes("q.clear()") && txKt.includes("retry"),
+  );
   const cancelJni = read("native/rust/bitchat-mesh-jni/src/lib.rs");
   const cancelFn = cancelJni.slice(
     cancelJni.indexOf("nativeCancelLegacyFile"),

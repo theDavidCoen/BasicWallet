@@ -48,6 +48,7 @@ object BitchatMeshNative {
     plaintextConsent: Boolean,
   ): String
   @JvmStatic external fun nativeDropSessions(): String
+  @JvmStatic external fun nativeResetPeerSession(peerIdHex: String): String
   @JvmStatic external fun nativeProveCaps(peerIdHex: String): String
   @JvmStatic external fun nativeConfirmLegacyFile(transferId: String): String
   @JvmStatic external fun nativeCancelLegacyFile(transferId: String): String

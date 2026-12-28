@@ -20,3 +20,12 @@ export function meshPayEligible(input: MeshPayGateInput): boolean {
 export function meshBasicPeerSourceAllowed(source: string): boolean {
   return source === "kind0" || source === "contact_pin";
 }
+
+export function meshPeerDisplayBadge(input: {
+  basicProof: boolean;
+  sonarVerified: boolean;
+}): "basic" | "sonar" | "bitchat" {
+  if (input.basicProof) return "basic";
+  if (input.sonarVerified) return "sonar";
+  return "bitchat";
+}

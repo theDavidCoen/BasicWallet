@@ -77,6 +77,30 @@ fn assert_glare_roles(
 }
 
 #[test]
+fn handshake_m1_is_resent_while_pending() {
+    let (mut a, mut b) = pair();
+    announce_pair(&mut a, &mut b, NOW);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    let first = a.take_tx_frames();
+    assert!(first.iter().any(|frame| frame.get(1) == Some(&0x10)));
+    let early = a.tick(NOW + 1_000);
+    assert!(
+        tx_frames(&early)
+            .iter()
+            .all(|frame| frame.get(1) != Some(&0x10)),
+        "m1 must not be resent before the retry interval"
+    );
+    let retry = a.tick(NOW + 2_500);
+    assert!(a.handshake_pending(peer_id_of(&b)));
+    assert!(
+        tx_frames(&retry)
+            .iter()
+            .any(|frame| frame.get(1) == Some(&0x10)),
+        "pending handshake must resend m1 at a bounded interval"
+    );
+}
+
+#[test]
 fn handshake_timeout_drops_incomplete_state() {
     let (mut a, mut b) = pair();
     announce_pair(&mut a, &mut b, NOW);

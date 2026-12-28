@@ -242,6 +242,23 @@ export async function listPendingOutboundMeshDm(): Promise<MeshDmMessage[]> {
   );
 }
 
+export async function listRetryableOutboundMeshDm(): Promise<MeshDmMessage[]> {
+  const db = await openMeshDatabase();
+  return db.getAllSync<MeshDmMessage>(
+    `SELECT m.* FROM mesh_dm_message m
+     WHERE m.direction = 'out'
+       AND m.kind IN ('text', 'pay', 'file')
+       AND m.status IN ('pending', 'sent')
+       AND NOT EXISTS (
+         SELECT 1 FROM mesh_dm_receipt r
+         WHERE r.peer_id_hex = m.peer_id_hex
+           AND r.message_id = m.wire_id
+           AND r.kind = 'delivered'
+       )
+     ORDER BY m.timestamp_ms ASC`,
+  );
+}
+
 export async function markOutboundMeshDmPending(): Promise<void> {
   const db = await openMeshDatabase();
   db.runSync(

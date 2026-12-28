@@ -154,6 +154,7 @@
   "meshRadarEmpty": "No nearby peers yet",
   "meshBadgeBitchat": "bitchat",
   "meshBadgeSonar": "Sonar",
+  "meshBadgeBasic": "Basic",
   "meshNpubLabel": "npub",
   "meshRoomTitle": "#bluetooth",
   "meshPublicNotice": "Messages in #bluetooth are public. Nearby peers can read them.",
@@ -267,6 +268,9 @@
   "meshDmPickFile": "File",
   "meshDmFileCap": "This file is larger than the current nearby link allows.",
   "meshDmSaveError": "Could not save this nearby message.",
+  "meshDmSessionUp": "Encrypted",
+  "meshDmSessionPending": "Connecting",
+  "meshDmAttach": "Attach",
   "meshNotifyTitle": "Basic",
   "meshNotifyBody": "New nearby message"
 }

@@ -15,7 +15,7 @@ import {
   insertMeshMedia,
   listMeshDmMessages,
   listMeshNpubLinks,
-  listPendingOutboundMeshDm,
+  listRetryableOutboundMeshDm,
   markOutboundMeshDmPending,
   readMeshMedia,
   meshDmBaseId,
@@ -29,6 +29,8 @@ type DmListener = () => void;
 
 const listeners = new Set<DmListener>();
 const sessionUp = new Map<string, boolean>();
+const dmRetry = new Map<string, { attempts: number; nextAt: number }>();
+export const MESH_DM_RETRY_MAX = 6;
 let started = false;
 let focusedPeerId: string | null = null;
 let openHandler: ((peerIdHex: string) => void) | null = null;
@@ -279,15 +281,20 @@ async function handleInboundFile(ev: {
   notify();
 }
 
+function retryBackoffMs(attempts: number): number {
+  return Math.min(16_000, 2_000 * 2 ** Math.min(attempts, 3));
+}
+
 export async function flushPendingMeshDm(livePeerIds: readonly string[]): Promise<void> {
   const live = new Set(livePeerIds.map((id) => id.toLowerCase()));
-  const pending = await listPendingOutboundMeshDm();
+  const pending = await listRetryableOutboundMeshDm();
   const mod = meshNativeModule();
   if (!mod?.sendPrivateText && !mod?.sendPrivateFile) return;
+  const now = Date.now();
   for (const row of pending) {
     if (!live.has(row.peer_id_hex)) continue;
-    if (row.status === "sent") continue;
     if (row.kind === "file") {
+      if (row.status !== "pending") continue;
       if (!mod?.sendPrivateFile) continue;
       const media = await readMeshMedia(row.peer_id_hex, row.wire_id);
       if (!media) continue;
@@ -309,6 +316,25 @@ export async function flushPendingMeshDm(livePeerIds: readonly string[]): Promis
     }
     if (row.kind !== "text" && row.kind !== "pay") continue;
     if (!mod?.sendPrivateText) continue;
+    if (row.status === "sent") {
+      const state = dmRetry.get(row.id) ?? { attempts: 0, nextAt: 0 };
+      if (state.attempts >= MESH_DM_RETRY_MAX) {
+        await updateMeshDmMessage(row.id, { status: "failed" });
+        dmRetry.delete(row.id);
+        try {
+          await mod.resetPeerSession?.(row.peer_id_hex);
+        } catch {
+          /* session reset is best effort after retries exhaust */
+        }
+        sessionUp.set(row.peer_id_hex, false);
+        continue;
+      }
+      if (now < state.nextAt) continue;
+      dmRetry.set(row.id, {
+        attempts: state.attempts + 1,
+        nextAt: now + retryBackoffMs(state.attempts + 1),
+      });
+    }
     try {
       const result = await mod.sendPrivateText(row.peer_id_hex, row.wire_id, row.body ?? "");
       await updateMeshDmMessage(row.id, { status: result.status === "sent" ? "sent" : "pending" });
@@ -355,13 +381,21 @@ export function startMeshDmRuntime(): void {
   }) => {
     const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
     if (!meshPeerIdOk(peer) || !ev.messageId || !meshMessageIdOk(ev.messageId) || !ev.kind) return;
-    void insertMeshDmReceipt(peer, ev.messageId, ev.kind, Date.now()).then(notify);
+    void insertMeshDmReceipt(peer, ev.messageId, ev.kind, Date.now()).then(() => {
+      if (ev.kind === "delivered" || ev.kind === "read") {
+        dmRetry.delete(`${peer}:${ev.messageId}`);
+      }
+      notify();
+    });
   });
   emitter.addListener("BasicBitchatMesh_onSession", (ev: { peerIdHex?: string; up?: boolean; type?: string }) => {
     const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
     if (!meshPeerIdOk(peer)) return;
     if (ev.type === "handshakeDrop" || ev.up !== true) sessionUp.set(peer, false);
-    else sessionUp.set(peer, true);
+    else {
+      sessionUp.set(peer, true);
+      void flushPendingMeshDm([peer]);
+    }
     notify();
   });
   emitter.addListener("BasicBitchatMesh_onTransfer", (ev: {

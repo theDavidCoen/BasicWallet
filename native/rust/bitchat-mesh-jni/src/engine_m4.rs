@@ -30,8 +30,19 @@ impl Engine {
         }
     }
 
+    pub fn reset_peer_session(&mut self, peer: [u8; 8]) -> Vec<Action> {
+        self.drop_peer_session(&peer, "reset");
+        self.no_session_drops.remove(&peer);
+        vec![Action::Session {
+            peer_id_hex: hex::encode(peer),
+            up: false,
+        }]
+    }
+
     pub fn drop_sessions(&mut self) -> Vec<Action> {
         self.noise.drop_all();
+        self.queued_private_text.clear();
+        self.no_session_drops.clear();
         let ids: Vec<String> = self.transfers.keys().cloned().collect();
         let mut actions = Vec::new();
         for id in ids {
@@ -170,8 +181,54 @@ impl Engine {
             self.encrypt_and_queue_texts(peer, message_id, text, now_ms)?;
             return Ok("sent");
         }
+        self.queue_private_text(peer, message_id, text)?;
         self.begin_initiator_handshake(peer, now_ms)?;
         Ok("pending")
+    }
+
+    fn queue_private_text(
+        &mut self,
+        peer: [u8; 8],
+        message_id: &str,
+        text: &str,
+    ) -> EngineResult<()> {
+        if self
+            .queued_private_text
+            .iter()
+            .any(|row| row.peer == peer && row.message_id == message_id)
+        {
+            return Ok(());
+        }
+        if self.queued_private_text.len() >= QUEUED_PRIVATE_TEXT_CAP {
+            return Err(EngineError::busy());
+        }
+        self.queued_private_text.push(QueuedPrivateText {
+            peer,
+            message_id: message_id.to_string(),
+            text: text.to_string(),
+        });
+        Ok(())
+    }
+
+    fn flush_queued_private_text(&mut self, peer: [u8; 8], now_ms: u64) {
+        if !self.noise.sessions.contains_key(&peer) {
+            return;
+        }
+        let mut rest = Vec::new();
+        let queued = std::mem::take(&mut self.queued_private_text);
+        for row in queued {
+            if row.peer != peer {
+                rest.push(row);
+                continue;
+            }
+            if self
+                .encrypt_and_queue_texts(peer, &row.message_id, &row.text, now_ms)
+                .is_err()
+            {
+                rest.push(row);
+            }
+        }
+        self.queued_private_text = rest;
     }
 
     pub fn send_delivered(
@@ -277,8 +334,39 @@ impl Engine {
                 reason: "handshake timeout".into(),
             });
         }
+        self.resend_pending_handshakes(now_ms);
+        let ready: Vec<[u8; 8]> = self.noise.sessions.keys().copied().collect();
+        for peer in ready {
+            self.flush_queued_private_text(peer, now_ms);
+        }
         self.advance_pending_files(now_ms);
         actions
+    }
+
+    fn resend_pending_handshakes(&mut self, now_ms: u64) {
+        let due: Vec<([u8; 8], Vec<u8>)> = self
+            .noise
+            .handshakes
+            .iter()
+            .filter(|(_, slot)| {
+                matches!(
+                    slot.phase,
+                    HandshakePhase::SentM1 | HandshakePhase::SentM2
+                ) && now_ms.saturating_sub(slot.last_tx_ms) >= HANDSHAKE_RETRY_MS
+                    && !slot.last_payload.is_empty()
+            })
+            .map(|(peer, slot)| (*peer, slot.last_payload.clone()))
+            .collect();
+        for (peer, payload) in due {
+            if let Ok(frame) = self.encode_handshake_frame(peer, payload, now_ms) {
+                if let Ok(frames) = self.prepare_tx_frames(frame, now_ms) {
+                    self.queue_tx_frames(frames, None);
+                }
+            }
+            if let Some(slot) = self.noise.handshakes.get_mut(&peer) {
+                slot.last_tx_ms = now_ms;
+            }
+        }
     }
 
     fn apply_handshake(&mut self, packet: &Packet, now_ms: u64) -> Vec<Action> {
@@ -321,9 +409,9 @@ impl Engine {
             }
             Some(HandshakePhase::ReceivedM1) => Vec::new(),
             Some(HandshakePhase::SentM2) => {
-                // Duplicate m1 while waiting for m3 is ignored.
+                // Duplicate m1 while waiting for m3: retransmit m2 in case it was lost.
                 if packet.payload.len() == 32 {
-                    Vec::new()
+                    self.retransmit_handshake_payload(peer, now_ms)
                 } else {
                     self.continue_handshake(peer, &packet.payload, now_ms)
                 }
@@ -342,9 +430,7 @@ impl Engine {
             }];
         }
         if !self.noise.sessions.contains_key(&peer) {
-            return vec![Action::Drop {
-                reason: "no session".into(),
-            }];
+            return self.recover_missing_session(peer);
         }
         let plain = {
             let session = self.noise.sessions.get_mut(&peer).unwrap();
@@ -396,6 +482,49 @@ impl Engine {
 
     fn drop_peer_session(&mut self, peer: &[u8; 8], _reason: &str) {
         self.noise.drop_peer(peer);
+        self.no_session_drops.remove(peer);
+    }
+
+    fn recover_missing_session(&mut self, peer: [u8; 8]) -> Vec<Action> {
+        let count = self.no_session_drops.entry(peer).or_insert(0);
+        *count = count.saturating_add(1);
+        let mut actions = vec![Action::Drop {
+            reason: "no session".into(),
+        }];
+        if *count >= NO_SESSION_RESET_AFTER {
+            self.noise.handshakes.remove(&peer);
+            self.noise.sessions.remove(&peer);
+            self.noise.proven.remove(&peer);
+            self.no_session_drops.remove(&peer);
+            actions.push(Action::Session {
+                peer_id_hex: hex::encode(peer),
+                up: false,
+            });
+        }
+        actions
+    }
+
+    fn retransmit_handshake_payload(&mut self, peer: [u8; 8], now_ms: u64) -> Vec<Action> {
+        let Some(payload) = self
+            .noise
+            .handshakes
+            .get(&peer)
+            .map(|slot| slot.last_payload.clone())
+        else {
+            return Vec::new();
+        };
+        if payload.is_empty() {
+            return Vec::new();
+        }
+        if let Ok(frame) = self.encode_handshake_frame(peer, payload, now_ms) {
+            if let Ok(frames) = self.prepare_tx_frames(frame, now_ms) {
+                self.queue_tx_frames(frames, None);
+            }
+        }
+        if let Some(slot) = self.noise.handshakes.get_mut(&peer) {
+            slot.last_tx_ms = now_ms;
+        }
+        Vec::new()
     }
 
     fn begin_initiator_handshake(&mut self, peer: [u8; 8], now_ms: u64) -> EngineResult<()> {
@@ -422,6 +551,8 @@ impl Engine {
                 handshake: hs,
                 phase: HandshakePhase::SentM1,
                 started_ms: now_ms,
+                last_tx_ms: now_ms,
+                last_payload: m1.clone(),
                 initiator: true,
             },
         );
@@ -471,6 +602,8 @@ impl Engine {
                 handshake: hs,
                 phase: HandshakePhase::SentM2,
                 started_ms: now_ms,
+                last_tx_ms: now_ms,
+                last_payload: m2.clone(),
                 initiator: false,
             },
         );
@@ -572,6 +705,8 @@ impl Engine {
             },
         );
         let _ = self.send_local_peer_state(peer, now_ms);
+        self.no_session_drops.remove(&peer);
+        self.flush_queued_private_text(peer, now_ms);
         self.advance_pending_files(now_ms);
         vec![Action::Session {
             peer_id_hex: hex::encode(peer),
