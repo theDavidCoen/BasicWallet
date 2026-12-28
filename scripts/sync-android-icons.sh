@@ -13,8 +13,9 @@ ICON="$ASSETS/icon.png"
 FG="$ASSETS/android-icon-foreground.png"
 BG="$ASSETS/android-icon-background.png"
 MONO="$ASSETS/android-icon-monochrome.png"
+NOTIF="$ASSETS/notification-icon.png"
 
-for f in "$ICON" "$FG" "$BG" "$MONO"; do
+for f in "$ICON" "$FG" "$BG" "$MONO" "$NOTIF"; do
   [[ -f "$f" ]] || { echo "missing $f" >&2; exit 1; }
 done
 [[ -d "$RES" ]] || { echo "missing $RES — run expo prebuild first" >&2; exit 1; }
@@ -51,6 +52,21 @@ for dens in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
   cp -a "$src" "$RES/drawable-$dens/splashscreen_logo.png"
 done
 echo "synced splash logos from app/assets/android-splash → drawable-*/splashscreen_logo.png"
+
+# ---- Notification small icon (status bar) ----
+sync_notif() {
+  local dens="$1" px="$2"
+  local dir="$RES/drawable-$dens"
+  mkdir -p "$dir"
+  magick "$NOTIF" -resize "${px}x${px}" "PNG32:$dir/notification_icon.png"
+}
+
+sync_notif mdpi 24
+sync_notif hdpi 36
+sync_notif xhdpi 48
+sync_notif xxhdpi 72
+sync_notif xxxhdpi 96
+echo "synced notification icons from app/assets/notification-icon.png → drawable-*/notification_icon.png"
 
 COLORS="$RES/values/colors.xml"
 STYLES="$RES/values/styles.xml"
