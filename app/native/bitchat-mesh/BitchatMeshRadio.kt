@@ -339,7 +339,6 @@ class BitchatMeshRadio(
         advertiser?.isAdvertising() != true
     onMesh {
       clearPeripheralNotifyDrain()
-      peripheralPendingOsDisconnects.clear()
     }
     emitStatus()
     return ok
@@ -421,16 +420,14 @@ class BitchatMeshRadio(
   }
 
   private fun sweepVerifiedDownLinks() {
-    prunePendingOsDisconnects()
     val down =
       links.values
         .filter { link -> link.closing && !linkStillConnected(link) }
         .toList()
-    if (down.isEmpty()) return
     onMesh {
+      prunePendingOsDisconnects()
       for (link in down) {
-        dropLink(link, expectOsDisconnect = false)
-        if (!link.central) peripheralPendingOsDisconnects.remove(link.device.address)
+        dropLink(link)
       }
     }
   }
@@ -576,16 +573,19 @@ class BitchatMeshRadio(
 
   private fun onPeripheralConnected(device: BluetoothDevice) {
     if (!running || paused) {
-      gattServer?.cancelConnection(device)
+      cancelPeripheralConnection(device)
       return
     }
     val id = "p:${device.address}"
     if (links.containsKey(id) || links.containsKey("c:${device.address}")) {
-      gattServer?.cancelConnection(device)
+      try {
+        gattServer?.cancelConnection(device)
+      } catch (_: Exception) {
+      }
       return
     }
     if (!reserveSlot()) {
-      gattServer?.cancelConnection(device)
+      cancelPeripheralConnection(device)
       return
     }
     val hintMatch =
@@ -593,7 +593,7 @@ class BitchatMeshRadio(
         existing.central && existing.device.address == device.address
       }
     if (hintMatch != null) {
-      gattServer?.cancelConnection(device)
+      cancelPeripheralConnection(device)
       releaseSlot()
       return
     }
@@ -798,11 +798,8 @@ class BitchatMeshRadio(
   private fun releaseUnsubscribedPeripheral(link: MeshLink) {
     if (link.central || link.subscribed) return
     if (links[link.id] !== link) return
-    try {
-      gattServer?.cancelConnection(link.device)
-    } catch (_: Exception) {
-    }
-    dropLink(link, expectOsDisconnect = true)
+    cancelPeripheralConnection(link.device)
+    dropLink(link)
   }
 
   @SuppressLint("MissingPermission")
@@ -816,9 +813,9 @@ class BitchatMeshRadio(
       } catch (_: Exception) {
       }
     } else {
-      gattServer?.cancelConnection(link.device)
+      cancelPeripheralConnection(link.device)
     }
-    dropLink(link, expectOsDisconnect = !link.central && linkStillConnected(link))
+    dropLink(link)
     if (!link.central) onPeripheralNotifyDisconnected(link.device.address)
   }
 
@@ -836,9 +833,6 @@ class BitchatMeshRadio(
     txQueue.clearLink(linkId)
     val link = links.remove(linkId) ?: return
     if (!link.central) {
-      if (!fromOsDisconnect && expectOsDisconnect) {
-        enqueuePendingOsDisconnect(link.device.address)
-      }
       beginPeripheralNotifyDrain(link)
     }
     Log.d("BitchatMesh", if (link.central) "central disconnect" else "peripheral disconnect")
@@ -853,6 +847,15 @@ class BitchatMeshRadio(
     } catch (_: Exception) {
     }
     emitStatus()
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun cancelPeripheralConnection(device: BluetoothDevice) {
+    try {
+      gattServer?.cancelConnection(device)
+    } catch (_: Exception) {
+    }
+    enqueuePendingOsDisconnect(device.address)
   }
 
   private fun prunePendingOsDisconnects(nowMs: Long = System.currentTimeMillis()) {
@@ -933,7 +936,7 @@ class BitchatMeshRadio(
         } catch (_: Exception) {
         }
       } else {
-        gattServer?.cancelConnection(link.device)
+        cancelPeripheralConnection(link.device)
       }
     }
   }
@@ -947,8 +950,13 @@ class BitchatMeshRadio(
           link.gatt?.close()
         } catch (_: Exception) {
         }
+      } else if (link.closing) {
+        try {
+          gattServer?.cancelConnection(link.device)
+        } catch (_: Exception) {
+        }
       } else {
-        gattServer?.cancelConnection(link.device)
+        cancelPeripheralConnection(link.device)
       }
       if (!linkStillConnected(link)) {
         dropLink(link)

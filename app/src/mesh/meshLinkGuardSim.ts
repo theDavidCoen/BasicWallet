@@ -62,6 +62,10 @@ export class MeshLinkGuardSim {
     }
   }
 
+  cancelPeripheralConnection(address: string): void {
+    this.enqueuePendingOsDisconnect(address);
+  }
+
   onOsPeripheralDisconnected(address: string): void {
     this.prunePendingOsDisconnects();
     if (this.consumePendingOsDisconnect(address)) return;
@@ -104,19 +108,17 @@ export class MeshLinkGuardSim {
   releaseUnsubscribedPeripheral(link: MeshSimLink): void {
     if (link.central || link.subscribed) return;
     if (this.links.get(link.id) !== link) return;
-    this.dropLinkInstance(link, false, true);
+    this.cancelPeripheralConnection(link.id.slice(2));
+    this.dropLinkInstance(link, false, false);
   }
 
   sweepVerifiedDownLinks(link: MeshSimLink): void {
     this.prunePendingOsDisconnects();
     this.dropLinkInstance(link, false, false);
-    if (!link.central && link.id.startsWith("p:")) {
-      this.pendingOsDisconnects.delete(link.id.slice(2));
-    }
   }
 
   pauseForPair(): void {
-    this.pendingOsDisconnects.clear();
+    this.prunePendingOsDisconnects();
   }
 
   queueTxTimeout(link: MeshSimLink): void {
@@ -126,7 +128,9 @@ export class MeshLinkGuardSim {
   fireQueuedTxTimeout(): void {
     const token = this.queuedTimeout;
     this.queuedTimeout = null;
-    if (token) this.dropLinkInstance(token, false, !token.central);
+    if (!token) return;
+    if (!token.central) this.cancelPeripheralConnection(token.id.slice(2));
+    this.dropLinkInstance(token, false, false);
   }
 
   private prunePendingOsDisconnects(): void {
