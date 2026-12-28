@@ -1525,10 +1525,76 @@ async function main() {
     "retryable outbound mesh DMs include sent rows without a delivered receipt",
     storeSrc.includes("listRetryableOutboundMeshDm") && storeSrc.includes("mesh_dm_receipt"),
   );
-  const { meshPeerDisplayBadge } = await import("../src/mesh/meshPayGate");
+  const meshPayGate = await import("../src/mesh/meshPayGate");
+  const { meshPeerDisplayBadge } = meshPayGate;
+  const meshBasicProofSkipKind0Fetch = meshPayGate.meshBasicProofSkipKind0Fetch;
   assert(
     "Basic proof labels the peer Basic even after a verified sonar announce",
     meshPeerDisplayBadge({ basicProof: true, sonarVerified: true }) === "basic",
+  );
+  assert(
+    "contact pin skips kind 0 relay fetch",
+    typeof meshBasicProofSkipKind0Fetch === "function" &&
+      meshBasicProofSkipKind0Fetch({
+        contactPinBasic: true,
+        storedProofMatchesLiveNpub: false,
+        kind0NegativeCacheFresh: false,
+      }),
+  );
+  assert(
+    "stored Basic proof skips kind 0 relay fetch",
+    typeof meshBasicProofSkipKind0Fetch === "function" &&
+      meshBasicProofSkipKind0Fetch({
+        contactPinBasic: false,
+        storedProofMatchesLiveNpub: true,
+        kind0NegativeCacheFresh: false,
+      }),
+  );
+  assert(
+    "fresh kind 0 negative cache skips relay fetch",
+    typeof meshBasicProofSkipKind0Fetch === "function" &&
+      meshBasicProofSkipKind0Fetch({
+        contactPinBasic: false,
+        storedProofMatchesLiveNpub: false,
+        kind0NegativeCacheFresh: true,
+      }),
+  );
+  assert(
+    "kind 0 fetch still runs when no local proof or negative cache exists",
+    typeof meshBasicProofSkipKind0Fetch === "function" &&
+      !meshBasicProofSkipKind0Fetch({
+        contactPinBasic: false,
+        storedProofMatchesLiveNpub: false,
+        kind0NegativeCacheFresh: false,
+      }),
+  );
+  const proofSrc = read("app/src/screens/meshPayEligibility.ts");
+  const proofFn = proofSrc.slice(
+    proofSrc.indexOf("export async function evaluateMeshBasicProof"),
+    proofSrc.indexOf("export async function evaluateMeshPayGate"),
+  );
+  const contactPinAt = proofFn.indexOf('peerFormat === "basic_json"');
+  const storedProofAt = proofFn.indexOf("readMeshBasicPeer");
+  const negativeCacheAt = proofFn.indexOf("hasFreshKind0NegativeCache");
+  const kind0FetchAt = proofFn.indexOf("fetchVerifiedKind0BasicMarker");
+  assert(
+    "evaluateMeshBasicProof short-circuits on basic_json and stored proof before kind 0 fetch",
+    contactPinAt >= 0 &&
+      storedProofAt >= 0 &&
+      kind0FetchAt >= 0 &&
+      contactPinAt < kind0FetchAt &&
+      storedProofAt < kind0FetchAt,
+  );
+  assert(
+    "evaluateMeshBasicProof checks kind 0 negative cache before any relay query",
+    negativeCacheAt >= 0 && kind0FetchAt >= 0 && negativeCacheAt < kind0FetchAt,
+  );
+  const channelsSrc = read("app/src/screens/ChannelsMeshScreen.tsx");
+  assert(
+    "ChannelsMeshScreen does not refetch Basic proof on every peers announce identity",
+    channelsSrc.includes("peerProofKey") &&
+      channelsSrc.includes("[peerProofKey]") &&
+      !channelsSrc.includes("[snap.peers]"),
   );
   assert(
     "verified sonar announce without Basic proof stays Sonar",
@@ -1559,6 +1625,16 @@ async function main() {
       !threadSrc.includes("<Button onPress={() => void onPickImage()}") &&
       !threadSrc.includes("{t(\"chat.meshDmCompress\")}"),
   );
+  const fileBubbleSrc = read("app/src/components/mesh/MeshFileBubble.tsx");
+  assert(
+    "Mesh DM file bubbles and payment cards keep per-message long-press delete",
+    threadSrc.includes("confirmDeleteMeshMessage") &&
+      threadSrc.includes("onLongPress={() => confirmDeleteMeshMessage(item)}") &&
+      fileBubbleSrc.includes("onLongPress") &&
+      threadSrc.includes("<ChatRequestCard") &&
+      threadSrc.includes("<ChatPaymentCard") &&
+      (threadSrc.match(/confirmDeleteMeshMessage\(item\)/g) ?? []).length >= 4,
+  );
   const radioKt = read("app/native/bitchat-mesh/BitchatMeshRadio.kt");
   const gattKt = read("app/native/bitchat-mesh/BitchatMeshGattServer.kt");
   const txKt = read("app/native/bitchat-mesh/BitchatMeshTxQueue.kt");
@@ -1576,6 +1652,31 @@ async function main() {
   assert(
     "TX queue does not wipe the whole link on a single failure",
     !txKt.includes("q.clear()") && txKt.includes("retry"),
+  );
+  const onCompleteFn = txKt.slice(txKt.indexOf("fun onComplete"), txKt.indexOf("fun clearLink"));
+  assert(
+    "TX queue ignores late completion callbacks from a timed-out write",
+    txKt.includes("inFlightGen") &&
+      onCompleteFn.includes("inFlightGen") &&
+      onCompleteFn.includes("awaitingStaleCallback") &&
+      onCompleteFn.includes("tx late callback ignored") &&
+      onCompleteFn.includes("if (gen == null || !inFlight.contains(linkId))"),
+  );
+  const bufferFn = radioKt.slice(
+    radioKt.indexOf("private fun bufferUntilReady"),
+    radioKt.indexOf("private fun flushPendingUntilReady"),
+  );
+  const radioStopFn = radioKt.slice(radioKt.indexOf("fun stop()"), radioKt.indexOf("fun pauseForPair"));
+  const radioPauseFn = radioKt.slice(radioKt.indexOf("fun pauseForPair"), radioKt.indexOf("fun resumeAfterPair"));
+  assert(
+    "pendingUntilReady overflow fails the transfer instead of dropping silently",
+    bufferFn.includes("onFail") || bufferFn.includes("failPendingTransfer"),
+  );
+  assert(
+    "stop and pauseForPair clear pendingUntilReady and fail pending transfers",
+    (radioStopFn.includes("clearPendingUntilReady") || radioStopFn.includes("pendingUntilReady.clear")) &&
+      (radioPauseFn.includes("clearPendingUntilReady") || radioPauseFn.includes("pendingUntilReady.clear")) &&
+      radioKt.includes("failPendingTransfer"),
   );
   const cancelJni = read("native/rust/bitchat-mesh-jni/src/lib.rs");
   const cancelFn = cancelJni.slice(

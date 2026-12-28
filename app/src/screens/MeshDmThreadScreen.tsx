@@ -502,12 +502,33 @@ export function MeshDmThreadScreen() {
     return item.status;
   }
 
+  function confirmDeleteMeshMessage(item: MeshDmDisplay) {
+    Alert.alert(t("chat.meshDmDeleteMessage"), undefined, [
+      { text: t("chat.cancel"), style: "cancel" },
+      {
+        text: t("chat.delete"),
+        style: "destructive",
+        onPress: () => {
+          void (async () => {
+            const paths = await deleteMeshDmMessage(peerIdHex, item.wire_id);
+            for (const path of paths) await deleteMeshMediaFile(path);
+            await reload();
+          })();
+        },
+      },
+    ]);
+  }
+
   function renderBody(item: MeshDmDisplay) {
     const outgoing = item.direction === "out";
     if (item.kind === "file") {
       return (
         <View style={[styles.bubbleWrap, outgoing ? styles.outWrap : styles.inWrap]}>
-          <FileRow peerIdHex={peerIdHex} item={item} />
+          <FileRow
+            peerIdHex={peerIdHex}
+            item={item}
+            onLongPress={() => confirmDeleteMeshMessage(item)}
+          />
           {outgoing ? <Text style={styles.receipt}>{receiptLabel(item)}</Text> : null}
         </View>
       );
@@ -517,29 +538,39 @@ export function MeshDmThreadScreen() {
       if (parsed && payEligible && item.kind === "pay") {
         if (parsed.type === "basic.wallet.chat.pay_request" || item.request_id) {
           return (
-            <ChatRequestCard
-              outgoing={outgoing}
-              amountSats={
-                item.amount_sats ??
-                (parsed.type === "basic.wallet.chat.pay_request" ? parsed.amountSats : 0)
-              }
-              memo={parsed.type === "basic.wallet.chat.pay_request" ? parsed.memo : null}
-              status={item.status}
-              onPay={
-                item.direction === "in" && payEligible && meshLockLatch.isUnlocked()
-                  ? () => void onPay(item)
-                  : undefined
-              }
-            />
+            <Pressable
+              onLongPress={() => confirmDeleteMeshMessage(item)}
+              delayLongPress={350}
+            >
+              <ChatRequestCard
+                outgoing={outgoing}
+                amountSats={
+                  item.amount_sats ??
+                  (parsed.type === "basic.wallet.chat.pay_request" ? parsed.amountSats : 0)
+                }
+                memo={parsed.type === "basic.wallet.chat.pay_request" ? parsed.memo : null}
+                status={item.status}
+                onPay={
+                  item.direction === "in" && payEligible && meshLockLatch.isUnlocked()
+                    ? () => void onPay(item)
+                    : undefined
+                }
+              />
+            </Pressable>
           );
         }
         if (parsed.type === "basic.wallet.chat.payment_receipt") {
           return (
-            <ChatPaymentCard
-              outgoing={outgoing}
-              amountSats={parsed.amountSats}
-              status="paid"
-            />
+            <Pressable
+              onLongPress={() => confirmDeleteMeshMessage(item)}
+              delayLongPress={350}
+            >
+              <ChatPaymentCard
+                outgoing={outgoing}
+                amountSats={parsed.amountSats}
+                status="paid"
+              />
+            </Pressable>
           );
         }
       }
@@ -549,6 +580,7 @@ export function MeshDmThreadScreen() {
             body={item.body}
             outgoing={outgoing}
             status={outgoing ? receiptLabel(item) : null}
+            onLongPress={() => confirmDeleteMeshMessage(item)}
           />
         );
       }
@@ -559,22 +591,7 @@ export function MeshDmThreadScreen() {
           body={item.pendingParts ? t("chat.meshDmPendingParts") : item.displayBody}
           outgoing={outgoing}
           status={item.status === "failed" ? "failed" : item.status === "pending" ? "pending_out" : null}
-          onLongPress={() => {
-            Alert.alert(t("chat.meshDmDeleteMessage"), undefined, [
-              { text: t("chat.cancel"), style: "cancel" },
-              {
-                text: t("chat.delete"),
-                style: "destructive",
-                onPress: () => {
-                  void (async () => {
-                    const paths = await deleteMeshDmMessage(peerIdHex, item.wire_id);
-                    for (const path of paths) await deleteMeshMediaFile(path);
-                    await reload();
-                  })();
-                },
-              },
-            ]);
-          }}
+          onLongPress={() => confirmDeleteMeshMessage(item)}
         />
         {outgoing ? <Text style={styles.receipt}>{receiptLabel(item)}</Text> : null}
       </View>
@@ -678,7 +695,15 @@ export function MeshDmThreadScreen() {
   );
 }
 
-function FileRow({ peerIdHex, item }: { peerIdHex: string; item: MeshDmDisplay }) {
+function FileRow({
+  peerIdHex,
+  item,
+  onLongPress,
+}: {
+  peerIdHex: string;
+  item: MeshDmDisplay;
+  onLongPress?: () => void;
+}) {
   const [uri, setUri] = useState<string | null>(null);
   const [mime, setMime] = useState("application/octet-stream");
   const [name, setName] = useState(item.body ?? "file");
@@ -690,7 +715,7 @@ function FileRow({ peerIdHex, item }: { peerIdHex: string; item: MeshDmDisplay }
       if (meshPreviewMimeAllowed(row.mime)) setUri(row.path.startsWith("file://") ? row.path : `file://${row.path}`);
     });
   }, [item.wire_id, peerIdHex]);
-  return <MeshFileBubble fileName={name} mime={mime} uri={uri} />;
+  return <MeshFileBubble fileName={name} mime={mime} uri={uri} onLongPress={onLongPress} />;
 }
 
 function safeNpub(npubHex: string): string {

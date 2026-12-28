@@ -29,3 +29,11 @@ export function meshPeerDisplayBadge(input: {
   if (input.sonarVerified) return "sonar";
   return "bitchat";
 }
+
+export function meshBasicProofSkipKind0Fetch(input: {
+  contactPinBasic: boolean;
+  storedProofMatchesLiveNpub: boolean;
+  kind0NegativeCacheFresh: boolean;
+}): boolean {
+  return input.contactPinBasic || input.storedProofMatchesLiveNpub || input.kind0NegativeCacheFresh;
+}

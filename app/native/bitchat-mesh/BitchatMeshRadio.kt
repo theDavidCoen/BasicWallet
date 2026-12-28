@@ -51,16 +51,7 @@ class BitchatMeshRadio(
   private var lastPeerId: ByteArray = ByteArray(8)
   private val txQueue = BitchatMeshTxQueue(
     startWrite = { linkId, frame, fragment -> startLinkWrite(linkId, frame, fragment) },
-    onFail = { transferId ->
-      if (transferId != null) {
-        emitAction(
-          JSONObject()
-            .put("type", "transfer")
-            .put("transferId", transferId)
-            .put("status", "failed"),
-        )
-      }
-    },
+    onFail = { transferId -> failPendingTransfer(transferId) },
   )
 
   private data class MeshLink(
@@ -215,6 +206,7 @@ class BitchatMeshRadio(
       running = false
       paused = false
       txQueue.clearAll()
+      clearPendingUntilReady()
       try {
         val dropped = parseNative(BitchatMeshNative.nativeDropSessions())
         dispatchActions(dropped?.optJSONArray("actions"))
@@ -250,6 +242,7 @@ class BitchatMeshRadio(
     onMesh {
       paused = true
       txQueue.clearAll()
+      clearPendingUntilReady()
       try {
         val dropped = parseNative(BitchatMeshNative.nativeDropSessions())
         dispatchActions(dropped?.optJSONArray("actions"))
@@ -762,7 +755,11 @@ class BitchatMeshRadio(
   }
 
   private fun bufferUntilReady(frame: ByteArray, transferId: String?) {
-    if (pendingUntilReady.size >= 256) return
+    if (pendingUntilReady.size >= 256) {
+      failPendingTransfer(transferId)
+      Log.d("BitchatMesh", "tx buffer overflow")
+      return
+    }
     pendingUntilReady.addLast(PendingTx(frame, transferId))
     Log.d("BitchatMesh", "tx buffered until link ready")
   }
@@ -772,6 +769,22 @@ class BitchatMeshRadio(
     val held = pendingUntilReady.toList()
     pendingUntilReady.clear()
     for (item in held) sendFrameQueued(item.frame, item.transferId)
+  }
+
+  private fun clearPendingUntilReady() {
+    val held = pendingUntilReady.toList()
+    pendingUntilReady.clear()
+    for (item in held) failPendingTransfer(item.transferId)
+  }
+
+  private fun failPendingTransfer(transferId: String?) {
+    if (transferId == null) return
+    emitAction(
+      JSONObject()
+        .put("type", "transfer")
+        .put("transferId", transferId)
+        .put("status", "failed"),
+    )
   }
 
   private fun logPacket(dir: String, frame: ByteArray) {

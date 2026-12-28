@@ -1,11 +1,11 @@
 /** Live Basic-pay gate for a mesh peer. Lookup errors never open Pay. */
 
-import { fetchVerifiedKind0BasicMarker } from "../chat/chatBasicPeer";
+import { fetchVerifiedKind0BasicMarker, hasFreshKind0NegativeCache } from "../chat/chatBasicPeer";
 import { findContactIdByPeerPubkey } from "../chat/contactPeer";
 import { resolveChatRelaySet } from "../chat/chatRelays";
 import { getChatThread } from "../chat/chatStore";
 import { listContacts } from "../contacts/contactStore";
-import { meshPayEligible } from "../mesh/meshPayGate";
+import { meshBasicProofSkipKind0Fetch, meshPayEligible } from "../mesh/meshPayGate";
 import { meshDmSessionUp } from "../mesh/meshDmRuntime";
 import { readMeshBasicPeer, writeMeshBasicPeer } from "../mesh/meshDmStore";
 
@@ -28,14 +28,13 @@ export async function evaluateMeshBasicProof(
       contactPinBasic = false;
     }
   }
-  let kind0Basic = false;
-  if (/^[0-9a-f]{64}$/.test(live)) {
+  if (!lookupThrew && contactPinBasic && /^[0-9a-f]{64}$/.test(live)) {
     try {
-      const relays = await resolveChatRelaySet();
-      kind0Basic = await fetchVerifiedKind0BasicMarker(live, relays);
+      await writeMeshBasicPeer(peerIdHex, live, "contact_pin");
     } catch {
-      kind0Basic = false;
+      /* proof row is advisory */
     }
+    return { basicProof: true, lookupThrew: false };
   }
   let storedProofMatchesLiveNpub = false;
   if (/^[0-9a-f]{64}$/.test(live)) {
@@ -46,11 +45,31 @@ export async function evaluateMeshBasicProof(
       storedProofMatchesLiveNpub = false;
     }
   }
+  if (storedProofMatchesLiveNpub) {
+    return { basicProof: true, lookupThrew };
+  }
+  const kind0NegativeCacheFresh = /^[0-9a-f]{64}$/.test(live) && hasFreshKind0NegativeCache(live);
+  let kind0Basic = false;
+  if (
+    /^[0-9a-f]{64}$/.test(live) &&
+    !meshBasicProofSkipKind0Fetch({
+      contactPinBasic,
+      storedProofMatchesLiveNpub,
+      kind0NegativeCacheFresh,
+    })
+  ) {
+    try {
+      const relays = await resolveChatRelaySet();
+      kind0Basic = await fetchVerifiedKind0BasicMarker(live, relays);
+    } catch {
+      kind0Basic = false;
+    }
+  }
   const contactProof = lookupThrew ? false : contactPinBasic;
   const basicProof = contactProof || kind0Basic || storedProofMatchesLiveNpub;
-  if (basicProof && (contactPinBasic || kind0Basic) && /^[0-9a-f]{64}$/.test(live)) {
+  if (basicProof && kind0Basic && /^[0-9a-f]{64}$/.test(live)) {
     try {
-      await writeMeshBasicPeer(peerIdHex, live, contactPinBasic ? "contact_pin" : "kind0");
+      await writeMeshBasicPeer(peerIdHex, live, "kind0");
     } catch {
       /* proof row is advisory */
     }

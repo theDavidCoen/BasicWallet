@@ -73,6 +73,10 @@ export function ChannelsMeshScreen() {
   const [inbox, setInbox] = useState<MeshInboxRow[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [basicProofs, setBasicProofs] = useState<Record<string, boolean>>({});
+  const peerProofKey = snap.peers
+    .map((peer) => `${peer.peerIdHex}:${peer.npubHex ?? ""}`)
+    .sort()
+    .join("|");
 
   useEffect(() => () => {
     mountedRef.current = false;
@@ -115,7 +119,7 @@ export function ChannelsMeshScreen() {
     return () => {
       cancelled = true;
     };
-  }, [snap.peers]);
+  }, [peerProofKey]);
 
   useFocusEffect(
     useCallback(() => {

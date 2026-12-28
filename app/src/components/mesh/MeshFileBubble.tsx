@@ -7,16 +7,24 @@ export function MeshFileBubble({
   mime,
   uri,
   onPress,
+  onLongPress,
 }: {
   fileName: string;
   mime: string;
   uri: string | null;
   onPress?: () => void;
+  onLongPress?: () => void;
 }) {
   const safeMime = sanitizeChatMime(mime);
   const preview = meshPreviewMimeAllowed(safeMime) && !!uri;
   return (
-    <Pressable onPress={onPress} style={styles.card} accessibilityRole="button">
+    <Pressable
+      onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={350}
+      style={styles.card}
+      accessibilityRole="button"
+    >
       {preview ? <Image source={{ uri: uri ?? undefined }} style={styles.image} /> : null}
       <View>
         <Text style={styles.name}>{fileName}</Text>
