@@ -18,10 +18,8 @@ import {
   markContactShareWrapSeen,
 } from "./contactShareInbox";
 import { markChatWrapSeen } from "../chat/chatStore";
-import {
-  ensureChatModerationOwner,
-  isNostrPeerBlocked,
-} from "../chat/chatBlock";
+import { ensureChatModerationOwner } from "../chat/chatBlock";
+import { inboundModerationDecision } from "../chat/chatIngest";
 import { parseChatEnvelope } from "../chat/chatEnvelope";
 import { ingestChatEnvelope, ingestBitchat1, ingestPlaintextRumor } from "../chat/chatIngest";
 import { flushChatOutbox } from "../chat/chatActions";
@@ -120,7 +118,9 @@ async function handleWrap(ev: Event, sk: Uint8Array, ourPubkey: string): Promise
   if (classification === "other_json") {
     const msg = parseContactShareMessage(rumor.content.trimStart());
     if (!msg) return;
-    if (isNostrPeerBlocked(peer)) {
+    const shareModeration = await inboundModerationDecision(peer, false);
+    if (shareModeration.kind === "refuse_unseen") return;
+    if (shareModeration.kind === "drop_blocked") {
       await markContactShareWrapSeen(ev.id);
       markChatWrapSeen(ev.id);
       return;

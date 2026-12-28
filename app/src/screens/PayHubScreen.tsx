@@ -261,13 +261,9 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const [bannerStackHeight, setBannerStackHeight] = useState(() =>
     getBottomBannerStackHeight(),
   );
-  const [threads, setThreads] = useState<ChatThread[]>(() =>
-    listVisibleChatThreads({ archived: false }),
-  );
-  const [archivedThreads, setArchivedThreads] = useState<ChatThread[]>(() =>
-    listVisibleChatThreads({ archived: true }),
-  );
-  const [archivedCount, setArchivedCount] = useState(() => countVisibleArchivedChatThreads());
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [archivedThreads, setArchivedThreads] = useState<ChatThread[]>([]);
+  const [archivedCount, setArchivedCount] = useState(0);
   const [blockedMeshIds, setBlockedMeshIds] = useState<Set<string>>(new Set());
   const [blockedLoad, setBlockedLoad] = useState<MeshBlockedPeerLoadState>("loading");
   const blockedLoadRef = useRef<MeshBlockedPeerLoadState>("loading");
@@ -322,7 +318,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
 
   const reload = useCallback(() => {
     reloadChatLists();
-    reloadBlockedPeers(blockedLoadRef.current === "ready" ? "keep" : "load");
+    reloadBlockedPeers("load");
   }, [reloadBlockedPeers, reloadChatLists]);
 
   const retryBlockedLoad = useCallback(() => {

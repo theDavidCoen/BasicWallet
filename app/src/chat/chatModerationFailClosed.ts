@@ -15,6 +15,10 @@ import {
 
 export const PENDING_IDENTITY_WIPE_SLOT = "chat.moderation.pending_identity_wipe.v1";
 
+export function pendingIdentityWipeMarkerGone(value: string | null | undefined): boolean {
+  return value == null || value === "";
+}
+
 export type ModerationWipePlan = "noop" | "wipe" | "fail";
 
 /** Missing DB file or missing moderation tables is a successful no-op. */

@@ -16,9 +16,8 @@ export type InboundBlockState = {
 };
 
 /**
- * Fail closed when the owner key is missing or the block query fails.
- * Ordinary wraps drop as blocked. Payment wraps refuse ingest without marking seen
- * when payment state cannot be stored safely.
+ * Unverified block checks refuse ingest without marking the wrap seen.
+ * Mark seen only after a confirmed, error-free, owner-scoped blocked read.
  */
 export function decideInboundModeration(input: {
   ownerPresent: boolean;
@@ -27,10 +26,7 @@ export function decideInboundModeration(input: {
   payment: boolean;
 }): InboundModerationAction {
   const unverified = !input.ownerPresent || input.queryFailed;
-  if (unverified) {
-    if (input.payment) return { kind: "refuse_unseen" };
-    return { kind: "drop_blocked" };
-  }
+  if (unverified) return { kind: "refuse_unseen" };
   if (input.blocked) {
     if (input.payment) return { kind: "store_payment_silent" };
     return { kind: "drop_blocked" };

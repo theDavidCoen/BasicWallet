@@ -228,7 +228,23 @@ export async function resolveBlockPubkeyForContact(contactId: string): Promise<s
   return hex;
 }
 
-export function wipeNostrChatModerationLocal(): void {
+async function wipePendingIdentityWipeMarker(): Promise<void> {
+  pendingIdentityWipePubkey = null;
+  try {
+    await SecureStore.deleteItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+  } catch {
+    throw new Error("Could not wipe chat moderation.");
+  }
+  let leftover: string | null = null;
+  try {
+    leftover = await SecureStore.getItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+  } catch {
+    throw new Error("Could not wipe chat moderation.");
+  }
+  if (leftover) throw new Error("Could not wipe chat moderation.");
+}
+
+export async function wipeNostrChatModerationLocal(): Promise<void> {
   let db: SqlAdapter | null = null;
   let openFailed = false;
   try {
@@ -250,15 +266,17 @@ export function wipeNostrChatModerationLocal(): void {
     openFailed,
     tablesPresent,
   });
-  if (plan === "noop") return;
-  if (plan === "fail" || !db) {
+  if (plan === "fail" || (plan === "wipe" && !db)) {
     throw new Error("Could not wipe chat moderation.");
   }
-  try {
-    wipeNostrChatModerationOnDbStrict(db);
-  } catch {
-    throw new Error("Could not wipe chat moderation.");
+  if (plan === "wipe" && db) {
+    try {
+      wipeNostrChatModerationOnDbStrict(db);
+    } catch {
+      throw new Error("Could not wipe chat moderation.");
+    }
   }
+  await wipePendingIdentityWipeMarker();
 }
 
 export function persistOwnerKeyIfPossible(pubkey: string): void {

@@ -137,12 +137,22 @@ export function applyChatModerationOwnerRules(
   deleteAllSeenWraps(db);
 }
 
+export function countNostrBlocksOnDb(db: SqlAdapter): number {
+  const row = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM chat_nostr_block`);
+  return row?.n ?? 0;
+}
+
+/**
+ * UI block read. Query or DB errors fail closed.
+ * A missing owner key on a clean upgrade (empty block table) is unblocked.
+ * A missing owner key with leftover block rows fails closed until ensure reconciles.
+ */
 export function isNostrPeerBlockedOnDb(db: SqlAdapter, peerPubkey: string): boolean {
   const peer = normalizePubkeyHex(peerPubkey);
   if (!peer) return false;
   try {
     const owner = readModerationOwner(db);
-    if (!owner) return true;
+    if (!owner) return countNostrBlocksOnDb(db) > 0;
     const row = db.get<{ peer_pubkey: string }>(
       `SELECT peer_pubkey FROM chat_nostr_block WHERE owner_pubkey = ? AND peer_pubkey = ? LIMIT 1`,
       [owner, peer],

@@ -1100,7 +1100,9 @@ async function main() {
       payHub.includes('t("chat.meshBlockedLoadFailed")') &&
       payHub.includes('t("chat.meshBlockedLoadRetry")') &&
       payHub.includes("onPress={retryBlockedLoad}") &&
+      payHub.includes('reloadBlockedPeers("load")') &&
       payHub.includes('reloadBlockedPeers("keep")') &&
+      payHub.includes('reloadBlockedPeers("retry")') &&
       !payHub.includes(".catch(() => undefined)") &&
       !payHub.includes("latestMeshMessage"),
   );

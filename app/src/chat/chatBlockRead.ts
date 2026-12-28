@@ -80,7 +80,20 @@ export function resolveContactBlockPubkeySync(contactId: string): string | null 
   return contactNpubHex(contactId);
 }
 
-/** Missing owner, missing DB, or query failure counts as blocked. */
+function missingOwnerUiBlocked(db: SqlAdapter): boolean {
+  try {
+    const row = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM chat_nostr_block`);
+    return (row?.n ?? 0) > 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * UI block read. DB or query failure fails closed.
+ * Missing owner on a clean upgrade with no block rows is unblocked.
+ * Missing owner with leftover block rows fails closed until ensure reconciles.
+ */
 export function isNostrPeerBlocked(pubkey: string | null | undefined): boolean {
   const peer = normalizePubkeyHex(pubkey ?? null);
   if (!peer) return false;
@@ -97,7 +110,7 @@ export function isContactBlocked(contactId: string): boolean {
   const db = mainnetSqlAdapter();
   if (!db) return true;
   const owner = readStoredModerationOwner();
-  if (!owner) return true;
+  if (!owner) return missingOwnerUiBlocked(db);
   const peer = resolveContactBlockPubkeySync(contactId);
   if (peer && isNostrPeerBlocked(peer)) return true;
   try {

@@ -58,6 +58,7 @@ import {
   subscribeChatStore,
   updateChatMessage,
 } from "../chat/chatStore";
+import { ensureChatModerationOwner } from "../chat/chatBlock";
 import { reconcileOutboundChatPayments } from "../chat/reconcileOutboundChat";
 import { reconcilePaidPayRequests } from "../chat/reconcilePaidRequests";
 import { setChatThreadFocused } from "../chat/chatThreadFocus";
@@ -147,7 +148,7 @@ export function ChatThreadScreen() {
   const seedDraft = route.params.seedDraft;
   const [contact, setContact] = useState(() => getContact(contactId));
   const isBot = isCursorBotContact(contact);
-  const [blocked, setBlocked] = useState(() => !isBot && isContactBlocked(contactId));
+  const [blocked, setBlocked] = useState(false);
   const showInviteCard =
     !isBot && !blocked && contact != null && isChatInvitePending(contact);
   const {
@@ -247,7 +248,9 @@ export function ChatThreadScreen() {
     // Ghost Converting/Sending only after send soft-timeout window (4 min).
     failStaleOutboundPayments({ olderThanMs: 4 * 60_000 });
     const task = InteractionManager.runAfterInteractions(() => {
-      reloadLight();
+      void ensureChatModerationOwner().finally(() => {
+        reloadLight();
+      });
     });
     return () => {
       task.cancel();
@@ -333,6 +336,18 @@ export function ChatThreadScreen() {
   useFocusEffect(
     useCallback(() => {
       setChatThreadFocused(true, contactId);
+      let cancelled = false;
+      void ensureChatModerationOwner().finally(() => {
+        if (cancelled) return;
+        const ensuredBlocked = !isBot && isContactBlocked(contactId);
+        setBlocked(ensuredBlocked);
+        if (!ensuredBlocked) clearThreadUnread(contactId);
+        startTransition(() => {
+          ensureChatThread(contactId);
+          const loaded = listChatMessagesNewest(contactId);
+          setMessages(filterBlockedThreadMessages(loaded, ensuredBlocked));
+        });
+      });
       // Clear unread on focus before deferred catch-up (accurate banner/badge).
       const nowBlocked = !isBot && isContactBlocked(contactId);
       setBlocked(nowBlocked);
@@ -363,6 +378,7 @@ export function ChatThreadScreen() {
         }
       });
       return () => {
+        cancelled = true;
         setChatThreadFocused(false);
         task.cancel();
       };

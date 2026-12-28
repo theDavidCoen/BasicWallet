@@ -64,7 +64,7 @@ export function ResetAppScreen() {
       }
 
       await wipeMeshForFactoryReset();
-      wipeNostrChatModerationLocal();
+      await wipeNostrChatModerationLocal();
       await factoryResetWipeDevice();
       await applyFactoryReset();
       resetPayHubChatFilter();

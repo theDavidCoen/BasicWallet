@@ -65,7 +65,7 @@ import { ensureChatModerationOwner, mainnetSqlAdapter, readStoredModerationOwner
 import { decideInboundModeration } from "./chatIngestDecision";
 import { readInboundBlockState } from "./chatModerationFailClosed";
 
-async function inboundModerationDecision(peerPubkey: string, payment: boolean) {
+export async function inboundModerationDecision(peerPubkey: string, payment: boolean) {
   await ensureChatModerationOwner();
   const db = mainnetSqlAdapter();
   const owner = readStoredModerationOwner();
@@ -81,11 +81,12 @@ async function inboundModerationDecision(peerPubkey: string, payment: boolean) {
 async function dropBlockedOrdinaryWrap(
   peerPubkey: string,
   wrapEventId: string,
-): Promise<boolean> {
+): Promise<"allow" | "dropped" | "refuse"> {
   const decision = await inboundModerationDecision(peerPubkey, false);
-  if (decision.kind !== "drop_blocked") return false;
+  if (decision.kind === "refuse_unseen") return "refuse";
+  if (decision.kind !== "drop_blocked") return "allow";
   markChatWrapSeen(wrapEventId);
-  return true;
+  return "dropped";
 }
 
 function resolveContactId(
@@ -503,9 +504,9 @@ export async function ingestBitchat1(opts: {
   }
   const decoded = decodeBitchat1Content(opts.content);
   if (!decoded) return false;
-  if (await dropBlockedOrdinaryWrap(opts.peerPubkey, opts.wrapEventId)) {
-    return true;
-  }
+  const ordinaryGate = await dropBlockedOrdinaryWrap(opts.peerPubkey, opts.wrapEventId);
+  if (ordinaryGate === "refuse") return false;
+  if (ordinaryGate === "dropped") return true;
 
   const contactId = resolveContactId(opts.peerPubkey);
   if (!contactId) return false;
@@ -613,9 +614,9 @@ export async function ingestPlaintextRumor(opts: {
   if (hasSeenChatWrap(opts.wrapEventId) || findMessageByNostrEventId(opts.wrapEventId)) {
     return false;
   }
-  if (await dropBlockedOrdinaryWrap(opts.peerPubkey, opts.wrapEventId)) {
-    return true;
-  }
+  const ordinaryGate = await dropBlockedOrdinaryWrap(opts.peerPubkey, opts.wrapEventId);
+  if (ordinaryGate === "refuse") return false;
+  if (ordinaryGate === "dropped") return true;
   const contactId = resolveContactId(opts.peerPubkey);
   if (!contactId) return false;
   ensureChatThread(contactId, opts.peerPubkey);

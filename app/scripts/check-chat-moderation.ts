@@ -35,6 +35,7 @@ import {
   writeModerationOwner,
   writeNostrBlock,
   deleteNostrBlock,
+  countNostrBlocksOnDb,
   type SqlAdapter,
 } from "../src/chat/chatModerationSql";
 import { decideInboundModeration } from "../src/chat/chatIngestDecision";
@@ -44,6 +45,7 @@ import {
   planNostrModerationWipe,
   readInboundBlockState,
   runFactoryResetAfterModerationWipe,
+  pendingIdentityWipeMarkerGone,
   runPendingIdentityWipeOnDb,
   shouldDeferOwnerFirstPersist,
   wipeNostrChatModerationOnDbStrict,
@@ -763,7 +765,16 @@ function main(): void {
   applyM3Schema(missingOwnerDb);
   missingOwnerDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
   const missingOwnerAdapter = adapterFor(missingOwnerDb);
-  assert("missing owner fail-closes block reads", isNostrPeerBlockedOnDb(missingOwnerAdapter, PEER));
+  assert(
+    "missing owner on a clean upgrade with no block rows is unblocked for UI",
+    !isNostrPeerBlockedOnDb(missingOwnerAdapter, PEER) && countNostrBlocksOnDb(missingOwnerAdapter) === 0,
+  );
+  writeNostrBlock(missingOwnerAdapter, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  assert(
+    "missing owner with leftover block rows fail-closes UI reads",
+    isNostrPeerBlockedOnDb(missingOwnerAdapter, PEER),
+  );
+  missingOwnerAdapter.run(`DELETE FROM chat_nostr_block`);
   const throwingAdapter: SqlAdapter = {
     exec: () => undefined,
     run: () => undefined,
@@ -774,13 +785,22 @@ function main(): void {
   };
   assert("block query failure fail-closes", isNostrPeerBlockedOnDb(throwingAdapter, PEER));
   assert(
-    "missing owner ordinary ingest drops as blocked",
+    "missing owner ordinary ingest refuses without marking seen",
     decideInboundModeration({
       ownerPresent: false,
       queryFailed: false,
       blocked: true,
       payment: false,
-    }).kind === "drop_blocked",
+    }).kind === "refuse_unseen",
+  );
+  assert(
+    "block query failure ordinary ingest refuses without marking seen",
+    decideInboundModeration({
+      ownerPresent: true,
+      queryFailed: true,
+      blocked: true,
+      payment: false,
+    }).kind === "refuse_unseen",
   );
   assert(
     "block query failure payment ingest refuses without marking seen",
@@ -854,10 +874,30 @@ function main(): void {
     wrapEventId: "wrap-missing-owner",
     payment: false,
     decide: decideInboundModeration,
-    markSeen: (id) => markWrapSeenOnDb(missingOwnerAdapter, id),
+    markSeen: () => {
+      throw new Error("unverified ordinary ingest must not mark seen");
+    },
     storePayment: () => undefined,
   });
-  assert("production helper drops ordinary wrap when owner is missing", missingOwnerOrdinary.action === "drop_blocked");
+  assert(
+    "production helper refuses ordinary wrap when owner is missing",
+    missingOwnerOrdinary.action === "refuse_unseen" && !missingOwnerOrdinary.markedSeen,
+  );
+  const queryFailOrdinary = applyProductionInboundModeration({
+    db: throwingAdapter,
+    peerPubkey: PEER,
+    wrapEventId: "wrap-query-fail-ordinary",
+    payment: false,
+    decide: decideInboundModeration,
+    markSeen: () => {
+      throw new Error("unverified ordinary ingest must not mark seen");
+    },
+    storePayment: () => undefined,
+  });
+  assert(
+    "production helper refuses ordinary wrap when block query fails",
+    queryFailOrdinary.action === "refuse_unseen" && !queryFailOrdinary.markedSeen,
+  );
   const queryFailPayment = applyProductionInboundModeration({
     db: throwingAdapter,
     peerPubkey: PEER,
@@ -991,6 +1031,7 @@ function main(): void {
   assert("strict factory wipe removes owner and blocks", !readModerationOwner(strictAdapter));
 
   assert("inbound block state reports missing owner", readInboundBlockState(missingOwnerAdapter, PEER).ownerPresent === false);
+  assert("pending identity wipe marker is gone only when SecureStore is empty", pendingIdentityWipeMarkerGone(null) && !pendingIdentityWipeMarkerGone(OWNER_B));
 
   // Source scans
   const chatDelete = read("app/src/chat/chatDelete.ts");
@@ -1026,6 +1067,14 @@ function main(): void {
     "moderation wipe throws instead of swallowing errors",
     chatBlockSrc.includes("Could not wipe chat moderation.") &&
       !chatBlockSrc.includes("nostr chat moderation wipe failed"),
+  );
+  assert(
+    "factory reset wipe deletes and verifies the pending identity wipe marker",
+    chatBlockSrc.includes("PENDING_IDENTITY_WIPE_SLOT") &&
+      chatBlockSrc.includes("wipePendingIdentityWipeMarker") &&
+      chatBlockSrc.includes("deleteItemAsync") &&
+      chatBlockSrc.includes("getItemAsync") &&
+      reset.includes("await wipeNostrChatModerationLocal()"),
   );
   assert(
     "unblock throws when owner persist or the database is unavailable",
@@ -1071,6 +1120,26 @@ function main(): void {
     "ingest runs ensureChatModerationOwner before block check",
     ingest.includes("ensureChatModerationOwner") &&
       ingest.indexOf("ensureChatModerationOwner") < ingest.indexOf("inboundModerationDecision"),
+  );
+  assert(
+    "unverified ordinary ingest refuses without marking seen",
+    ingest.includes('if (decision.kind === "refuse_unseen") return "refuse"') &&
+      ingest.includes('if (ordinaryGate === "refuse") return false') &&
+      ingest.includes("markChatWrapSeen(wrapEventId)"),
+  );
+  assert(
+    "contact-share offers refuse unverified block checks without marking seen",
+    watch.includes("inboundModerationDecision") &&
+      watch.includes('shareModeration.kind === "refuse_unseen"') &&
+      watch.indexOf('shareModeration.kind === "refuse_unseen"') <
+        watch.indexOf('await markContactShareWrapSeen(ev.id)'),
+  );
+  const threadFocus = thread.slice(thread.indexOf("useFocusEffect"));
+  assert(
+    "ChatThreadScreen ensures the moderation owner before visible block filtering",
+    thread.includes("ensureChatModerationOwner") &&
+      threadFocus.includes("ensureChatModerationOwner") &&
+      threadFocus.indexOf("ensureChatModerationOwner") < threadFocus.indexOf("isContactBlocked(contactId)"),
   );
   const resolveFn = watch.slice(watch.indexOf("export async function resolveGiftWrapSenderPubkey"));
   assert("resolveGiftWrapSenderPubkey uses by-id query", resolveFn.includes("ids: [id]"));
@@ -1149,6 +1218,8 @@ function main(): void {
     payHub.includes("latestMeshPreviewMessage") &&
       payHub.includes('setBlockedLoad("error")') &&
       payHub.includes('t("chat.meshBlockedLoadRetry")') &&
+      payHub.includes('reloadBlockedPeers("load")') &&
+      payHub.includes('reloadBlockedPeers("keep")') &&
       !payHub.includes(".catch(() => undefined)"),
   );
   const blockedSenders = read("app/src/screens/BlockedSendersScreen.tsx");
