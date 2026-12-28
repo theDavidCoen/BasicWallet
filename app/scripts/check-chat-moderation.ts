@@ -1488,7 +1488,6 @@ function main(): void {
     "app/src/chat/chatEnvelope.ts",
     "app/src/screens/RestoreWalletContent.tsx",
     "app/src/screens/PasskeyProgressScreen.tsx",
-    "app/src/screens/PayHubScreen.tsx",
     "app/src/screens/ChatThreadScreen.tsx",
     "app/src/screens/ChatAmountScreen.tsx",
   ];
@@ -1518,8 +1517,8 @@ function main(): void {
 
   const payHubMesh = read("app/src/screens/PayHubScreen.tsx");
   assert(
-    "PayHub still has no mesh DM rows",
-    !payHubMesh.includes("mesh_dm_message") && !payHubMesh.includes("MeshDmThread"),
+    "PayHub hosts mesh DM rows in the unified Chats list",
+    payHubMesh.includes("listMeshDmInbox") && payHubMesh.includes("MeshDmThread"),
   );
   const union = unionMeshAndNostrBlocks(
     ["aaaaaaaaaaaaaaaa"],

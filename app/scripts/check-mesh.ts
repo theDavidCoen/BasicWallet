@@ -120,7 +120,6 @@ const FORBIDDEN = [
   "app/src/wallet/WalletProvider.tsx",
   "app/src/chat/bitchat1Codec.ts",
   "app/src/buildInfo.ts",
-  "app/src/screens/PayHubScreen.tsx",
   "app/src/screens/ChatThreadScreen.tsx",
   "app/src/screens/ChatAmountScreen.tsx",
 ];
@@ -774,6 +773,8 @@ async function main() {
     "requestSent",
     "meshTransportNostr",
     "meshNostrSectionTitle",
+    "filterMeshPrivateEmptyTitle",
+    "filterMeshPrivateEmptyBody",
     "meshPayRequestLine",
     "meshPayDeclinedLine",
     "meshPaySentLine",
@@ -852,9 +853,14 @@ async function main() {
       !payHub.includes('t("chat.transportMeshInactive")'),
   );
   assert(
-    "PayHubScreen Mesh filter opens the dedicated #bluetooth conversation",
+    "PayHubScreen Mesh filter shows mesh private chats and keeps groups empty",
     payHub.includes('filterComingSoon = filter === "groups"') &&
-      payHub.includes("showMeshRoom") &&
+      payHub.includes('filter === "mesh"') &&
+      payHub.includes("listMeshDmInbox") &&
+      payHub.includes("MeshDmThread") &&
+      payHub.includes("filterUnifiedChats") &&
+      payHub.includes('t("chat.filterMeshPrivateEmptyTitle")') &&
+      payHub.includes('t("chat.filterMeshPrivateEmptyBody")') &&
       payHub.includes("openMeshBluetoothChat") &&
       payHub.includes('navigation.navigate("MeshBluetoothChat"') &&
       payHub.includes('returnTo: "chats-mesh"') &&
@@ -1308,7 +1314,10 @@ async function main() {
   const sendFileKt = moduleKtM4.slice(moduleKtM4.indexOf("fun sendPrivateFile"), moduleKtM4.indexOf("fun proveCaps"));
   assert("sendPrivateFile does not call Thread.sleep", !sendFileKt.includes("Thread.sleep"));
   assert("sendPrivateFile does not hold onMesh across the proof wait", !sendFileKt.includes("onMesh"));
-  assert("PayHub still has no mesh DM rows", !payHub.includes("mesh_dm_message") && !payHub.includes("MeshDmThread"));
+  assert(
+    "PayHub hosts mesh DM rows in the unified Chats list",
+    payHub.includes("listMeshDmInbox") && payHub.includes("MeshDmThread"),
+  );
   assert(
     "PayHub still opens MeshBluetoothChat for the public room",
     payHub.includes('navigation.navigate("MeshBluetoothChat"'),
@@ -1971,14 +1980,28 @@ async function main() {
   const scannerKt = read("app/native/bitchat-mesh/BitchatMeshScanner.kt");
   const tabBar = read("app/src/navigation/MainTabBar.tsx");
   assert(
-    "Chats tab hosts mesh DMs without editing frozen PayHubScreen",
+    "Chats tab hosts PayHub without a mesh or Nostr overlay header",
     homeTabs.includes("ChatsHomeScreen") &&
       chatsHome.includes("PayHubScreen") &&
-      chatsHome.includes("listMeshDmInbox") &&
-      chatsHome.includes("MeshDmThread") &&
-      chatsHome.includes("meshDmPreview") &&
+      !chatsHome.includes("meshChatsSectionTitle") &&
+      !chatsHome.includes("meshNostrSectionTitle") &&
+      !chatsHome.includes("listMeshDmInbox") &&
+      !chatsHome.includes("Nearby private chats") &&
       !channels.includes("meshDmInboxTitle") &&
       !channels.includes("listMeshDmInbox"),
+  );
+  assert(
+    "PayHubScreen hosts mesh DMs in the unified Chats list",
+    payHub.includes("listMeshDmInbox") &&
+      payHub.includes("subscribeMeshDm") &&
+      payHub.includes("listTofuPins") &&
+      payHub.includes("subscribeMeshRuntime") &&
+      payHub.includes("MeshDmThread") &&
+      payHub.includes("peerIdHex") &&
+      payHub.includes("meshDmPreviewText") &&
+      payHub.includes("meshPeerLabel") &&
+      payHub.includes("sortUnifiedChats") &&
+      payHub.includes("filterUnifiedChats"),
   );
   assert(
     "mesh DM inbox preview helper keeps short text and hides pay JSON",
@@ -2255,16 +2278,18 @@ async function main() {
       /if\s*\(\s*!reserveSlot\(\)\s*\)[\s\S]*cancelPeripheralConnection\(device\)/.test(peripheralSubscribedFn),
   );
   assert(
-    "Chats tab surfaces a Nostr transport tag without editing PayHubScreen",
-    chatsHome.includes("meshNostrSectionTitle") &&
-      chatsHome.includes("meshTransportNostr") &&
-      chatsHome.includes("PayHubScreen"),
+    "PayHubScreen chat rows show Nostr and Mesh transport tags",
+    payHub.includes("chatTransportBadge") &&
+      payHub.includes('chatTransportBadge("nostr")') &&
+      payHub.includes('chatTransportBadge("mesh")') &&
+      payHub.includes("labelKey") &&
+      !chatsHome.includes("meshNostrSectionTitle"),
   );
   assert(
     "mesh inbox rows carry kind so file previews stay labeled",
     inboxStore.includes("kind: row.kind") &&
-      chatsHome.includes("row.kind") &&
-      chatsHome.includes("meshDmPreviewText"),
+      payHub.includes("row.kind") &&
+      payHub.includes("meshDmPreviewText"),
   );
   assert(
     "multi-wallet Arkade picker is a modal",
@@ -2868,6 +2893,46 @@ async function main() {
       builds.includes("expo-document-picker") &&
       builds.includes("expo-file-system"),
   );
+
+  const unifiedHelperPath = join(repoRoot, "app/src/chat/unifiedChatsList.ts");
+  assert("unified Chats list helper exists", existsSync(unifiedHelperPath));
+  if (existsSync(unifiedHelperPath)) {
+    const unified = await import("../src/chat/unifiedChatsList");
+    const mixed = unified.sortUnifiedChats([
+      { id: "nostr-old", transport: "nostr" as const, activityAt: 10 },
+      { id: "mesh-new", transport: "mesh" as const, activityAt: 30 },
+      { id: "nostr-mid", transport: "nostr" as const, activityAt: 20 },
+    ]);
+    assert(
+      "unified Chats list sorts Nostr and Mesh rows by latest activity",
+      mixed.map((row) => row.id).join(",") === "mesh-new,nostr-mid,nostr-old",
+    );
+    assert(
+      "All filter keeps Nostr and Mesh private chats together",
+      unified.filterUnifiedChats(mixed, "all").map((row) => row.id).join(",") ===
+        "mesh-new,nostr-mid,nostr-old",
+    );
+    assert(
+      "Direct filter keeps Nostr direct chats and Mesh private DMs",
+      unified.filterUnifiedChats(mixed, "direct").map((row) => row.transport).join(",") ===
+        "mesh,nostr,nostr",
+    );
+    assert(
+      "Groups filter hides private Nostr and Mesh chats",
+      unified.filterUnifiedChats(mixed, "groups").length === 0,
+    );
+    assert(
+      "Mesh filter keeps only Mesh private chats",
+      unified.filterUnifiedChats(mixed, "mesh").map((row) => row.id).join(",") === "mesh-new",
+    );
+    assert(
+      "Mesh filter returns an empty list when no Mesh private chats exist",
+      unified.filterUnifiedChats(
+        [{ id: "nostr-only", transport: "nostr" as const, activityAt: 1 }],
+        "mesh",
+      ).length === 0,
+    );
+  }
 
   if (failed > 0) {
     console.error(`check:mesh failed: ${failed}`);

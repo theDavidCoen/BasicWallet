@@ -129,6 +129,8 @@
   "filterGroupsEmptyBody": "Group chats will arrive in a later update.",
   "filterMeshEmptyTitle": "No #bluetooth messages yet",
   "filterMeshEmptyBody": "Nearby public messages stay on this device. Open the conversation to read or send.",
+  "filterMeshPrivateEmptyTitle": "No mesh private chats yet",
+  "filterMeshPrivateEmptyBody": "Nearby private messages appear here after a mesh DM.",
   "filterMeshPreview": "%{sender}: %{text}",
   "filterMeshOpenA11y": "Open #bluetooth chat",
   "noIdentityTitle": "Set up your chat identity",

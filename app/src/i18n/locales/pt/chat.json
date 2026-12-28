@@ -129,6 +129,8 @@
   "filterGroupsEmptyBody": "Os chats em grupo chegarão em uma próxima atualização.",
   "filterMeshEmptyTitle": "Nenhuma mensagem #bluetooth ainda",
   "filterMeshEmptyBody": "As mensagens públicas próximas ficam neste dispositivo. Abra a conversa para ler ou enviar.",
+  "filterMeshPrivateEmptyTitle": "Nenhum chat privado mesh ainda",
+  "filterMeshPrivateEmptyBody": "As mensagens privadas próximas aparecem aqui depois de um DM mesh.",
   "filterMeshPreview": "%{sender}: %{text}",
   "filterMeshOpenA11y": "Abrir o chat #bluetooth",
   "noIdentityTitle": "Configure sua identidade de chat",
