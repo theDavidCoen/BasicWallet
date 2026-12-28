@@ -5,6 +5,7 @@ import {
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -72,11 +73,17 @@ import { useWallet } from "../wallet/WalletProvider";
 import { subscribeMeshPlaintextConsent, takeMeshPlaintextConsent } from "./meshDmConsent";
 import { newMeshMessageId, sendMeshDmFile, sendMeshDmText } from "./meshDmSend";
 import { evaluateMeshBasicProof, evaluateMeshPayGate } from "./meshPayEligibility";
-import { meshOverCapTempMayDelete, meshPayUsesLightningRail } from "./meshPayChecks";
+import { meshOverCapTempMayDelete, meshPayDestinationFromJson, meshPayUsesLightningRail } from "./meshPayChecks";
 import { settleMeshArkadePay, settleMeshLightningPay } from "./meshPaySettle";
 import { classifyInboundMeshDmText } from "./meshDmIngest";
 import { declineMeshPayRequest } from "./meshPayDecline";
-import { meshArkadeWalletChoice, type MeshPayWalletLike } from "./meshPayWalletPick";
+import {
+  meshArkadeWalletChoice,
+  waitForMeshArkadeWalletBound,
+  type MeshPayWalletLike,
+} from "./meshPayWalletPick";
+import { meshPayEnvelopeLine } from "../mesh/meshPayEnvelopeLine";
+import { getOpenWalletId } from "../wallet/hdWallet";
 
 export function MeshDmThreadScreen() {
   const navigation = useNavigation<RootNav>();
@@ -84,6 +91,8 @@ export function MeshDmThreadScreen() {
   const peerIdHex = route.params.peerIdHex.trim().toLowerCase();
   const { t } = useI18n();
   const wallet = useWallet();
+  const walletRef = useRef(wallet);
+  walletRef.current = wallet;
   const fiat = useFiatMode();
   const { height: windowHeight } = useWindowDimensions();
   const [rows, setRows] = useState<MeshDmDisplay[]>([]);
@@ -490,19 +499,49 @@ export function MeshDmThreadScreen() {
     await reload();
   }
 
+  function readPayDest(row: MeshDmDisplay): {
+    dest: ReturnType<typeof meshPayDestinationFromJson>;
+    corrupt: boolean;
+  } {
+    if (!row.pay_to_json) return { dest: null, corrupt: false };
+    const dest = meshPayDestinationFromJson(row.pay_to_json);
+    return { dest, corrupt: dest == null };
+  }
+
+  async function bindChosenArkadeWallet(chosenId: string): Promise<boolean> {
+    const live = walletRef.current;
+    if (live.selectedWallet?.id !== chosenId) {
+      await live.selectWallet(chosenId);
+    }
+    const ready = await waitForMeshArkadeWalletBound(chosenId, () => {
+      const current = walletRef.current;
+      return {
+        selectedId: current.selectedWallet?.id ?? null,
+        openWalletId: getOpenWalletId(),
+        walletOpen: !!current.wallet && getOpenWalletId() === chosenId,
+      };
+    });
+    if (!ready) Alert.alert(t("chat.meshPayWalletNotReady"));
+    return ready;
+  }
+
   async function settlePay(row: MeshDmDisplay) {
-    const dest = row.pay_to_json
-      ? (JSON.parse(row.pay_to_json) as { kind?: string; value?: string; lightningInvoice?: string })
-      : null;
+    const parsedDest = readPayDest(row);
+    if (parsedDest.corrupt) {
+      Alert.alert(t("chat.meshPayCorruptDest"));
+      return;
+    }
+    const dest = parsedDest.dest;
+    const live = walletRef.current;
     const hooks = {
-      wallet: wallet.wallet,
-      selectedWallet: wallet.selectedWallet,
-      balance: wallet.balance,
-      balanceSats: wallet.balanceSats,
-      beginOutboundSend: wallet.beginOutboundSend,
-      endOutboundSend: wallet.endOutboundSend,
-      applyLocalSpend: wallet.applyLocalSpend,
-      bumpActivity: wallet.bumpActivity,
+      wallet: live.wallet,
+      selectedWallet: live.selectedWallet,
+      balance: live.balance,
+      balanceSats: live.balanceSats,
+      beginOutboundSend: live.beginOutboundSend,
+      endOutboundSend: live.endOutboundSend,
+      applyLocalSpend: live.applyLocalSpend,
+      bumpActivity: live.bumpActivity,
       fiatMode: fiat.fiatMode,
       depixDisplay: fiat.depixDisplay,
       holdAutoInboundForPay: fiat.holdAutoInboundForPay,
@@ -529,17 +568,25 @@ export function MeshDmThreadScreen() {
 
   async function onPay(row: MeshDmDisplay) {
     if (!meshLockLatch.isUnlocked() || !payEligible || !row.request_id) return;
-    const dest = row.pay_to_json
-      ? (JSON.parse(row.pay_to_json) as { kind?: string; value?: string; lightningInvoice?: string })
-      : null;
+    const parsedDest = readPayDest(row);
+    if (parsedDest.corrupt) {
+      Alert.alert(t("chat.meshPayCorruptDest"));
+      return;
+    }
+    const dest = parsedDest.dest;
     if (!meshPayUsesLightningRail(dest)) {
-      const choice = meshArkadeWalletChoice(wallet.wallets, wallet.selectedWallet);
+      const live = walletRef.current;
+      const choice = meshArkadeWalletChoice(live.wallets, live.selectedWallet);
       if (choice.kind === "none") {
         Alert.alert(t("chat.meshPayNoArkadeWallet"));
         return;
       }
+      if (choice.kind === "ready") {
+        const chosenId = live.selectedWallet?.id;
+        if (!chosenId || !(await bindChosenArkadeWallet(chosenId))) return;
+      }
       if (choice.kind === "auto") {
-        await wallet.selectWallet(choice.walletId);
+        if (!(await bindChosenArkadeWallet(choice.walletId))) return;
       }
       if (choice.kind === "pick") {
         setPendingPayRow(row);
@@ -555,7 +602,7 @@ export function MeshDmThreadScreen() {
     setWalletChoices(null);
     setPendingPayRow(null);
     if (!row) return;
-    await wallet.selectWallet(walletId);
+    if (!(await bindChosenArkadeWallet(walletId))) return;
     await settlePay(row);
   }
 
@@ -642,10 +689,14 @@ export function MeshDmThreadScreen() {
           );
         }
       }
-      if (parsed && !payEligible) {
+      if (parsed) {
         return (
           <ChatTextBubble
-            body={item.body}
+            body={meshPayEnvelopeLine(parsed, {
+              request: t("chat.meshPayRequestLine"),
+              declined: t("chat.meshPayDeclinedLine"),
+              sent: t("chat.meshPaySentLine"),
+            })}
             outgoing={outgoing}
             status={outgoing ? receiptLabel(item) : null}
             onLongPress={() => confirmDeleteMeshMessage(item)}
@@ -731,30 +782,40 @@ export function MeshDmThreadScreen() {
             </Button>
           </View>
         ) : null}
-        {walletChoices ? (
-          <View style={styles.walletPick}>
-            <Text style={styles.walletPickTitle}>{t("chat.meshPayPickWalletTitle")}</Text>
-            {walletChoices.map((choice) => (
+        <Modal
+          visible={!!walletChoices}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            setWalletChoices(null);
+            setPendingPayRow(null);
+          }}
+        >
+          <View style={styles.walletPickScrim}>
+            <View style={styles.walletPick}>
+              <Text style={styles.walletPickTitle}>{t("chat.meshPayPickWalletTitle")}</Text>
+              {(walletChoices ?? []).map((choice) => (
+                <Pressable
+                  key={choice.id}
+                  style={styles.walletPickRow}
+                  onPress={() => void onPayWithWallet(choice.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t("chat.meshPayUseWallet")} ${choice.label}`}
+                >
+                  <Text style={styles.walletPickLabel}>{choice.label}</Text>
+                </Pressable>
+              ))}
               <Pressable
-                key={choice.id}
-                style={styles.walletPickRow}
-                onPress={() => void onPayWithWallet(choice.id)}
-                accessibilityRole="button"
-                accessibilityLabel={`${t("chat.meshPayUseWallet")} ${choice.label}`}
+                onPress={() => {
+                  setWalletChoices(null);
+                  setPendingPayRow(null);
+                }}
               >
-                <Text style={styles.walletPickLabel}>{choice.label}</Text>
+                <Text style={styles.walletPickCancel}>{t("chat.cancel")}</Text>
               </Pressable>
-            ))}
-            <Pressable
-              onPress={() => {
-                setWalletChoices(null);
-                setPendingPayRow(null);
-              }}
-            >
-              <Text style={styles.walletPickCancel}>{t("chat.cancel")}</Text>
-            </Pressable>
+            </View>
           </View>
-        ) : null}
+        </Modal>
         <View style={styles.composerRow}>
           <Pressable
             onPress={openAttach}
@@ -932,9 +993,13 @@ const styles = StyleSheet.create({
     fontSize: 18,
     color: colors.onPrimary,
   },
+  walletPickScrim: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+  },
   walletPick: {
-    marginHorizontal: 12,
-    marginBottom: 8,
     padding: 12,
     borderRadius: 10,
     borderWidth: 1,

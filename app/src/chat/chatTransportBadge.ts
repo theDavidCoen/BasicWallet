@@ -4,8 +4,8 @@ export type ChatTransportKind = "nostr" | "mesh";
 
 export function chatTransportBadge(kind: ChatTransportKind): {
   kind: ChatTransportKind;
-  labelKey: "chat.meshTransportMesh" | "chat.transportNostrReady";
+  labelKey: "chat.meshTransportMesh" | "chat.meshTransportNostr";
 } {
   if (kind === "mesh") return { kind, labelKey: "chat.meshTransportMesh" };
-  return { kind, labelKey: "chat.transportNostrReady" };
+  return { kind, labelKey: "chat.meshTransportNostr" };
 }

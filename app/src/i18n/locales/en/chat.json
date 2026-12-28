@@ -286,5 +286,12 @@
   "meshPayPickWalletTitle": "Choose an Arkade wallet",
   "meshPayNoArkadeWallet": "Add an Arkade wallet to pay this request.",
   "meshPayUseWallet": "Pay with",
-  "requestSent": "Request · sent"
+  "requestSent": "Request · sent",
+  "meshTransportNostr": "Nostr",
+  "meshNostrSectionTitle": "Nostr chats",
+  "meshPayRequestLine": "Payment request",
+  "meshPayDeclinedLine": "Payment declined",
+  "meshPaySentLine": "Payment sent",
+  "meshPayCorruptDest": "This payment destination could not be read.",
+  "meshPayWalletNotReady": "The selected Arkade wallet is not ready yet."
 }

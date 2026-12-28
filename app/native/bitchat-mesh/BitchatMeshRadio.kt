@@ -35,6 +35,7 @@ class BitchatMeshRadio(
 ) {
   private val main = Handler(Looper.getMainLooper())
   private val links = ConcurrentHashMap<String, MeshLink>()
+  private val peripheralDisconnectExpected = ConcurrentHashMap<String, MeshLink>()
   private val rssiByPeer = ConcurrentHashMap<String, Int>()
   private val hintByAddress = ConcurrentHashMap<String, String>()
   private val peripheralNotifyOwner = ConcurrentHashMap<String, MeshLink>()
@@ -60,12 +61,17 @@ class BitchatMeshRadio(
   private val txQueue = BitchatMeshTxQueue(
     startWrite = { linkId, frame, fragment -> startLinkWrite(linkId, frame, fragment) },
     onFail = { transferId -> failPendingTransfer(transferId) },
-    onLinkTimeout = { linkId ->
-      links[linkId]?.let { link ->
-        link.closing = true
-        link.ready = false
+    onLinkTimeout = { _, token ->
+      val captured = token as? MeshLink
+      captured?.let { link ->
+        if (links[link.id] === link) {
+          link.closing = true
+          link.ready = false
+        }
       }
-      post { onLinkTimeout(linkId) }
+      post {
+        if (captured != null) onLinkTimeout(captured)
+      }
     },
   )
 
@@ -170,7 +176,16 @@ class BitchatMeshRadio(
           onConnected = { device -> post { onPeripheralConnected(device) } },
           onDisconnected = { device ->
             post {
-              dropLink("p:${device.address}")
+              val id = "p:${device.address}"
+              val link = links[id]
+              val expected = peripheralDisconnectExpected.remove(device.address)
+              if (expected != null && expected !== link) {
+                onPeripheralNotifyDisconnected(device.address)
+                return@post
+              }
+              if (link != null && !link.central && link.device.address == device.address) {
+                dropLink(link)
+              }
               onPeripheralNotifyDisconnected(device.address)
             }
           },
@@ -539,6 +554,7 @@ class BitchatMeshRadio(
     val id = "c:${device.address}"
     val link = MeshLink(id = id, device = device, central = true, hintPeerId = hint?.copyOf())
     links[id] = link
+    txQueue.bindToken(id, link)
     Log.d("BitchatMesh", "central connect")
     val gatt = device.connectGatt(context, false, gattCallback(link), BluetoothDevice.TRANSPORT_LE)
     if (gatt == null) {
@@ -576,6 +592,7 @@ class BitchatMeshRadio(
     pendingMtu.remove(device.address)?.let { link.mtu = it }
     link.subscribed = gattServer?.isSubscribed(device) == true
     links[id] = link
+    txQueue.bindToken(id, link)
     Log.d("BitchatMesh", "peripheral link up")
     schedulePeripheralSubscribeTimeout(link)
     if (link.mtu > 23) {
@@ -631,6 +648,7 @@ class BitchatMeshRadio(
       link = MeshLink(id = id, device = device, central = false, subscribed = true)
       pendingMtu.remove(device.address)?.let { link.mtu = it }
       links[id] = link
+      txQueue.bindToken(id, link)
       Log.d("BitchatMesh", "peripheral link up")
       if (link.mtu > 23) {
         applyMtu(link, link.mtu)
@@ -774,22 +792,20 @@ class BitchatMeshRadio(
   }
 
   @SuppressLint("MissingPermission")
-  private fun onLinkTimeout(linkId: String) {
-    val link = links[linkId]
+  private fun onLinkTimeout(link: MeshLink) {
+    if (links[link.id] !== link) return
     Log.d("BitchatMesh", "tx timeout reset link")
-    if (link != null) {
-      link.closing = true
-      if (link.central) {
-        try {
-          link.gatt?.disconnect()
-        } catch (_: Exception) {
-        }
-      } else {
-        gattServer?.cancelConnection(link.device)
+    link.closing = true
+    if (link.central) {
+      try {
+        link.gatt?.disconnect()
+      } catch (_: Exception) {
       }
+    } else {
+      gattServer?.cancelConnection(link.device)
     }
-    dropLink(linkId)
-    if (linkId.startsWith("p:")) onPeripheralNotifyDisconnected(linkId.removePrefix("p:"))
+    dropLink(link)
+    if (!link.central) onPeripheralNotifyDisconnected(link.device.address)
   }
 
   private fun dropLink(link: MeshLink) {
@@ -805,7 +821,10 @@ class BitchatMeshRadio(
     cancelPeripheralSubscribeTimeout(linkId)
     txQueue.clearLink(linkId)
     val link = links.remove(linkId) ?: return
-    if (!link.central) beginPeripheralNotifyDrain(link)
+    if (!link.central) {
+      peripheralDisconnectExpected[link.device.address] = link
+      beginPeripheralNotifyDrain(link)
+    }
     Log.d("BitchatMesh", if (link.central) "central disconnect" else "peripheral disconnect")
     releaseSlot()
     settleConnect(link)

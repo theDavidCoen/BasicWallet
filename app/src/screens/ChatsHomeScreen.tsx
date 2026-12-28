@@ -23,7 +23,7 @@ export function ChatsHomeScreen({ chatTabActive }: { chatTabActive: boolean }) {
   const [inbox, setInbox] = useState<MeshInboxRow[]>([]);
   const [nicks, setNicks] = useState<Record<string, string>>({});
   const [snap, setSnap] = useState(() => getMeshRuntimeSnapshot());
-  const badge = chatTransportBadge("mesh");
+  const meshBadge = chatTransportBadge("mesh");
 
   const reload = useCallback(async () => {
     try {
@@ -63,12 +63,16 @@ export function ChatsHomeScreen({ chatTabActive }: { chatTabActive: boolean }) {
           {inbox.map((row) => {
             const live = snap.peers.find((peer) => peer.peerIdHex.toLowerCase() === row.peer_id_hex);
             const name = meshPeerLabel(row.peer_id_hex, live?.nickname, nicks[row.peer_id_hex]);
-            const preview = meshDmPreviewText(row.preview, {
-              payRequest: t("chat.meshPreviewPayRequest"),
-              payDecline: t("chat.meshPreviewPayDecline"),
-              payment: t("chat.meshPreviewPayment"),
-              file: t("chat.meshPreviewFile"),
-            });
+            const preview = meshDmPreviewText(
+              row.preview,
+              {
+                payRequest: t("chat.meshPreviewPayRequest"),
+                payDecline: t("chat.meshPreviewPayDecline"),
+                payment: t("chat.meshPreviewPayment"),
+                file: t("chat.meshPreviewFile"),
+              },
+              row.kind,
+            );
             return (
               <Pressable
                 key={row.peer_id_hex}
@@ -79,7 +83,7 @@ export function ChatsHomeScreen({ chatTabActive }: { chatTabActive: boolean }) {
               >
                 <View style={styles.rowTop}>
                   <Text style={[styles.name, row.unread_count > 0 && styles.nameUnread]}>{name}</Text>
-                  <Text style={styles.badge}>{t(badge.labelKey)}</Text>
+                  <Text style={styles.badge}>{t(meshBadge.labelKey)}</Text>
                 </View>
                 <Text style={styles.preview} numberOfLines={1}>
                   {preview}
@@ -94,6 +98,15 @@ export function ChatsHomeScreen({ chatTabActive }: { chatTabActive: boolean }) {
           })}
         </View>
       ) : null}
+      <View
+        style={[
+          styles.nostrHead,
+          inbox.length === 0 ? { paddingTop: Math.max(insets.top, 12) + 8 } : null,
+        ]}
+      >
+        <Text style={styles.section}>{t("chat.meshNostrSectionTitle")}</Text>
+        <Text style={styles.badge}>{t("chat.meshTransportNostr")}</Text>
+      </View>
       <View style={styles.hub}>
         <PayHubScreen chatTabActive={chatTabActive} />
       </View>
@@ -152,4 +165,11 @@ const styles = StyleSheet.create({
     color: "#7dcea0",
   },
   hub: { flex: 1 },
+  nostrHead: {
+    paddingHorizontal: 16,
+    paddingBottom: 4,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
 });

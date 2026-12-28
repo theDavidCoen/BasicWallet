@@ -772,6 +772,13 @@ async function main() {
     "meshPayNoArkadeWallet",
     "meshPayUseWallet",
     "requestSent",
+    "meshTransportNostr",
+    "meshNostrSectionTitle",
+    "meshPayRequestLine",
+    "meshPayDeclinedLine",
+    "meshPaySentLine",
+    "meshPayCorruptDest",
+    "meshPayWalletNotReady",
   ];
   for (const loc of ["en", "it", "pt"] as const) {
     const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
@@ -2027,6 +2034,74 @@ async function main() {
       channels.includes('navigation.navigate("MeshDmThread"') &&
       channels.includes('t("chat.meshPublicChannelsTitle")'),
   );
+  const serverDisconnectFn = radioKt.slice(
+    radioKt.indexOf("onDisconnected = { device ->"),
+    radioKt.indexOf("onNotifySent = { device, ok ->"),
+  );
+  const linkTimeoutFn = radioKt.slice(
+    radioKt.indexOf("private fun onLinkTimeout"),
+    radioKt.indexOf("private fun dropLink(link: MeshLink)"),
+  );
+  const txQueueKt = read("app/native/bitchat-mesh/BitchatMeshTxQueue.kt");
+  const inboxStore = read("app/src/mesh/meshDmStore.ts");
+  const walletPickLive = existsSync(join(repoRoot, "app/src/screens/meshPayWalletPick.ts"))
+    ? read("app/src/screens/meshPayWalletPick.ts")
+    : "";
+  const linkSimSrc = existsSync(join(repoRoot, "app/src/mesh/meshLinkGuardSim.ts"))
+    ? read("app/src/mesh/meshLinkGuardSim.ts")
+    : "";
+  assert(
+    "mesh Pay binds settlement to the chosen Arkade wallet id",
+    threadScreen.includes("walletRef") &&
+      threadScreen.includes("waitForMeshArkadeWalletBound") &&
+      threadScreen.includes("selectedWallet?.id") &&
+      walletPickLive.includes("export async function waitForMeshArkadeWalletBound") &&
+      walletPickLive.includes("meshArkadeWalletBound"),
+  );
+  assert(
+    "GATT server disconnect and TX timeout drop the captured MeshLink instance",
+    serverDisconnectFn.includes("dropLink(link)") &&
+      !serverDisconnectFn.includes('dropLink("p:') &&
+      linkTimeoutFn.includes("dropLink(link)") &&
+      !linkTimeoutFn.includes("dropLink(linkId)") &&
+      txQueueKt.includes("onLinkTimeout") &&
+      (txQueueKt.includes("token") || radioKt.includes("txTimeoutTokens")),
+  );
+  assert(
+    "open mesh thread never renders raw Pay-in-Chat JSON",
+    threadScreen.includes("meshPayEnvelopeLine") &&
+      !threadScreen.includes("body={item.body}") &&
+      threadScreen.includes("payEligible"),
+  );
+  assert(
+    "Chats tab surfaces a Nostr transport tag without editing PayHubScreen",
+    chatsHome.includes("meshNostrSectionTitle") &&
+      chatsHome.includes("meshTransportNostr") &&
+      chatsHome.includes("PayHubScreen"),
+  );
+  assert(
+    "mesh inbox rows carry kind so file previews stay labeled",
+    inboxStore.includes("kind: row.kind") &&
+      chatsHome.includes("row.kind") &&
+      chatsHome.includes("meshDmPreviewText"),
+  );
+  assert(
+    "multi-wallet Arkade picker is a modal",
+    threadScreen.includes("<Modal") &&
+      threadScreen.includes("walletChoices") &&
+      threadScreen.includes("chat.cancel"),
+  );
+  assert(
+    "mesh Pay parses pay_to_json through a guarded helper",
+    threadScreen.includes("meshPayDestinationFromJson") &&
+      !threadScreen.includes("JSON.parse(row.pay_to_json)"),
+  );
+  assert(
+    "BLE link-replacement guard sim exists",
+    linkSimSrc.includes("export class MeshLinkGuardSim") &&
+      linkSimSrc.includes("dropLinkInstance") &&
+      linkSimSrc.includes("PERIPHERAL_SUBSCRIBE_GRACE_MS"),
+  );
   if (previewSrc) {
     const { meshDmPreviewText } = await import("../src/mesh/meshDmPreview");
     assert("preview keeps qwerty", meshDmPreviewText("qwerty") === "qwerty");
@@ -2066,8 +2141,140 @@ async function main() {
     assert("no Arkade wallet is explicit", meshArkadeWalletChoice([ln], ln).kind === "none");
     const ark2 = { ...ark, id: "w3", label: "Savings" };
     assert("multiple Arkade wallets need a picker", meshArkadeWalletChoice([ark, ark2], ln).kind === "pick");
+    const walletBind = await import("../src/screens/meshPayWalletPick");
+    if (
+      typeof walletBind.meshArkadeWalletBound !== "function" ||
+      typeof walletBind.waitForMeshArkadeWalletBound !== "function"
+    ) {
+      assert("wallet-id binding helpers exist", false);
+    } else {
+      assert(
+        "stale Lightning selection is not bound to Arkade wallet B",
+        walletBind.meshArkadeWalletBound({
+          chosenId: "w3",
+          selectedId: "w2",
+          openWalletId: "w2",
+          walletOpen: true,
+        }) === false,
+      );
+      let live = {
+        selectedId: "w2" as string | null,
+        openWalletId: "w2" as string | null,
+        walletOpen: true,
+      };
+      let ticks = 0;
+      const bound = await walletBind.waitForMeshArkadeWalletBound("w3", () => live, {
+        timeoutMs: 200,
+        intervalMs: 10,
+        sleep: async () => {
+          ticks += 1;
+          if (ticks >= 2) {
+            live = { selectedId: "w3", openWalletId: "w3", walletOpen: true };
+          }
+        },
+      });
+      assert("wallet-id binding waits until Arkade wallet B is open", bound === true && ticks >= 2);
+      const timedOut = await walletBind.waitForMeshArkadeWalletBound(
+        "w3",
+        () => ({ selectedId: "w2", openWalletId: "w2", walletOpen: true }),
+        { timeoutMs: 30, intervalMs: 10, sleep: async () => undefined },
+      );
+      assert("wallet-id binding fails closed when the chosen wallet never opens", timedOut === false);
+    }
   } else {
     assert("meshPayWalletPick helper exists", false);
+  }
+  if (previewSrc) {
+    const { meshDmPreviewText } = await import("../src/mesh/meshDmPreview");
+    assert("file kind preview uses File label", meshDmPreviewText("", undefined, "file") === "File");
+  }
+  if (existsSync(join(repoRoot, "app/src/mesh/meshPayEnvelopeLine.ts"))) {
+    const { meshPayEnvelopeLine } = await import("../src/mesh/meshPayEnvelopeLine");
+    assert(
+      "pay request envelope line hides JSON",
+      meshPayEnvelopeLine(
+        { type: "basic.wallet.chat.pay_request", amountSats: 21 },
+        { request: "Payment request", declined: "Payment declined", sent: "Payment sent" },
+      ) === "Payment request · 21 sats",
+    );
+    assert(
+      "pay decline envelope line hides JSON",
+      meshPayEnvelopeLine(
+        { type: "basic.wallet.chat.pay_decline" },
+        { request: "Payment request", declined: "Payment declined", sent: "Payment sent" },
+      ) === "Payment declined",
+    );
+  } else {
+    assert("meshPayEnvelopeLine helper exists", false);
+  }
+  const payChecks = await import("../src/screens/meshPayChecks");
+  if (typeof payChecks.meshPayDestinationFromJson !== "function") {
+    assert("guarded pay dest parser exists", false);
+  } else {
+    assert(
+      "guarded pay dest parser accepts ark JSON",
+      payChecks.meshPayDestinationFromJson('{"kind":"ark","value":"tark1qq"}')?.kind === "ark",
+    );
+    assert(
+      "guarded pay dest parser rejects corrupt JSON",
+      payChecks.meshPayDestinationFromJson("{nope") === null,
+    );
+  }
+  if (existsSync(join(repoRoot, "app/src/mesh/meshLinkGuardSim.ts"))) {
+    const { MeshLinkGuardSim } = await import("../src/mesh/meshLinkGuardSim");
+    const staleDisc = new MeshLinkGuardSim();
+    const l1 = staleDisc.addLink("c:aa", true);
+    staleDisc.markReady(l1);
+    staleDisc.dropLinkInstance(l1);
+    const l2 = staleDisc.addLink("c:aa", true);
+    staleDisc.markReady(l2);
+    staleDisc.onDisconnected(l1);
+    assert(
+      "stale DISCONNECTED after replacement keeps L2",
+      staleDisc.live("c:aa") === l2 && staleDisc.slotCount() === 1 && staleDisc.nativeReadyCount() === 1,
+    );
+    const staleMtu = new MeshLinkGuardSim();
+    const m1 = staleMtu.addLink("c:bb", true);
+    staleMtu.dropLinkInstance(m1);
+    const m2 = staleMtu.addLink("c:bb", true);
+    staleMtu.markReady(m2);
+    staleMtu.onMtuChanged(m1, 512);
+    assert(
+      "stale onMtuChanged after replacement keeps L2",
+      staleMtu.live("c:bb") === m2 && staleMtu.slotCount() === 1 && staleMtu.nativeReadyCount() === 1,
+    );
+    const lateSub = new MeshLinkGuardSim();
+    const unready = lateSub.addLink("c:cc", true);
+    lateSub.onPeripheralSubscribed("cc");
+    assert(
+      "late peripheral subscribe drops unready central",
+      lateSub.live("c:cc") == null &&
+        lateSub.live("p:cc") != null &&
+        lateSub.live("p:cc") !== unready &&
+        lateSub.slotCount() === 1,
+    );
+    const grace = new MeshLinkGuardSim();
+    const peripheral = grace.addLink("p:dd", false);
+    grace.nowMs = peripheral.createdAtMs + 500;
+    grace.onScanHit("dd");
+    assert(
+      "scan hit inside subscribe grace keeps the peripheral",
+      grace.live("p:dd") === peripheral && grace.live("c:dd") == null && grace.slotCount() === 1,
+    );
+    const timeout = new MeshLinkGuardSim();
+    const t1 = timeout.addLink("c:ee", true);
+    timeout.markReady(t1);
+    timeout.queueTxTimeout(t1);
+    timeout.dropLinkInstance(t1);
+    const t2 = timeout.addLink("c:ee", true);
+    timeout.markReady(t2);
+    timeout.fireQueuedTxTimeout();
+    assert(
+      "queued TX timeout for L1 does not drop replacement L2",
+      timeout.live("c:ee") === t2 && timeout.slotCount() === 1 && timeout.nativeReadyCount() === 1,
+    );
+  } else {
+    assert("meshLinkGuardSim helper exists", false);
   }
 
   const cancelJni = read("native/rust/bitchat-mesh-jni/src/lib.rs");

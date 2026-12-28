@@ -53,6 +53,30 @@ export type MeshPayDest = {
   lightningInvoice?: string;
 } | null;
 
+export function meshPayDestinationFromJson(payToJson: string | null | undefined): MeshPayDest {
+  if (!payToJson) return null;
+  try {
+    const parsed = JSON.parse(payToJson) as {
+      kind?: string;
+      value?: string;
+      lightningInvoice?: string;
+    };
+    if ((parsed.kind === "ark" || parsed.kind === "bolt11" || parsed.kind === "lnurl") && parsed.value) {
+      return {
+        kind: parsed.kind,
+        value: parsed.value,
+        lightningInvoice: parsed.lightningInvoice,
+      };
+    }
+    if (parsed.lightningInvoice) {
+      return { kind: "bolt11", value: parsed.lightningInvoice, lightningInvoice: parsed.lightningInvoice };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /** Ark preferredReceive stays the pay path whenever a usable ark address is present. */
 export function meshPayUsesLightningRail(dest: MeshPayDest | undefined): boolean {
   if (!dest) return false;

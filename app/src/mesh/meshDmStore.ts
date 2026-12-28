@@ -45,6 +45,7 @@ export type MeshNpubLinkRow = {
 export type MeshInboxRow = {
   peer_id_hex: string;
   preview: string;
+  kind: string;
   timestamp_ms: number;
   unread_count: number;
 };
@@ -290,6 +291,7 @@ export async function listMeshDmInbox(): Promise<MeshInboxRow[]> {
     return {
       peer_id_hex: row.peer_id_hex,
       preview,
+      kind: row.kind,
       timestamp_ms: row.timestamp_ms,
       unread_count: unreadMap.get(row.peer_id_hex) ?? 0,
     };

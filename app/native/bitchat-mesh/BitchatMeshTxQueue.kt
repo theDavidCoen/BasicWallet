@@ -15,7 +15,7 @@ import java.util.ArrayDeque
 class BitchatMeshTxQueue(
   private val startWrite: (linkId: String, frame: ByteArray, fragment: Boolean) -> Boolean,
   private val onFail: (transferId: String?) -> Unit,
-  private val onLinkTimeout: (linkId: String) -> Unit = {},
+  private val onLinkTimeout: (linkId: String, token: Any?) -> Unit = { _, _ -> },
 ) {
   private data class Item(
     val frame: ByteArray,
@@ -28,6 +28,12 @@ class BitchatMeshTxQueue(
   private val inFlight = HashSet<String>()
   private val main = Handler(Looper.getMainLooper())
   private val timeouts = HashMap<String, Runnable>()
+  private val tokens = HashMap<String, Any>()
+
+  @Synchronized
+  fun bindToken(linkId: String, token: Any) {
+    tokens[linkId] = token
+  }
 
   @Synchronized
   fun enqueue(linkId: String, frame: ByteArray, transferId: String?, fragment: Boolean): Boolean {
@@ -63,6 +69,7 @@ class BitchatMeshTxQueue(
     cancelTimeout(linkId)
     inFlight.remove(linkId)
     queues.remove(linkId)?.forEach { onFail(it.transferId) }
+    tokens.remove(linkId)
   }
 
   @Synchronized
@@ -82,13 +89,15 @@ class BitchatMeshTxQueue(
       retryOrDrop(linkId, next)
       return
     }
+    val token = tokens[linkId]
     val timeout = Runnable {
       synchronized(this) {
         if (!inFlight.contains(linkId)) return@synchronized
+        if (tokens[linkId] !== token) return@synchronized
         Log.d("BitchatMesh", "tx timeout reset link")
         inFlight.remove(linkId)
         clearLink(linkId)
-        main.post { onLinkTimeout(linkId) }
+        main.post { onLinkTimeout(linkId, token) }
       }
     }
     timeouts[linkId] = timeout
