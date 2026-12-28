@@ -34,6 +34,7 @@ import {
 import { useI18n } from "../i18n";
 import { armHomeTourIfNeeded } from "../home/homeTour";
 import { useWallet } from "../wallet/WalletProvider";
+import { releaseSplash } from "../boot/splashHold";
 
 /**
  * Penpot `11 Onboarding Create` (390×844):
@@ -225,6 +226,7 @@ export function OnboardingCreateScreen() {
           paddingBottom: Math.max(insets.bottom, 12) + 8,
         },
       ]}
+      onLayout={() => releaseSplash()}
     >
       <View style={[styles.logoWrap, { marginTop: logoMarginTop }]}>
         <BasicLogo scale={PENPOT.logoScale} />

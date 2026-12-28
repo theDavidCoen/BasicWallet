@@ -28,6 +28,13 @@ import {
   subscribeAppUnlockFromPresence,
 } from "./presencePrompt";
 import { isOsShareSheetActive } from "./osShareSheet";
+import { releaseSplash } from "../boot/splashHold";
+import {
+  clearOsPickerLockRequired,
+  noteOsPickerActive,
+  noteOsPickerBackground,
+  readOsPickerLatchView,
+} from "./osPickerLatch";
 import {
   flushEncryptedBackupAfterUnlock,
   lockBackupPassphraseSession,
@@ -95,6 +102,7 @@ export function AppLockGate({ children }: { children: ReactNode }) {
     setError(null);
     setMode("bio");
     pendingUserRetryRef.current = false;
+    clearOsPickerLockRequired();
     // Push deep-link / other deferred UI — after lock overlay clears.
     notifyAppUnlocked();
     // Far off the unlock paint path — PBKDF2 must not run during Home mount.
@@ -308,6 +316,22 @@ export function AppLockGate({ children }: { children: ReactNode }) {
         if (isOsShareSheetActive()) {
           return;
         }
+        const pickerBg = noteOsPickerBackground(Date.now());
+        if (pickerBg === "exempt") {
+          lockBackupPassphraseSession();
+          return;
+        }
+        if (pickerBg === "lock") {
+          abortStaleBioAuth();
+          lockBackupPassphraseSession();
+          if (lockEnabled && hasWallet) {
+            unlockedRef.current = false;
+            setUnlocked(false);
+            setMode("bio");
+            setLockEpoch((n) => n + 1);
+          }
+          return;
+        }
         // Always abort — hung authenticateAsync + presence grace were leaving
         // Unlock with unlockingRef/busy stuck after warm resume (Xiaomi).
         abortStaleBioAuth();
@@ -326,6 +350,22 @@ export function AppLockGate({ children }: { children: ReactNode }) {
         if (isPresencePromptInFlight()) return;
         // Returning from OS share — stay unlocked (do not re-enter Unlock).
         if (isOsShareSheetActive()) return;
+
+        const pickerActive = noteOsPickerActive(Date.now());
+        if (pickerActive === "keep") {
+          return;
+        }
+        if (
+          pickerActive === "lock" ||
+          readOsPickerLatchView(Date.now()).lockRequired
+        ) {
+          if (lockEnabled && hasWallet) {
+            abortStaleBioAuth();
+            enterLocked();
+            setLockEpoch((n) => n + 1);
+          }
+          return;
+        }
 
         // Fresh interactive Unlock after Home/recents (clear grace + latches).
         abortStaleBioAuth();
@@ -369,6 +409,7 @@ export function AppLockGate({ children }: { children: ReactNode }) {
           ]}
           pointerEvents="auto"
           collapsable={false}
+          onLayout={() => releaseSplash()}
         >
           {mode === "pin" && pinAvailable ? (
             <UnlockPinPad

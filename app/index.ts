@@ -15,7 +15,9 @@ import "react-native-gesture-handler";
 import "react-native-reanimated";
 import { registerRootComponent } from "expo";
 import { installAppLogCapture } from "./src/diagnostics/appLog";
+import { holdSplash } from "./src/boot/splashHold";
 import App from "./App";
 
+holdSplash();
 installAppLogCapture();
 registerRootComponent(App);

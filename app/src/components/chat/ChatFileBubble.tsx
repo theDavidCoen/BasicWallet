@@ -3,7 +3,7 @@
  * Audio is a file row with no playback control.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { colors } from "../../theme/colors";
 import { useI18n } from "../../i18n";
@@ -15,6 +15,14 @@ import { updateChatMessage, getChatThread, getChatMessage } from "../../chat/cha
 import { getContact } from "../../contacts/contactStore";
 import { isChatInvitePending } from "../../chat/contactPeer";
 import type { RemoteMediaMarker } from "../../chat/chatMediaMarker";
+import { ChatImagePreview } from "./ChatImagePreview";
+import { Alert } from "../../ui/basicAlert";
+import {
+  bytesToBase64 as galleryBytesToBase64,
+  deleteNostrGalleryTemp,
+  writeNostrGalleryTemp,
+} from "../../media/nostrGalleryTemp";
+import { saveImageToGallery } from "../../media/saveImageToGallery";
 
 const IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
@@ -96,6 +104,10 @@ export function ChatFileBubble({
   const [busy, setBusy] = useState(false);
   const [localStatus, setLocalStatus] = useState(fileStatus);
   const [tooLarge, setTooLarge] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewFullUri, setPreviewFullUri] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const tempHeldRef = useRef(false);
   const name = fileName?.trim() || t("chat.fileFallbackName");
   const mime = mimeType ?? "application/octet-stream";
   const sizeLabel =
@@ -110,9 +122,58 @@ export function ChatFileBubble({
     return `data:${mime};base64,${bytesToBase64(att.bytes)}`;
   }, [attachmentId, fileSize, localStatus, mime]);
 
+  async function closePreview() {
+    setPreviewOpen(false);
+    setPreviewFullUri(null);
+    if (tempHeldRef.current && attachmentId) {
+      tempHeldRef.current = false;
+      await deleteNostrGalleryTemp(attachmentId, mime);
+    }
+  }
+
+  async function openReadyPreview() {
+    if (!attachmentId || !IMAGE_MIME.has(mime)) return;
+    const att = getChatAttachment(attachmentId);
+    if (!att || att.bytes.length === 0) return;
+    const overCap =
+      att.bytes.length > MAX_PREVIEW_BYTES || (fileSize ?? 0) > MAX_PREVIEW_BYTES;
+    if (overCap) {
+      const uri = await writeNostrGalleryTemp(attachmentId, mime, att.bytes);
+      tempHeldRef.current = true;
+      setPreviewFullUri(uri.startsWith("file://") ? uri : `file://${uri}`);
+    } else {
+      setPreviewFullUri(`data:${mime};base64,${galleryBytesToBase64(att.bytes)}`);
+    }
+    setPreviewOpen(true);
+  }
+
+  async function onSavePreview() {
+    if (!attachmentId || saving) return;
+    const att = getChatAttachment(attachmentId);
+    if (!att || att.bytes.length === 0) {
+      Alert.alert(t("chat.imageSaveFailed"));
+      return;
+    }
+    setSaving(true);
+    try {
+      const uri = await writeNostrGalleryTemp(attachmentId, mime, att.bytes);
+      tempHeldRef.current = true;
+      await saveImageToGallery(uri, mime, attachmentId);
+    } catch {
+      Alert.alert(t("chat.imageSaveFailed"));
+    } finally {
+      await deleteNostrGalleryTemp(attachmentId, mime);
+      tempHeldRef.current = false;
+      setSaving(false);
+    }
+  }
+
   async function onTap() {
     if (busy) return;
-    if (localStatus === "ready") return;
+    if (localStatus === "ready") {
+      if (IMAGE_MIME.has(mime)) await openReadyPreview();
+      return;
+    }
     const thread = getChatThread(contactId);
     const format = thread?.peerFormat ?? "unknown";
     const contact = getContact(contactId);
@@ -175,29 +236,38 @@ export function ChatFileBubble({
           : "";
 
   return (
-    <Pressable
-      onPress={() => void onTap()}
-      onLongPress={onLongPress}
-      delayLongPress={350}
-      accessibilityRole="button"
-      accessibilityLabel={name}
-    >
-      <View style={[styles.wrap, outgoing ? styles.out : styles.in]}>
-        {previewUri ? (
-          <Image source={{ uri: previewUri }} style={styles.preview} resizeMode="cover" />
-        ) : null}
-        <Text style={[styles.name, outgoing ? styles.nameOut : styles.nameIn]}>{name}</Text>
-        <Text style={[styles.meta, outgoing && styles.metaOut]}>
-          {[mime, sizeLabel].filter(Boolean).join(" · ")}
-        </Text>
-        {statusLine ? (
-          <Text style={[styles.meta, outgoing && styles.metaOut]}>{statusLine}</Text>
-        ) : null}
-        {timeLabel ? (
-          <Text style={[styles.meta, outgoing && styles.metaOut]}>{timeLabel}</Text>
-        ) : null}
-      </View>
-    </Pressable>
+    <>
+      <Pressable
+        onPress={() => void onTap()}
+        onLongPress={onLongPress}
+        delayLongPress={350}
+        accessibilityRole="button"
+        accessibilityLabel={name}
+      >
+        <View style={[styles.wrap, outgoing ? styles.out : styles.in]}>
+          {previewUri ? (
+            <Image source={{ uri: previewUri }} style={styles.preview} resizeMode="cover" />
+          ) : null}
+          <Text style={[styles.name, outgoing ? styles.nameOut : styles.nameIn]}>{name}</Text>
+          <Text style={[styles.meta, outgoing && styles.metaOut]}>
+            {[mime, sizeLabel].filter(Boolean).join(" · ")}
+          </Text>
+          {statusLine ? (
+            <Text style={[styles.meta, outgoing && styles.metaOut]}>{statusLine}</Text>
+          ) : null}
+          {timeLabel ? (
+            <Text style={[styles.meta, outgoing && styles.metaOut]}>{timeLabel}</Text>
+          ) : null}
+        </View>
+      </Pressable>
+      <ChatImagePreview
+        visible={previewOpen}
+        uri={previewFullUri}
+        saving={saving}
+        onClose={() => void closePreview()}
+        onSave={() => void onSavePreview()}
+      />
+    </>
   );
 }
 

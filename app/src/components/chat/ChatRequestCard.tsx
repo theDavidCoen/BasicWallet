@@ -67,7 +67,7 @@ export function ChatRequestCard({
           {memo}
         </Text>
       ) : null}
-      {!outgoing && pending ? (
+      {!outgoing && pending && onPay && onDecline ? (
         <View style={styles.actions}>
           <Pressable
             style={styles.declineBtn}

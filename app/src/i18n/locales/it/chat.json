@@ -295,5 +295,7 @@
   "meshPayDeclinedLine": "Pagamento rifiutato",
   "meshPaySentLine": "Pagamento inviato",
   "meshPayCorruptDest": "Destinazione di pagamento non leggibile.",
-  "meshPayWalletNotReady": "Il wallet Arkade selezionato non e ancora pronto."
+  "meshPayWalletNotReady": "Il wallet Arkade selezionato non e ancora pronto.",
+  "imageSave": "Salva",
+  "imageSaveFailed": "Impossibile salvare questa immagine."
 }
