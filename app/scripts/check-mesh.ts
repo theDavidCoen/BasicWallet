@@ -1654,13 +1654,29 @@ async function main() {
     !txKt.includes("q.clear()") && txKt.includes("retry"),
   );
   const onCompleteFn = txKt.slice(txKt.indexOf("fun onComplete"), txKt.indexOf("fun clearLink"));
+  const pumpFn = txKt.slice(txKt.indexOf("private fun pump"), txKt.indexOf("private fun onSoftTimeout"));
+  const softTimeoutFn = txKt.slice(txKt.indexOf("private fun onSoftTimeout"), txKt.indexOf("private fun onHardTimeout"));
   assert(
-    "TX queue ignores late completion callbacks from a timed-out write",
-    txKt.includes("inFlightGen") &&
-      onCompleteFn.includes("inFlightGen") &&
-      onCompleteFn.includes("awaitingStaleCallback") &&
-      onCompleteFn.includes("tx late callback ignored") &&
-      onCompleteFn.includes("if (gen == null || !inFlight.contains(linkId))"),
+    "TX queue keeps a timed-out write in flight until its callback arrives",
+    pumpFn.includes("2_000") &&
+      pumpFn.includes("onSoftTimeout") &&
+      !softTimeoutFn.includes("retryOrDrop") &&
+      !softTimeoutFn.includes("inFlight.remove") &&
+      softTimeoutFn.includes("tx timeout waiting callback"),
+  );
+  assert(
+    "late TX success after timeout completes the write instead of counting a failed attempt",
+    onCompleteFn.includes("pollFirst") &&
+      !onCompleteFn.includes("awaitingStaleCallback") &&
+      onCompleteFn.includes("if (!success)") &&
+      /if \(!success\) \{\s*retryOrDrop/.test(onCompleteFn),
+  );
+  assert(
+    "TX queue does not start the next write while a timed-out callback is outstanding",
+    pumpFn.includes("discardNextCallback") &&
+      txKt.includes("discardNextCallback") &&
+      onCompleteFn.includes("discardNextCallback") &&
+      radioKt.includes("onStall"),
   );
   const bufferFn = radioKt.slice(
     radioKt.indexOf("private fun bufferUntilReady"),

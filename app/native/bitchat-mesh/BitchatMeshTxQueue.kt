@@ -9,12 +9,13 @@ import java.util.ArrayDeque
  * One in-flight GATT write or notify per link. Queue cap 256.
  * Fragment trains use write-with-response and must complete well under 30 s.
  * A single failed write retries that item, then drops only that item.
- * Completion callbacks are tagged with a per-write generation so a late
- * callback from a timed-out write cannot finish or drop a different frame.
+ * Android write/notify callbacks carry only linkId, so the next write on a
+ * link starts only after the outstanding callback is consumed.
  */
 class BitchatMeshTxQueue(
   private val startWrite: (linkId: String, frame: ByteArray, fragment: Boolean) -> Boolean,
   private val onFail: (transferId: String?) -> Unit,
+  private val onStall: (linkId: String) -> Unit = {},
 ) {
   private data class Item(
     val frame: ByteArray,
@@ -27,10 +28,11 @@ class BitchatMeshTxQueue(
   private val inFlight = HashSet<String>()
   private val inFlightGen = HashMap<String, Int>()
   private val nextGen = HashMap<String, Int>()
-  private val awaitingStaleCallback = HashSet<String>()
-  private val staleRetry = HashMap<String, Runnable>()
+  private val discardNextCallback = HashSet<String>()
   private val main = Handler(Looper.getMainLooper())
   private val timeouts = HashMap<String, Runnable>()
+  private val hardTimeouts = HashMap<String, Runnable>()
+  private val stallTimeouts = HashMap<String, Runnable>()
 
   @Synchronized
   fun enqueue(linkId: String, frame: ByteArray, transferId: String?, fragment: Boolean): Boolean {
@@ -46,19 +48,18 @@ class BitchatMeshTxQueue(
 
   @Synchronized
   fun onComplete(linkId: String, success: Boolean) {
-    val stale = staleRetry.remove(linkId)
-    if (stale != null || awaitingStaleCallback.remove(linkId)) {
-      stale?.let { main.removeCallbacks(it) }
-      Log.d("BitchatMesh", "tx late callback ignored")
-      retryOrDrop(linkId, queues[linkId]?.peekFirst())
-      return
-    }
-    val gen = inFlightGen[linkId]
-    if (gen == null || !inFlight.contains(linkId)) {
-      Log.d("BitchatMesh", "tx late callback ignored")
-      return
-    }
     cancelTimeout(linkId)
+    cancelHardTimeout(linkId)
+    cancelStallTimeout(linkId)
+    if (discardNextCallback.remove(linkId)) {
+      Log.d("BitchatMesh", "tx late callback consumed")
+      pump(linkId)
+      return
+    }
+    if (!inFlight.contains(linkId)) {
+      Log.d("BitchatMesh", "tx late callback ignored")
+      return
+    }
     inFlight.remove(linkId)
     inFlightGen.remove(linkId)
     val q = queues[linkId]
@@ -74,21 +75,24 @@ class BitchatMeshTxQueue(
   @Synchronized
   fun clearLink(linkId: String) {
     cancelTimeout(linkId)
-    cancelStaleRetry(linkId)
+    cancelHardTimeout(linkId)
+    cancelStallTimeout(linkId)
     inFlight.remove(linkId)
     inFlightGen.remove(linkId)
     nextGen.remove(linkId)
+    discardNextCallback.remove(linkId)
     queues.remove(linkId)?.forEach { onFail(it.transferId) }
   }
 
   @Synchronized
   fun clearAll() {
     for (id in queues.keys.toList()) clearLink(id)
+    for (id in discardNextCallback.toList()) discardNextCallback.remove(id)
   }
 
   @Synchronized
   private fun pump(linkId: String) {
-    if (inFlight.contains(linkId) || awaitingStaleCallback.contains(linkId)) return
+    if (inFlight.contains(linkId) || discardNextCallback.contains(linkId)) return
     val q = queues[linkId] ?: return
     val next = q.peekFirst() ?: return
     val gen = (nextGen[linkId] ?: 0) + 1
@@ -104,21 +108,7 @@ class BitchatMeshTxQueue(
     }
     val timeout = Runnable {
       synchronized(this) {
-        if (inFlight.contains(linkId) && inFlightGen[linkId] == gen) {
-          inFlight.remove(linkId)
-          inFlightGen.remove(linkId)
-          awaitingStaleCallback.add(linkId)
-          val retry = Runnable {
-            synchronized(this) {
-              if (awaitingStaleCallback.remove(linkId)) {
-                staleRetry.remove(linkId)
-                retryOrDrop(linkId, queues[linkId]?.peekFirst())
-              }
-            }
-          }
-          staleRetry[linkId] = retry
-          main.postDelayed(retry, 250)
-        }
+        onSoftTimeout(linkId, gen)
       }
     }
     timeouts[linkId] = timeout
@@ -126,32 +116,69 @@ class BitchatMeshTxQueue(
   }
 
   @Synchronized
-  private fun retryOrDrop(linkId: String, current: Item?) {
+  private fun onSoftTimeout(linkId: String, gen: Int) {
+    if (!inFlight.contains(linkId) || inFlightGen[linkId] != gen) return
+    Log.d("BitchatMesh", "tx timeout waiting callback")
+    val hard = Runnable {
+      synchronized(this) {
+        onHardTimeout(linkId, gen)
+      }
+    }
+    hardTimeouts[linkId] = hard
+    main.postDelayed(hard, 2_000)
+  }
+
+  @Synchronized
+  private fun onHardTimeout(linkId: String, gen: Int) {
+    if (!inFlight.contains(linkId) || inFlightGen[linkId] != gen) return
+    inFlight.remove(linkId)
+    inFlightGen.remove(linkId)
+    discardNextCallback.add(linkId)
+    retryOrDrop(linkId, queues[linkId]?.peekFirst(), pumpAfter = false)
+    val stall = Runnable {
+      synchronized(this) {
+        if (discardNextCallback.contains(linkId)) {
+          Log.d("BitchatMesh", "tx callback stalled")
+          main.post { onStall(linkId) }
+        }
+      }
+    }
+    stallTimeouts[linkId] = stall
+    main.postDelayed(stall, 2_000)
+  }
+
+  @Synchronized
+  private fun retryOrDrop(linkId: String, current: Item?, pumpAfter: Boolean = true) {
     val q = queues[linkId] ?: return
     if (current == null) {
-      pump(linkId)
+      if (pumpAfter) pump(linkId)
       return
     }
     current.attempts += 1
     if (current.attempts < 3) {
       Log.d("BitchatMesh", "tx retry link attempt=${current.attempts}")
-      main.postDelayed({
-        synchronized(this) { pump(linkId) }
-      }, 80)
+      if (pumpAfter) {
+        main.postDelayed({
+          synchronized(this) { pump(linkId) }
+        }, 80)
+      }
       return
     }
     q.pollFirst()
     onFail(current.transferId)
     Log.d("BitchatMesh", "tx drop after retry")
-    pump(linkId)
+    if (pumpAfter) pump(linkId)
   }
 
   private fun cancelTimeout(linkId: String) {
     timeouts.remove(linkId)?.let { main.removeCallbacks(it) }
   }
 
-  private fun cancelStaleRetry(linkId: String) {
-    awaitingStaleCallback.remove(linkId)
-    staleRetry.remove(linkId)?.let { main.removeCallbacks(it) }
+  private fun cancelHardTimeout(linkId: String) {
+    hardTimeouts.remove(linkId)?.let { main.removeCallbacks(it) }
+  }
+
+  private fun cancelStallTimeout(linkId: String) {
+    stallTimeouts.remove(linkId)?.let { main.removeCallbacks(it) }
   }
 }

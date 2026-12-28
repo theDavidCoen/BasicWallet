@@ -52,6 +52,7 @@ class BitchatMeshRadio(
   private val txQueue = BitchatMeshTxQueue(
     startWrite = { linkId, frame, fragment -> startLinkWrite(linkId, frame, fragment) },
     onFail = { transferId -> failPendingTransfer(transferId) },
+    onStall = { linkId -> post { dropLink(linkId) } },
   )
 
   private data class MeshLink(
