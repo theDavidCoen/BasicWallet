@@ -1,6 +1,7 @@
 /** Outbound mesh DM text and files. Payment JSON is sent only after the Basic gate. */
 
 import { meshNativeModule } from "../mesh/meshNative";
+import { notifyMeshDm } from "../mesh/meshDmRuntime";
 import {
   insertMeshDmMessage,
   insertMeshMedia,
@@ -58,6 +59,7 @@ export async function sendMeshDmText(
     rail: null,
     split_part_count: meshPeerSendsExtendedDm(peer, npubHex) ? 1 : meshLegacySplitPartCount(text),
   });
+  notifyMeshDm();
   const mod = meshNativeModule();
   if (!mod?.sendPrivateText) {
     return { ok: false, message: "Mesh native module is unavailable." };
@@ -67,9 +69,11 @@ export async function sendMeshDmText(
     await updateMeshDmMessage(`${peer}:${messageId}`, {
       status: result.status === "sent" ? "sent" : "pending",
     });
+    notifyMeshDm();
     return { ok: true, messageId };
   } catch (e) {
     await updateMeshDmMessage(`${peer}:${messageId}`, { status: "pending" });
+    notifyMeshDm();
     return { ok: false, message: e instanceof Error ? e.message : "Send failed." };
   }
 }

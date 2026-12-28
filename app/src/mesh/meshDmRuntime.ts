@@ -41,6 +41,10 @@ function notify(): void {
   for (const cb of listeners) cb();
 }
 
+export function notifyMeshDm(): void {
+  notify();
+}
+
 export function subscribeMeshDm(cb: DmListener): () => void {
   listeners.add(cb);
   return () => {
@@ -391,6 +395,9 @@ export function startMeshDmRuntime(): void {
   started = true;
   const emitter = meshEventEmitter();
   if (!emitter) return;
+  emitter.addListener("BasicBitchatMesh_onMeshDmOpen", () => {
+    void consumePendingMeshDmOpen();
+  });
   emitter.addListener("BasicBitchatMesh_onDm", (ev: {
     peerIdHex?: string;
     messageId?: string;

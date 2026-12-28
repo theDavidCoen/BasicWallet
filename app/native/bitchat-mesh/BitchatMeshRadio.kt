@@ -35,6 +35,8 @@ class BitchatMeshRadio(
 ) {
   private val main = Handler(Looper.getMainLooper())
   private val links = ConcurrentHashMap<String, MeshLink>()
+  private val rssiByPeer = ConcurrentHashMap<String, Int>()
+  private val hintByAddress = ConcurrentHashMap<String, String>()
   private val peripheralNotifyOwner = ConcurrentHashMap<String, MeshLink>()
   private val peripheralNotifyDrain = ConcurrentHashMap<String, PeripheralNotifyDrain>()
   private val peripheralNotifyDrainTimeouts = ConcurrentHashMap<String, Runnable>()
@@ -222,7 +224,12 @@ class BitchatMeshRadio(
       scanner =
         BitchatMeshScanner(
           ad,
-          onDevice = { device, hint -> post { maybeConnect(device, hint) } },
+          onDevice = { device, hint, rssi ->
+            post {
+              noteScanRssi(device.address, hint, rssi)
+              maybeConnect(device, hint)
+            }
+          },
           onError = { code -> emitError("SCAN", "scan failed $code") },
         )
     }
@@ -482,6 +489,22 @@ class BitchatMeshRadio(
         main.postDelayed(this, 1000)
       }
     })
+  }
+
+  private fun noteScanRssi(address: String, hint: ByteArray?, rssi: Int) {
+    if (hint == null || hint.size != 8) return
+    val peerIdHex = hint.joinToString("") { b -> "%02x".format(b) }
+    hintByAddress[address] = peerIdHex
+    rssiByPeer[peerIdHex] = rssi
+    try {
+      emitPeer(
+        JSONObject()
+          .put("peerIdHex", peerIdHex)
+          .put("rssi", rssi)
+          .put("rssiOnly", true),
+      )
+    } catch (_: Exception) {
+    }
   }
 
   @SuppressLint("MissingPermission")
@@ -920,7 +943,11 @@ class BitchatMeshRadio(
     for (i in 0 until actions.length()) {
       val a = actions.getJSONObject(i)
       when (a.optString("type")) {
-        "peer" -> emitPeer(a)
+        "peer" -> {
+          val id = a.optString("peerIdHex").lowercase()
+          rssiByPeer[id]?.let { a.put("rssi", it) }
+          emitPeer(a)
+        }
         "public" -> emitPublic(a)
         "relay" -> {
           try {

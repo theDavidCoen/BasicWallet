@@ -19,6 +19,7 @@ import { evaluateMeshPayGate } from "./meshPayEligibility";
 import { buildMeshPayRequest } from "./meshPayEnvelope";
 import { sendMeshDmText } from "./meshDmSend";
 import { updateMeshDmMessage } from "../mesh/meshDmStore";
+import { notifyMeshDm } from "../mesh/meshDmRuntime";
 
 export function MeshDmAmountScreen() {
   const navigation = useNavigation<RootNav>();
@@ -83,7 +84,6 @@ export function MeshDmAmountScreen() {
         request_id: built.envelope.requestId,
         amount_sats: built.envelope.amountSats,
         asset: built.envelope.asset,
-        status: "pending",
         pay_to_json: built.envelope.preferredReceive
           ? JSON.stringify({
               ...built.envelope.preferredReceive,
@@ -95,6 +95,7 @@ export function MeshDmAmountScreen() {
             ? JSON.stringify({ kind: "bolt11", value: built.envelope.lightningInvoice })
             : null,
       });
+      notifyMeshDm();
       navigation.goBack();
     } finally {
       setBusy(false);

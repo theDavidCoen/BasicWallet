@@ -5,7 +5,7 @@ import { BackHandler, Platform, StyleSheet, ToastAndroid, View } from "react-nat
 import { isHomeTourUiOpen } from "../home/homeTour";
 import { useI18n } from "../i18n";
 import { setMeshFgsCopy, startMeshRuntime } from "../mesh/meshRuntime";
-import { PayHubScreen } from "../screens/PayHubScreen";
+import { ChatsHomeScreen } from "../screens/ChatsHomeScreen";
 import { HomeScreen } from "../screens/HomeScreen";
 import { ChannelsMeshScreen } from "../screens/ChannelsMeshScreen";
 import type { RootNav } from "./types";
@@ -109,7 +109,7 @@ export function HomeTabsScreen() {
     <View style={styles.root}>
       <View style={styles.content}>
         <TabPane active={activeTab === "chat"}>
-          <PayHubScreen chatTabActive={activeTab === "chat"} />
+          <ChatsHomeScreen chatTabActive={activeTab === "chat"} />
         </TabPane>
         <TabPane active={activeTab === "channels"}>
           <ChannelsMeshScreen />

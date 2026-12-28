@@ -49,6 +49,7 @@ export type MeshPeerRow = {
   badge: "bitchat" | "sonar";
   npubHex: string | null;
   lastSeenMs: number;
+  rssi?: number | null;
 };
 
 export type MeshRuntimeStatus =
@@ -250,6 +251,7 @@ function attachEvents(): void {
         npubHex?: string | null;
         signingPubHex?: string;
         noisePubHex?: string;
+        rssi?: number;
       }) => {
         if (!ev?.peerIdHex) return;
         if (
@@ -264,12 +266,14 @@ function attachEvents(): void {
         ) {
           return;
         }
+        const previous = peers.find((p) => p.peerIdHex === ev.peerIdHex);
         const row: MeshPeerRow = {
           peerIdHex: ev.peerIdHex,
           nickname: ev.nickname ?? "",
           badge: ev.badge === "sonar" ? "sonar" : "bitchat",
           npubHex: ev.npubHex ?? null,
           lastSeenMs: Date.now(),
+          rssi: typeof ev.rssi === "number" ? ev.rssi : (previous?.rssi ?? null),
         };
         peers = [...peers.filter((p) => p.peerIdHex !== row.peerIdHex), row];
         void upsertTofuPin(
@@ -286,6 +290,22 @@ function attachEvents(): void {
         }
         void flushPendingMeshDm(peers.map((p) => p.peerIdHex));
         notify();
+      },
+    ),
+  );
+  eventSubs.push(
+    emitter.addListener(
+      "BasicBitchatMesh_onPeerRssi",
+      (ev: { peerIdHex?: string; rssi?: number }) => {
+        const id = (ev.peerIdHex ?? "").trim().toLowerCase();
+        if (!id || typeof ev.rssi !== "number") return;
+        let changed = false;
+        peers = peers.map((row) => {
+          if (row.peerIdHex.toLowerCase() !== id) return row;
+          changed = true;
+          return { ...row, rssi: ev.rssi, lastSeenMs: Date.now() };
+        });
+        if (changed) notify();
       },
     ),
   );

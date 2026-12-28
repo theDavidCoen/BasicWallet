@@ -40,7 +40,9 @@ export function ChatRequestCard({
           ? t("chat.requestExpired")
           : status === "pending_out"
             ? t("chat.requestWaitingNetwork")
-            : t("chat.requestPending");
+            : status === "sent"
+              ? t("chat.requestSent")
+              : t("chat.requestPending");
   const primary =
     primaryAmount?.trim() || `${amountSats.toLocaleString("en-US")} sats`;
   const secondary = secondaryAmount?.trim() || null;

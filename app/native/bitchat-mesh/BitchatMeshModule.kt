@@ -3,6 +3,7 @@ package app.basic.wallet
 import android.content.Intent
 import android.os.Build
 import android.util.Base64
+import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -18,7 +19,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
-  ReactContextBaseJavaModule(reactContext) {
+  ReactContextBaseJavaModule(reactContext),
+  ActivityEventListener {
 
   companion object {
     const val NAME = "BasicBitchatMesh"
@@ -38,6 +40,25 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   private var fgsPaused = "Mesh paused for pairing"
 
   override fun getName(): String = NAME
+
+  init {
+    reactContext.addActivityEventListener(this)
+  }
+
+  override fun onActivityResult(activity: android.app.Activity, requestCode: Int, resultCode: Int, data: Intent?) {}
+
+  override fun onNewIntent(intent: Intent) {
+    try {
+      reactContext.currentActivity?.setIntent(intent)
+      val peer = intent.getStringExtra("meshDmPeerId")
+      if (!peer.isNullOrEmpty()) {
+        val map = Arguments.createMap()
+        map.putString("peerIdHex", peer)
+        emit("BasicBitchatMesh_onMeshDmOpen", map)
+      }
+    } catch (_: Exception) {
+    }
+  }
 
   private fun emit(event: String, params: WritableMap?) {
     if (!reactContext.hasActiveReactInstance()) return
@@ -175,7 +196,12 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
         executor,
         emitStatus = { emitStatusNow() },
         emitPeer = { peer ->
-          if (!isLocalPeer(peer)) {
+          if (peer.optBoolean("rssiOnly")) {
+            val id = peer.optString("peerIdHex")
+            if (id.isNotEmpty() && !isLocalPeer(peer)) {
+              emit("BasicBitchatMesh_onPeerRssi", jsonToMap(peer))
+            }
+          } else if (!isLocalPeer(peer)) {
             emit("BasicBitchatMesh_onPeer", jsonToMap(peer))
           }
         },

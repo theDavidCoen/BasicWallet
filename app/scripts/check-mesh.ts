@@ -759,6 +759,19 @@ async function main() {
     "meshDmSaveError",
     "meshNotifyTitle",
     "meshNotifyBody",
+    "meshTransportMesh",
+    "meshChatsSectionTitle",
+    "meshPreviewPayRequest",
+    "meshPreviewPayDecline",
+    "meshPreviewPayment",
+    "meshPreviewFile",
+    "meshRadarSweepA11y",
+    "meshRadarOff",
+    "meshPublicChannelsTitle",
+    "meshPayPickWalletTitle",
+    "meshPayNoArkadeWallet",
+    "meshPayUseWallet",
+    "requestSent",
   ];
   for (const loc of ["en", "it", "pt"] as const) {
     const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
@@ -1928,6 +1941,135 @@ async function main() {
       peripheralSubscribedFn.includes("!central.ready") &&
       !peripheralSubscribedFn.includes("links.containsKey(\"c:${device.address}\")"),
   );
+  const chatsHome = existsSync(join(repoRoot, "app/src/screens/ChatsHomeScreen.tsx"))
+    ? read("app/src/screens/ChatsHomeScreen.tsx")
+    : "";
+  const previewSrc = existsSync(join(repoRoot, "app/src/mesh/meshDmPreview.ts"))
+    ? read("app/src/mesh/meshDmPreview.ts")
+    : "";
+  const radarSrc = existsSync(join(repoRoot, "app/src/components/mesh/MeshRadar.tsx"))
+    ? read("app/src/components/mesh/MeshRadar.tsx")
+    : "";
+  const radarLayout = existsSync(join(repoRoot, "app/src/mesh/meshRadarLayout.ts"))
+    ? read("app/src/mesh/meshRadarLayout.ts")
+    : "";
+  const patchMesh = read("app/scripts/patch-bitchat-mesh.sh");
+  const declineSrc = existsSync(join(repoRoot, "app/src/screens/meshPayDecline.ts"))
+    ? read("app/src/screens/meshPayDecline.ts")
+    : "";
+  const walletPickSrc = existsSync(join(repoRoot, "app/src/screens/meshPayWalletPick.ts"))
+    ? read("app/src/screens/meshPayWalletPick.ts")
+    : "";
+  const scannerKt = read("app/native/bitchat-mesh/BitchatMeshScanner.kt");
+  const tabBar = read("app/src/navigation/MainTabBar.tsx");
+  assert(
+    "Chats tab hosts mesh DMs without editing frozen PayHubScreen",
+    homeTabs.includes("ChatsHomeScreen") &&
+      chatsHome.includes("PayHubScreen") &&
+      chatsHome.includes("listMeshDmInbox") &&
+      chatsHome.includes("MeshDmThread") &&
+      chatsHome.includes("meshDmPreview") &&
+      !channels.includes("meshDmInboxTitle") &&
+      !channels.includes("listMeshDmInbox"),
+  );
+  assert(
+    "mesh DM inbox preview helper keeps short text and hides pay JSON",
+    previewSrc.includes("export function meshDmPreviewText") &&
+      previewSrc.includes("pay_request") &&
+      previewSrc.includes("qwerty") === false,
+  );
+  assert(
+    "MainTabBar unread count includes mesh DM unread",
+    tabBar.includes("listMeshDmUnreadTotal") || tabBar.includes("subscribeMeshDm"),
+  );
+  assert(
+    "notification tap updates MainActivity intent and JS re-consumes the mesh DM peer",
+    patchMesh.includes("onNewIntent") &&
+      patchMesh.includes("setIntent") &&
+      moduleKtM4.includes("onNewIntent") &&
+      moduleKtM4.includes("setIntent") &&
+      dmRuntime.includes("BasicBitchatMesh_onMeshDmOpen"),
+  );
+  assert(
+    "Mesh DM composer sends the latest committed draft, not a stale last character",
+    threadScreen.includes("draftRef") &&
+      threadScreen.includes("draftRef.current") &&
+      threadScreen.includes("onChangeText"),
+  );
+  assert(
+    "outbound mesh pay request keeps sent status and notifies listeners",
+    !amountScreen.includes('status: "pending"') &&
+      sendSrc.includes("notifyMeshDm") &&
+      dmRuntime.includes("export function notifyMeshDm"),
+  );
+  assert(
+    "MeshDmThreadScreen wires Decline and reclassifies inbound pay envelopes on reload",
+    threadScreen.includes("onDecline") &&
+      threadScreen.includes("declineMeshPayRequest") &&
+      declineSrc.includes("pay_decline") &&
+      threadScreen.includes("classifyInboundMeshDmText"),
+  );
+  assert(
+    "mesh Pay selects an Arkade wallet inline when none is active",
+    threadScreen.includes("meshArkadeWalletChoice") &&
+      threadScreen.includes("selectWallet") &&
+      walletPickSrc.includes("export function meshArkadeWalletChoice"),
+  );
+  assert(
+    "Channels radar plots RSSI peers and opens MeshDmThread",
+    channels.includes("MeshRadar") &&
+      radarSrc.includes("Animated") &&
+      radarSrc.includes("stopAnimation") &&
+      radarLayout.includes("rssiToRadius") &&
+      radarLayout.includes("peerAngle") &&
+      scannerKt.includes("rssi") &&
+      radioKt.includes("rssi") &&
+      channels.includes('navigation.navigate("MeshDmThread"') &&
+      channels.includes('t("chat.meshPublicChannelsTitle")'),
+  );
+  if (previewSrc) {
+    const { meshDmPreviewText } = await import("../src/mesh/meshDmPreview");
+    assert("preview keeps qwerty", meshDmPreviewText("qwerty") === "qwerty");
+    assert("preview keeps hi", meshDmPreviewText("hi") === "hi");
+    assert("preview keeps Qwer", meshDmPreviewText("Qwer") === "Qwer");
+    assert("preview keeps a", meshDmPreviewText("a") === "a");
+    assert(
+      "preview hides pay request JSON",
+      !meshDmPreviewText(
+        '{"v":1,"type":"basic.wallet.chat.pay_request","requestId":"r","amountSats":21,"asset":"btc","expiresAt":1,"sentAt":1}',
+      ).includes("pay_request"),
+    );
+  } else {
+    assert("meshDmPreview helper exists", false);
+  }
+  if (radarLayout) {
+    const { rssiToRadius, peerAngle, separatePeerAngles } = await import("../src/mesh/meshRadarLayout");
+    assert("strong RSSI sits near the radar center", rssiToRadius(-45, 100) < rssiToRadius(-95, 100));
+    assert("RSSI radius stays inside the radar", rssiToRadius(-20, 100) >= 8 && rssiToRadius(-120, 100) <= 100);
+    const a1 = peerAngle("aabbccddeeff0011");
+    const a2 = peerAngle("aabbccddeeff0011");
+    assert("peer angle is deterministic", a1 === a2);
+    const separated = separatePeerAngles([
+      { id: "aa", angle: 10 },
+      { id: "bb", angle: 12 },
+    ]);
+    assert("colliding radar angles separate", Math.abs(separated[0]!.angle - separated[1]!.angle) >= 8);
+  } else {
+    assert("meshRadarLayout helper exists", false);
+  }
+  if (walletPickSrc) {
+    const { meshArkadeWalletChoice } = await import("../src/screens/meshPayWalletPick");
+    const ark = { id: "w1", kind: "arkade" as const, label: "Personal", networkId: "mutinynet" as const, createdAt: 1, sortOrder: 0, tag: "main", meta: null };
+    const ln = { id: "w2", kind: "lightning" as const, label: "LN", networkId: "mutinynet" as const, createdAt: 1, sortOrder: 1, tag: null, meta: null };
+    assert("active Arkade wallet pays immediately", meshArkadeWalletChoice([ark], ark).kind === "ready");
+    assert("single Arkade wallet auto-selects", meshArkadeWalletChoice([ark, ln], ln).kind === "auto");
+    assert("no Arkade wallet is explicit", meshArkadeWalletChoice([ln], ln).kind === "none");
+    const ark2 = { ...ark, id: "w3", label: "Savings" };
+    assert("multiple Arkade wallets need a picker", meshArkadeWalletChoice([ark, ark2], ln).kind === "pick");
+  } else {
+    assert("meshPayWalletPick helper exists", false);
+  }
+
   const cancelJni = read("native/rust/bitchat-mesh-jni/src/lib.rs");
   const cancelFn = cancelJni.slice(
     cancelJni.indexOf("nativeCancelLegacyFile"),

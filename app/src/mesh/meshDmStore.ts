@@ -259,20 +259,49 @@ export async function clearMeshDmUnread(peerIdHex: string): Promise<void> {
 
 export async function listMeshDmInbox(): Promise<MeshInboxRow[]> {
   const db = await openMeshDatabase();
-  const peers = db.getAllSync<{ peer_id_hex: string; timestamp_ms: number; body: string | null }>(
-    `SELECT peer_id_hex, MAX(timestamp_ms) AS timestamp_ms, body
-     FROM mesh_dm_message GROUP BY peer_id_hex ORDER BY timestamp_ms DESC`,
+  const rows = db.getAllSync<{
+    peer_id_hex: string;
+    timestamp_ms: number;
+    body: string | null;
+    kind: string;
+    base_id: string;
+    part_index: number;
+  }>(
+    `SELECT peer_id_hex, timestamp_ms, body, kind, base_id, part_index
+     FROM mesh_dm_message ORDER BY timestamp_ms DESC, part_index DESC`,
   );
+  const latest = new Map<
+    string,
+    { peer_id_hex: string; timestamp_ms: number; body: string | null; kind: string; base_id: string }
+  >();
+  for (const row of rows) {
+    if (!latest.has(row.peer_id_hex)) latest.set(row.peer_id_hex, row);
+  }
   const unread = db.getAllSync<{ peer_id_hex: string; unread_count: number }>(
     "SELECT peer_id_hex, unread_count FROM mesh_dm_unread",
   );
   const unreadMap = new Map(unread.map((row) => [row.peer_id_hex, row.unread_count]));
-  return peers.map((row) => ({
-    peer_id_hex: row.peer_id_hex,
-    preview: row.body ?? "",
-    timestamp_ms: row.timestamp_ms,
-    unread_count: unreadMap.get(row.peer_id_hex) ?? 0,
-  }));
+  return [...latest.values()].map((row) => {
+    const parts = rows
+      .filter((part) => part.peer_id_hex === row.peer_id_hex && part.base_id === row.base_id)
+      .slice()
+      .sort((a, b) => a.part_index - b.part_index);
+    const preview = parts.map((part) => part.body ?? "").join("") || (row.body ?? "");
+    return {
+      peer_id_hex: row.peer_id_hex,
+      preview,
+      timestamp_ms: row.timestamp_ms,
+      unread_count: unreadMap.get(row.peer_id_hex) ?? 0,
+    };
+  });
+}
+
+export async function listMeshDmUnreadTotal(): Promise<number> {
+  const db = await openMeshDatabase();
+  const row = db.getFirstSync<{ total: number }>(
+    "SELECT COALESCE(SUM(unread_count), 0) AS total FROM mesh_dm_unread",
+  );
+  return row?.total ?? 0;
 }
 
 export async function listPendingOutboundMeshDm(): Promise<MeshDmMessage[]> {

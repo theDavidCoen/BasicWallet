@@ -272,5 +272,19 @@
   "meshDmSessionPending": "Connessione",
   "meshDmAttach": "Allega",
   "meshNotifyTitle": "Basic",
-  "meshNotifyBody": "Nuovo messaggio vicino"
+  "meshNotifyBody": "Nuovo messaggio vicino",
+  "meshTransportMesh": "Mesh",
+  "meshChatsSectionTitle": "Chat private vicine",
+  "meshPreviewPayRequest": "Richiesta di pagamento",
+  "meshPreviewPayDecline": "Pagamento rifiutato",
+  "meshPreviewPayment": "Pagamento",
+  "meshPreviewFile": "File",
+  "meshRadarSweepA11y": "Radar mesh vicina",
+  "meshRadarOff": "Attiva la mesh per cercare peer vicini",
+  "meshBadgeBle": "BLE",
+  "meshPublicChannelsTitle": "Canali pubblici",
+  "meshPayPickWalletTitle": "Scegli un wallet Arkade",
+  "meshPayNoArkadeWallet": "Aggiungi un wallet Arkade per pagare questa richiesta.",
+  "meshPayUseWallet": "Paga con",
+  "requestSent": "Richiesta · inviata"
 }

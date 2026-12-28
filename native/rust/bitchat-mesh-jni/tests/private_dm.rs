@@ -388,3 +388,40 @@ fn retry_expected_part_count_survives_cleared_native_lock() {
         "JS expected part count must restore the extended encoding after native lock loss"
     );
 }
+
+fn assert_private_text_round_trip(text: &str, message_id: &str) {
+    let (mut a, mut b) = pair();
+    establish_session(&mut a, &mut b, NOW);
+    assert_eq!(
+        a.send_private_text(peer_id_of(&b), message_id, text, NOW)
+            .unwrap(),
+        "sent"
+    );
+    let (_a_acts, b_acts) = settle(&mut a, &mut b, NOW);
+    let got = b_acts.iter().find_map(|act| match act {
+        Action::Dm {
+            message_id: id,
+            text,
+            ..
+        } if id == message_id => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        got.as_deref(),
+        Some(text),
+        "private DM must keep every character of {text:?}"
+    );
+}
+
+#[test]
+fn private_text_keeps_short_ascii_utf8_and_pay_json() {
+    assert_private_text_round_trip("a", "mid-a");
+    assert_private_text_round_trip("hi", "mid-hi");
+    assert_private_text_round_trip("Qwer", "mid-qwer");
+    assert_private_text_round_trip("qwerty", "mid-qwerty");
+    assert_private_text_round_trip("ciao 👋", "mid-emoji");
+    assert_private_text_round_trip(
+        r#"{"v":1,"type":"basic.wallet.chat.pay_request","requestId":"req-1","amountSats":21,"asset":"btc","expiresAt":1,"sentAt":1}"#,
+        "mid-pay",
+    );
+}
