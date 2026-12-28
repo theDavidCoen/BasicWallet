@@ -21,14 +21,17 @@ import {
   deleteMeshDmThread,
   hasPlain22Consent,
   listMeshDmDisplay,
+  listMeshDmMessages,
   markMeshDmStorageWarningShown,
   meshDmStorageWarningNeeded,
   readMeshMedia,
   rememberPlain22Consent,
+  updateMeshDmMessage,
   type MeshDmDisplay,
 } from "../mesh/meshDmStore";
 import {
   meshDmLastSaveError,
+  sendFocusedMeshDmReads,
   sendMeshReadIfAllowed,
   setMeshDmThreadFocus,
   subscribeMeshDm,
@@ -107,10 +110,11 @@ export function MeshDmThreadScreen() {
       void clearMeshDmUnread(peerIdHex);
       void reload();
       void (async () => {
-        const display = await listMeshDmDisplay(peerIdHex);
-        for (const row of display) {
+        const rows = await listMeshDmMessages(peerIdHex);
+        for (const row of rows) {
           if (row.direction === "in") await sendMeshReadIfAllowed(peerIdHex, row.wire_id);
         }
+        await sendFocusedMeshDmReads();
       })();
       return () => {
         setMeshDmThreadFocus(null);
@@ -146,7 +150,23 @@ export function MeshDmThreadScreen() {
       const note = takeMeshPlaintextConsent();
       if (!note || note.peerIdHex.toLowerCase() !== peerIdHex) return;
       Alert.alert(t("chat.meshDmPlaintextConsentTitle"), t("chat.meshDmPlaintextConsentBody"), [
-        { text: t("chat.cancel"), style: "cancel" },
+        {
+          text: t("chat.cancel"),
+          style: "cancel",
+          onPress: () => {
+            void (async () => {
+              try {
+                await meshNativeModule()?.cancelPlaintextFile?.(note.transferId);
+              } catch {
+                /* native fail still restores a retryable row */
+              }
+              if (note.messageId) {
+                await updateMeshDmMessage(`${peerIdHex}:${note.messageId}`, { status: "pending" });
+              }
+              await reload();
+            })();
+          },
+        },
         {
           text: t("chat.meshDmPlaintextConsentConfirm"),
           onPress: () => {

@@ -1,6 +1,7 @@
 /** Private mesh DM rows in basic-mesh.db. Public 7-day retention does not apply. */
 
 import { openMeshDatabase } from "./meshDb";
+import { meshSplitReceiptComplete } from "./meshDmSplit";
 import { readMeshSetting, writeMeshSetting } from "./meshStore";
 
 export const MESH_DM_ROW_CAP = 2000;
@@ -168,8 +169,8 @@ export async function listMeshDmDisplay(peerIdHex: string): Promise<MeshDmDispla
       ...head,
       displayBody: contiguous ? parts.map((part) => part.body ?? "").join("") : head.body ?? "",
       pendingParts: !contiguous,
-      delivered: receipts.some((r) => r.message_id === head.wire_id && r.kind === "delivered"),
-      read: receipts.some((r) => r.message_id === head.wire_id && r.kind === "read"),
+      delivered: meshSplitReceiptComplete(parts, receipts, "delivered"),
+      read: meshSplitReceiptComplete(parts, receipts, "read"),
     });
   }
   return out;

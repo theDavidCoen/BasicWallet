@@ -8,6 +8,38 @@ pub const LEGACY_MAX_FRAGMENTS: u16 = 256;
 pub const V1_PAYLOAD_CEILING: usize = 65_535;
 pub const PICKER_MAX_BYTES: usize = 30 * 1024 * 1024;
 pub const PROOF_WAIT_MS: u64 = 3_000;
+pub const CONSENT_WAIT_MS: u64 = 60_000;
+
+/// Inbound DM / file / receipt ids. Allows a legacy `#N` split suffix.
+pub fn inbound_message_id_ok(id: &str) -> bool {
+    if id.is_empty()
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id.contains('\0')
+    {
+        return false;
+    }
+    let (base, suffix) = match id.rsplit_once('#') {
+        Some((base, suffix)) => (base, Some(suffix)),
+        None => (id, None),
+    };
+    if base.is_empty() || base.len() > 80 {
+        return false;
+    }
+    if !base
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return false;
+    }
+    match suffix {
+        None => true,
+        Some(part) => {
+            !part.is_empty() && part.len() <= 8 && part.chars().all(|c| c.is_ascii_digit())
+        }
+    }
+}
 
 pub const SEND_MIME_ALLOW: &[&str] = &[
     "image/jpeg",

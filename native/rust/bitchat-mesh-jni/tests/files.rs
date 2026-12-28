@@ -336,6 +336,137 @@ fn outbound_file_outside_media_root_is_path_jail() {
 }
 
 #[test]
+fn inbound_unsanitary_message_id_is_rejected_before_cache_write() {
+    let (mut a, mut b) = pair();
+    a.set_npub(Some([0x77; 32]));
+    b.set_npub(Some([0x78; 32]));
+    announce_pair(&mut a, &mut b, NOW);
+    let sa = a.build_sonar_announce(NOW).unwrap();
+    let sb = b.build_sonar_announce(NOW).unwrap();
+    a.ingest_frame(&sb, NOW, None);
+    b.ingest_frame(&sa, NOW, None);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    settle(&mut a, &mut b, NOW);
+    let inbox = std::env::temp_dir().join("mesh-inbox-bob");
+    let _ = fs::create_dir_all(&inbox);
+    let before = fs::read_dir(&inbox).map(|d| d.count()).unwrap_or(0);
+    let path = write_temp(&a, "m4-bad-id.jpg", &[0xff, 0xd8, 0xff, 0xd9]);
+    a.send_private_file(
+        peer_id_of(&b),
+        "../secret",
+        path.to_str().unwrap(),
+        "pic.jpg",
+        "image/jpeg",
+        false,
+        NOW,
+    )
+    .unwrap();
+    let (_, b_acts) = settle(&mut a, &mut b, NOW);
+    assert!(!b_acts.iter().any(|act| matches!(act, Action::File { .. })));
+    let after = fs::read_dir(&inbox).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(after, before, "unsanitary inbound ids must not write cache files");
+}
+
+#[test]
+fn need_consent_cancel_fails_transfer_and_unpins_session() {
+    let (mut a, mut b) = pair();
+    announce_pair(&mut a, &mut b, NOW);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    let _held = settle_handshake_only(&mut a, &mut b, NOW);
+    let path = write_temp(&a, "m4-cancel.jpg", &[9, 9, 9]);
+    let transfer = a
+        .send_private_file(
+            peer_id_of(&b),
+            "file-cancel",
+            path.to_str().unwrap(),
+            "c.jpg",
+            "image/jpeg",
+            false,
+            NOW,
+        )
+        .unwrap();
+    let asked = a.tick(NOW + 3_000);
+    assert!(asked.iter().any(|act| matches!(
+        act,
+        Action::Transfer { status, .. } if status == "NEED_PLAINTEXT_CONSENT"
+    )));
+    let cancelled = a.cancel_legacy_file(&transfer, NOW + 3_100).unwrap();
+    assert!(cancelled.iter().any(|act| matches!(
+        act,
+        Action::Transfer { transfer_id, status, .. } if transfer_id.as_str() == transfer && status == "failed"
+    )));
+    assert!(!a.session_in_flight(peer_id_of(&b)));
+}
+
+#[test]
+fn need_consent_timeout_fails_transfer() {
+    let (mut a, mut b) = pair();
+    announce_pair(&mut a, &mut b, NOW);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    let _held = settle_handshake_only(&mut a, &mut b, NOW);
+    let path = write_temp(&a, "m4-consent-timeout.jpg", &[8, 8, 8]);
+    a.send_private_file(
+        peer_id_of(&b),
+        "file-timeout",
+        path.to_str().unwrap(),
+        "t.jpg",
+        "image/jpeg",
+        false,
+        NOW,
+    )
+    .unwrap();
+    let asked = a.tick(NOW + 3_000);
+    assert!(asked.iter().any(|act| matches!(
+        act,
+        Action::Transfer { status, .. } if status == "NEED_PLAINTEXT_CONSENT"
+    )));
+    let timed = a.tick(NOW + 3_000 + 60_000);
+    assert!(timed.iter().any(|act| matches!(
+        act,
+        Action::Transfer { status, message_id, .. } if status == "failed" && message_id == "file-timeout"
+    )));
+    assert!(!a.session_in_flight(peer_id_of(&b)));
+}
+
+#[test]
+fn finishing_one_file_keeps_in_flight_while_another_remains() {
+    let (mut a, mut b) = pair();
+    announce_pair(&mut a, &mut b, NOW);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    let _held = settle_handshake_only(&mut a, &mut b, NOW);
+    let path_a = write_temp(&a, "m4-pin-a.jpg", &[1, 1, 1]);
+    let path_b = write_temp(&a, "m4-pin-b.jpg", &[2, 2, 2]);
+    let first = a
+        .send_private_file(
+            peer_id_of(&b),
+            "file-pin-a",
+            path_a.to_str().unwrap(),
+            "a.jpg",
+            "image/jpeg",
+            false,
+            NOW,
+        )
+        .unwrap();
+    a.send_private_file(
+        peer_id_of(&b),
+        "file-pin-b",
+        path_b.to_str().unwrap(),
+        "b.jpg",
+        "image/jpeg",
+        false,
+        NOW,
+    )
+    .unwrap();
+    a.tick(NOW + 3_000);
+    assert!(a.session_in_flight(peer_id_of(&b)));
+    a.confirm_legacy_file(&first, NOW + 3_100).unwrap();
+    assert!(
+        a.session_in_flight(peer_id_of(&b)),
+        "second pending file must keep the session pin"
+    );
+}
+
+#[test]
 fn drop_sessions_emits_failed_and_clears_transfers() {
     let (mut a, mut b) = pair();
     announce_pair(&mut a, &mut b, NOW);

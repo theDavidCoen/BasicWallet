@@ -139,6 +139,12 @@ export async function copyInboundMeshFile(opts: {
   return { uri: dest, path: toNativePath(dest), fileName: safeName, mime };
 }
 
+export async function deleteInboundCacheFile(path: string): Promise<void> {
+  const uri = path.startsWith("file://") ? path : `file://${path}`;
+  await assertCanonicalInside(uri, cacheInboxDir());
+  await FileSystem.deleteAsync(uri, { idempotent: true });
+}
+
 export async function deleteMeshMediaFile(path: string): Promise<void> {
   const uri = path.startsWith("file://") ? path : `file://${path}`;
   await assertCanonicalInside(uri, rootDir());

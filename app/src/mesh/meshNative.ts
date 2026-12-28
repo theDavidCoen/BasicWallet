@@ -51,6 +51,7 @@ type NativeMesh = {
     path: string,
   ) => Promise<{ canonical: string; symlink: boolean; exists: boolean }>;
   confirmPlaintextFile?: (transferId: string) => Promise<boolean>;
+  cancelPlaintextFile?: (transferId: string) => Promise<boolean>;
   showMeshNotification?: (title: string, body: string, peerIdHex: string) => Promise<boolean>;
   consumeMeshDmPeer?: () => Promise<string | null>;
   addListener: (eventName: string) => void;

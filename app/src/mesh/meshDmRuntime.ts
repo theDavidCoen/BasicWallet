@@ -4,7 +4,7 @@ import { AppState } from "react-native";
 import { t } from "../i18n/i18n";
 import { isNostrPeerBlocked } from "../chat/chatBlockRead";
 import { meshEventEmitter, meshNativeModule } from "./meshNative";
-import { meshLockLatch } from "./meshLockLatch";
+import { meshLockLatch, subscribeMeshLockUnlock } from "./meshLockLatch";
 import { isMeshPeerBlocked } from "./meshStore";
 import {
   bumpMeshDmUnread,
@@ -13,6 +13,7 @@ import {
   insertMeshDmReceipt,
   hasPlain22Consent,
   insertMeshMedia,
+  listMeshDmMessages,
   listMeshNpubLinks,
   listPendingOutboundMeshDm,
   markOutboundMeshDmPending,
@@ -21,7 +22,7 @@ import {
   meshDmPartIndex,
   updateMeshDmMessage,
 } from "./meshDmStore";
-import { copyInboundMeshFile, deleteMeshMediaFile } from "./meshMediaStore";
+import { copyInboundMeshFile, deleteInboundCacheFile, deleteMeshMediaFile } from "./meshMediaStore";
 import { meshMessageIdOk, meshPeerIdOk, sanitizeChatFileName, sanitizeChatMime } from "./meshFileSanitize";
 
 type DmListener = () => void;
@@ -107,6 +108,7 @@ async function sendDeliveredIfAllowed(peerIdHex: string, messageId: string): Pro
 export async function sendMeshReadIfAllowed(peerIdHex: string, messageId: string): Promise<void> {
   if (!meshLockLatch.isUnlocked()) return;
   if (focusedPeerId !== peerIdHex) return;
+  if (!meshMessageIdOk(messageId)) return;
   if (await peerBlocked(peerIdHex)) return;
   const mod = meshNativeModule();
   if (!mod?.sendRead) return;
@@ -114,6 +116,26 @@ export async function sendMeshReadIfAllowed(peerIdHex: string, messageId: string
     await mod.sendRead(peerIdHex, messageId);
   } catch {
     /* read receipt is best effort */
+  }
+}
+
+export async function sendFocusedMeshDmReads(): Promise<void> {
+  const peerIdHex = focusedPeerId;
+  if (!peerIdHex || !meshLockLatch.isUnlocked()) return;
+  const rows = await listMeshDmMessages(peerIdHex);
+  for (const row of rows) {
+    if (row.direction === "in") await sendMeshReadIfAllowed(peerIdHex, row.wire_id);
+  }
+  await clearMeshDmUnread(peerIdHex);
+  notify();
+}
+
+async function discardInboundCache(path: string | undefined): Promise<void> {
+  if (!path) return;
+  try {
+    await deleteInboundCacheFile(path);
+  } catch {
+    /* cache cleanup is best effort after a jail check */
   }
 }
 
@@ -175,8 +197,15 @@ async function handleInboundFile(ev: {
 }): Promise<void> {
   const peerIdHex = (ev.peerIdHex ?? "").trim().toLowerCase();
   const messageId = ev.messageId ?? "";
-  if (!meshPeerIdOk(peerIdHex) || !meshMessageIdOk(messageId) || !ev.path) return;
-  if (await peerBlocked(peerIdHex)) return;
+  if (!meshPeerIdOk(peerIdHex) || !meshMessageIdOk(messageId) || !ev.path) {
+    await discardInboundCache(ev.path);
+    return;
+  }
+  if (await peerBlocked(peerIdHex)) {
+    await discardInboundCache(ev.path);
+    return;
+  }
+  let destPath: string | null = null;
   try {
     const copied = await copyInboundMeshFile({
       cachePath: ev.path,
@@ -185,6 +214,7 @@ async function handleInboundFile(ev: {
       fileName: ev.fileName ?? "file.bin",
       mime: ev.mime ?? "application/octet-stream",
     });
+    destPath = copied.path;
     const inserted = await insertMeshDmMessage({
       id: `${peerIdHex}:${messageId}`,
       peer_id_hex: peerIdHex,
@@ -205,18 +235,27 @@ async function handleInboundFile(ev: {
     });
     if (!inserted) {
       await deleteMeshMediaFile(copied.path);
+      destPath = null;
+      await discardInboundCache(ev.path);
       return;
     }
-    await insertMeshMedia({
-      message_id: messageId,
-      peer_id_hex: peerIdHex,
-      path: copied.path,
-      file_name: sanitizeChatFileName(copied.fileName),
-      mime: sanitizeChatMime(copied.mime),
-      size: typeof ev.size === "number" ? ev.size : 0,
-      sha256_hex: ev.sha256Hex ?? null,
-      direction: "in",
-    });
+    try {
+      await insertMeshMedia({
+        message_id: messageId,
+        peer_id_hex: peerIdHex,
+        path: copied.path,
+        file_name: sanitizeChatFileName(copied.fileName),
+        mime: sanitizeChatMime(copied.mime),
+        size: typeof ev.size === "number" ? ev.size : 0,
+        sha256_hex: ev.sha256Hex ?? null,
+        direction: "in",
+      });
+    } catch (error) {
+      await deleteMeshMediaFile(copied.path);
+      destPath = null;
+      throw error;
+    }
+    destPath = null;
     await bumpMeshDmUnread(peerIdHex);
     await sendDeliveredIfAllowed(peerIdHex, messageId);
     if (focusedPeerId === peerIdHex && meshLockLatch.isUnlocked()) {
@@ -227,6 +266,14 @@ async function handleInboundFile(ev: {
     }
     lastSaveError = null;
   } catch {
+    if (destPath) {
+      try {
+        await deleteMeshMediaFile(destPath);
+      } catch {
+        /* uncommitted dest cleanup */
+      }
+    }
+    await discardInboundCache(ev.path);
     lastSaveError = "save";
   }
   notify();
@@ -307,7 +354,7 @@ export function startMeshDmRuntime(): void {
     kind?: string;
   }) => {
     const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
-    if (!meshPeerIdOk(peer) || !ev.messageId || !ev.kind) return;
+    if (!meshPeerIdOk(peer) || !ev.messageId || !meshMessageIdOk(ev.messageId) || !ev.kind) return;
     void insertMeshDmReceipt(peer, ev.messageId, ev.kind, Date.now()).then(notify);
   });
   emitter.addListener("BasicBitchatMesh_onSession", (ev: { peerIdHex?: string; up?: boolean; type?: string }) => {
@@ -342,6 +389,9 @@ export function startMeshDmRuntime(): void {
   });
   AppState.addEventListener("change", (next) => {
     if (next === "active") void consumePendingMeshDmOpen();
+  });
+  subscribeMeshLockUnlock(() => {
+    void sendFocusedMeshDmReads();
   });
   void consumePendingMeshDmOpen();
 }

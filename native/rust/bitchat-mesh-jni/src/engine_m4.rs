@@ -85,6 +85,32 @@ impl Engine {
         }
     }
 
+    pub fn session_in_flight(&self, peer: [u8; 8]) -> bool {
+        self.noise
+            .sessions
+            .get(&peer)
+            .map(|session| session.in_flight)
+            .unwrap_or(false)
+    }
+
+    pub fn cancel_legacy_file(&mut self, transfer_id: &str, now_ms: u64) -> EngineResult<Vec<Action>> {
+        self.now_hint_ms = now_ms;
+        let Some(file) = self.transfers.get(transfer_id) else {
+            return Err(EngineError::bad_args("unknown transfer id"));
+        };
+        let peer = file.peer;
+        let message_id = file.message_id.clone();
+        self.fail_transfer(transfer_id, peer, &message_id);
+        Ok(self.take_pending_tx())
+    }
+
+    fn refresh_in_flight(&mut self, peer: [u8; 8]) {
+        let flying = self.transfers.values().any(|transfer| transfer.peer == peer);
+        if let Some(session) = self.noise.sessions.get_mut(&peer) {
+            session.in_flight = flying;
+        }
+    }
+
     /// Host-test hook: replace a pinned Noise key after import.
     pub fn set_tofu_noise_for_test(&mut self, peer: [u8; 8], noise: [u8; 32]) {
         if let Some(pin) = self.tofu.get_mut(&peer) {
@@ -639,11 +665,14 @@ impl Engine {
 
     fn apply_private_message(&mut self, peer: [u8; 8], body: &[u8], timestamp_ms: u64) -> Vec<Action> {
         match decode_private_message(body) {
-            Ok(msg) => vec![Action::Dm {
+            Ok(msg) if inbound_message_id_ok(&msg.message_id) => vec![Action::Dm {
                 peer_id_hex: hex::encode(peer),
                 message_id: msg.message_id,
                 text: msg.content,
                 timestamp_ms,
+            }],
+            Ok(_) => vec![Action::Drop {
+                reason: "bad message id".into(),
             }],
             Err(_) => vec![Action::Drop {
                 reason: "private message decode failed".into(),
@@ -675,6 +704,11 @@ impl Engine {
             .message_id
             .or(message_id_hint)
             .unwrap_or_else(random_id_hex);
+        if !inbound_message_id_ok(&message_id) {
+            return vec![Action::Drop {
+                reason: "bad message id".into(),
+            }];
+        }
         if std::fs::create_dir_all(&self.cache_inbox).is_err() {
             return vec![Action::Drop {
                 reason: "cache dir failed".into(),
@@ -888,11 +922,13 @@ impl Engine {
             return;
         };
         let (peer, state, deadline, consent, message_id) = snapshot;
-        if matches!(
-            state,
-            PendingFileState::Failed | PendingFileState::NeedConsent | PendingFileState::SendNoise | PendingFileState::SendLegacy
-        ) && !matches!(state, PendingFileState::SendNoise | PendingFileState::SendLegacy)
-        {
+        if state == PendingFileState::Failed {
+            return;
+        }
+        if state == PendingFileState::NeedConsent {
+            if deadline != 0 && now_ms >= deadline {
+                self.fail_transfer(transfer_id, peer, &message_id);
+            }
             return;
         }
         if !self.local_m4_allowed(peer) {
@@ -939,6 +975,7 @@ impl Engine {
                 self.emit_legacy_file(transfer_id, now_ms);
             } else if let Some(t) = self.transfers.get_mut(transfer_id) {
                 t.state = PendingFileState::NeedConsent;
+                t.proof_deadline_ms = now_ms.saturating_add(CONSENT_WAIT_MS);
                 self.pending_tx.push(Action::Transfer {
                     transfer_id: transfer_id.to_string(),
                     peer_id_hex: hex::encode(peer),
@@ -946,6 +983,10 @@ impl Engine {
                     message_id,
                 });
             }
+            return;
+        }
+        if state == PendingFileState::SendLegacy {
+            self.emit_legacy_file(transfer_id, now_ms);
         }
     }
 
@@ -986,9 +1027,7 @@ impl Engine {
                     message_id,
                 });
                 self.transfers.remove(transfer_id);
-                if let Some(s) = self.noise.sessions.get_mut(&peer) {
-                    s.in_flight = false;
-                }
+                self.refresh_in_flight(peer);
             }
             Err(_) => self.fail_transfer(transfer_id, peer, &message_id),
         }
@@ -1030,9 +1069,7 @@ impl Engine {
                         message_id,
                     });
                     self.transfers.remove(transfer_id);
-                    if let Some(s) = self.noise.sessions.get_mut(&peer) {
-                        s.in_flight = false;
-                    }
+                    self.refresh_in_flight(peer);
                 }
                 Err(_) => self.fail_transfer(transfer_id, peer, &message_id),
             },
@@ -1051,9 +1088,7 @@ impl Engine {
             message_id: message_id.to_string(),
         });
         self.transfers.remove(transfer_id);
-        if let Some(s) = self.noise.sessions.get_mut(&peer) {
-            s.in_flight = false;
-        }
+        self.refresh_in_flight(peer);
     }
 
     pub fn confirm_legacy_file(&mut self, transfer_id: &str, now_ms: u64) -> EngineResult<()> {

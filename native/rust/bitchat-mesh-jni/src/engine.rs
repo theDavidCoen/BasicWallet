@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::blocklist::BlockList;
 use crate::files::{
     mime_allowed_on_send, sanitize_file_name, sanitize_mime, LEGACY_FILE_CAP, LEGACY_MAX_FRAGMENTS,
-    NOISE_FILE_CAP, PROOF_WAIT_MS, V1_PAYLOAD_CEILING,
+    inbound_message_id_ok, CONSENT_WAIT_MS, NOISE_FILE_CAP, PROOF_WAIT_MS, V1_PAYLOAD_CEILING,
 };
 use crate::identity::MeshIdentity;
 use crate::noise_sessions::{
@@ -1120,11 +1120,13 @@ fn drop_forbids_relay(actions: &[Action]) -> bool {
                 || r.contains("unsigned announce")
                 || r.contains("senderid/peerid mismatch")
                 || r.contains("announce decode failed")
+                || r.contains("sonar decode failed")
                 || r.contains("announce key length")
                 || r.contains("nickname too long")
                 || r.contains("self announce")
                 || r.contains("self packet")
-                || r.contains("decode failed")
+                || r == "decode failed"
+                || r.contains("fragment decode failed")
         }
         _ => false,
     })

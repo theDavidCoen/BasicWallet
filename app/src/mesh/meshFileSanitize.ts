@@ -11,7 +11,7 @@ const SEND_MIME = new Set([
 const PREVIEW_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export const MESH_PEER_ID_RE = /^[0-9a-f]{16}$/;
-export const MESH_MESSAGE_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
+export const MESH_MESSAGE_ID_RE = /^[A-Za-z0-9._-]{1,80}(#[0-9]{1,8})?$/;
 
 export function sanitizeChatFileName(raw: string): string {
   let name = raw.replace(/\\/g, "/");

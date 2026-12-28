@@ -835,6 +835,20 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeConfirmLega
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeCancelLegacyFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    transfer_id: JString,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let id = jstring_to_rust(&mut env, transfer_id)?;
+        let actions = engine.cancel_legacy_file(&id, now_ms())?;
+        Ok(json!({"ok": true, "actions": actions_json(actions)}))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSetCacheInbox(
     mut env: JNIEnv,
     _class: JClass,

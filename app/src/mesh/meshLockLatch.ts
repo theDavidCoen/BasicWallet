@@ -13,6 +13,21 @@ let locked = true;
 let snapshotReady = false;
 let mountLockEnabled = true;
 let backgroundDuringWait = false;
+const unlockListeners = new Set<() => void>();
+
+function markUnlocked(): void {
+  const wasLocked = locked;
+  locked = false;
+  if (!wasLocked) return;
+  for (const cb of unlockListeners) cb();
+}
+
+export function subscribeMeshLockUnlock(cb: () => void): () => void {
+  unlockListeners.add(cb);
+  return () => {
+    unlockListeners.delete(cb);
+  };
+}
 
 export function startMeshLockLatch(): void {
   if (latchStarted) return;
@@ -30,7 +45,7 @@ export function startMeshLockLatch(): void {
   });
   subscribeAppUnlocked(() => {
     if (!snapshotReady) return;
-    locked = false;
+    markUnlocked();
   });
   void (async () => {
     try {
@@ -38,14 +53,14 @@ export function startMeshLockLatch(): void {
       mountLockEnabled = privacy.biometricsLock;
       snapshotReady = true;
       if (mountLockEnabled === false) {
-        locked = false;
+        markUnlocked();
         return;
       }
       if (AppState.currentState === "background" || backgroundDuringWait) {
         locked = true;
         return;
       }
-      locked = false;
+      markUnlocked();
     } catch {
       locked = true;
       snapshotReady = false;

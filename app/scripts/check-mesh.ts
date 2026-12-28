@@ -1464,7 +1464,56 @@ async function main() {
   );
   const sanitize = await import("../src/mesh/meshFileSanitize");
   assert("traversal message ids are rejected", !sanitize.meshMessageIdOk("../secret") && !sanitize.meshMessageIdOk("a/b"));
+  assert("legacy split wire id id#2 is accepted", sanitize.meshMessageIdOk("id#2"));
+  assert("legacy split wire id id#10 is accepted", sanitize.meshMessageIdOk("id#10"));
+  assert("split ids with path metacharacters stay rejected", !sanitize.meshMessageIdOk("id#2/../x") && !sanitize.meshMessageIdOk("id#2\\x"));
   assert("peer ids must be 16 hex chars", sanitize.meshPeerIdOk("aabbccddeeff0011") && !sanitize.meshPeerIdOk("nope"));
+  const split = await import("../src/mesh/meshDmSplit");
+  assert(
+    "split bubble is delivered only when every contiguous part has a delivered receipt",
+    split.meshSplitReceiptComplete(
+      [
+        { wire_id: "id", part_index: 1 },
+        { wire_id: "id#2", part_index: 2 },
+      ],
+      [
+        { message_id: "id", kind: "delivered" },
+        { message_id: "id#2", kind: "delivered" },
+      ],
+      "delivered",
+    ) &&
+      !split.meshSplitReceiptComplete(
+        [
+          { wire_id: "id", part_index: 1 },
+          { wire_id: "id#2", part_index: 2 },
+        ],
+        [{ message_id: "id", kind: "delivered" }],
+        "delivered",
+      ),
+  );
+  const settleSrc = read("app/src/screens/meshPaySettle.ts");
+  assert("Arkade settle passes onLateSuccess", settleSrc.includes("onLateSuccess"));
+  assert(
+    "settle keeps payment_id after send has started",
+    settleSrc.includes("sendStarted") && !/catch \(e\) \{\s*await updateMeshDmMessage\(row\.id, \{ status: \"pending\", payment_id: null \}\)/.test(settleSrc),
+  );
+  const runtimeSrc = read("app/src/mesh/meshDmRuntime.ts");
+  assert(
+    "inbound file reject paths delete the cache inbox file",
+    runtimeSrc.includes("deleteInboundCacheFile") && runtimeSrc.includes("discardInboundCache"),
+  );
+  assert(
+    "unlock sends read receipts for a focused mesh DM thread",
+    runtimeSrc.includes("subscribeMeshLockUnlock") && runtimeSrc.includes("clearMeshDmUnread"),
+  );
+  const threadSrc = read("app/src/screens/MeshDmThreadScreen.tsx");
+  assert("consent cancel fails the native transfer", threadSrc.includes("cancelPlaintextFile"));
+  const relaySrc = read("native/rust/bitchat-mesh-jni/src/engine.rs");
+  assert(
+    "relay forbid list does not treat inner TLV decode as frame decode",
+    !relaySrc.includes('r.contains("decode failed")') ||
+      relaySrc.includes("private message decode failed"),
+  );
   const appJson = read("app/app.json");
   assert(
     "app.json gained no broad storage permission",

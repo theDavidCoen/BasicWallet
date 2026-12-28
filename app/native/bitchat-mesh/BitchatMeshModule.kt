@@ -703,6 +703,24 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun cancelPlaintextFile(transferId: String, promise: Promise) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(BitchatMeshNative.nativeCancelLegacyFile(transferId), promise) ?: return@execute
+        val actions = obj.optJSONArray("actions")
+        if (actions != null) {
+          for (i in 0 until actions.length()) {
+            emitNativeAction(actions.getJSONObject(i))
+          }
+        }
+        promise.resolve(obj.optBoolean("ok"))
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
   fun showMeshNotification(title: String, body: String, peerIdHex: String, promise: Promise) {
     try {
       BitchatMeshNotify.show(reactContext, title, body, peerIdHex)

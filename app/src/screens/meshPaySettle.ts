@@ -26,6 +26,7 @@ import {
   DEFAULT_MIN_VTXO_SATS,
   prepareDustSafeSend,
   readMinVtxoSats,
+  readSpendableAvailable,
   waitForSendOrSpendDrop,
 } from "../wallet/arkMultiSend";
 import type { BasicWallet } from "../wallet/hdWallet";
@@ -86,6 +87,20 @@ function destinationFromRow(
     return null;
   }
   return null;
+}
+
+async function proveSpendDropped(
+  wallet: BasicWallet,
+  prevAvailable: number | null,
+  payAmount: number,
+): Promise<boolean> {
+  if (prevAvailable == null || !(prevAvailable > 0)) return false;
+  for (const ms of [ASP_READ_TIMEOUT_MS, ASP_READ_TIMEOUT_MS]) {
+    const avail = await readSpendableAvailable(wallet, { timeoutMs: ms });
+    if (avail == null) continue;
+    if (avail <= prevAvailable - payAmount + 1) return true;
+  }
+  return false;
 }
 
 async function sendReceipt(
@@ -167,41 +182,16 @@ export async function settleMeshArkadePay(opts: {
   if (opts.hooks.fiatMode) opts.hooks.holdAutoInboundForPay(180_000);
 
   let paymentId: string | null = null;
-  try {
-    const dust = await readMinVtxoSats(payWallet.wallet);
-    if (amount < dust) return { ok: false, message: "Amount is below the minimum send." };
-    if (ensured.spendable != null && amount > ensured.spendable) {
-      return { ok: false, message: "Insufficient balance." };
-    }
-    const plan = await prepareDustSafeSend(payWallet.wallet, amount, dust, {
-      timeoutMs: ASP_READ_TIMEOUT_MS,
-      requireVtxos: true,
-    });
-    const payAmount = plan.amount;
-    if (plan.amountBumped) {
-      await updateMeshDmMessage(row.id, { amount_sats: payAmount });
-    }
-    paymentId = newChatId("pay");
-    await updateMeshDmMessage(row.id, { payment_id: paymentId, status: "sending" });
-    opts.hooks.beginOutboundSend();
-    const prevAvailable =
-      plan.totalAvailable != null && plan.totalAvailable > 0 ? plan.totalAvailable : ensured.spendable;
-    const recipients = [{ address, amount: payAmount }];
-    notePendingSendFromThisDevice(networkId, walletId, payAmount, address, recipients);
-    const sent = await waitForSendOrSpendDrop(payWallet.wallet, {
-      recipients,
-      selectedVtxos: plan.selectedVtxos,
-      prevAvailable,
-      timeoutMs: 90_000,
-      spendDropStartMs: 0,
-      spendPollMs: 600,
-      spendHitsRequired: 1,
-      txidGraceMs: 400,
-      spendReadTimeoutMs: ASP_READ_TIMEOUT_MS,
-    });
-    const txid = sent.txid;
+  let sendStarted = false;
+  let settledPaid = false;
+  let payAmount = amount;
+  let prevAvailable: number | null = ensured.spendable;
+  const markPaid = async (txid: string): Promise<void> => {
+    if (settledPaid || !paymentId) return;
+    settledPaid = true;
     opts.hooks.applyLocalSpend(payAmount);
     recordSentFromThisDevice(networkId, walletId, txid);
+    const recipients = [{ address, amount: payAmount }];
     const activityId = recordOptimisticArkadeSend(networkId, walletId, {
       amountSats: payAmount,
       txid,
@@ -215,12 +205,61 @@ export async function settleMeshArkadePay(opts: {
       upgradeLatestPendingSendTxid(networkId, walletId, txid);
     }
     opts.hooks.bumpActivity();
-    if (!paymentId) return { ok: false, message: "Payment failed." };
     await updateMeshDmMessage(row.id, { status: "paid", payment_id: paymentId, rail: "arkade" });
     await sendReceipt(opts.peerIdHex, opts.requestId, paymentId, payAmount, "arkade");
+  };
+  try {
+    const dust = await readMinVtxoSats(payWallet.wallet);
+    if (amount < dust) return { ok: false, message: "Amount is below the minimum send." };
+    if (ensured.spendable != null && amount > ensured.spendable) {
+      return { ok: false, message: "Insufficient balance." };
+    }
+    const plan = await prepareDustSafeSend(payWallet.wallet, amount, dust, {
+      timeoutMs: ASP_READ_TIMEOUT_MS,
+      requireVtxos: true,
+    });
+    payAmount = plan.amount;
+    if (plan.amountBumped) {
+      await updateMeshDmMessage(row.id, { amount_sats: payAmount });
+    }
+    paymentId = newChatId("pay");
+    await updateMeshDmMessage(row.id, { payment_id: paymentId, status: "sending" });
+    opts.hooks.beginOutboundSend();
+    prevAvailable =
+      plan.totalAvailable != null && plan.totalAvailable > 0 ? plan.totalAvailable : ensured.spendable;
+    const recipients = [{ address, amount: payAmount }];
+    notePendingSendFromThisDevice(networkId, walletId, payAmount, address, recipients);
+    sendStarted = true;
+    const sent = await waitForSendOrSpendDrop(payWallet.wallet, {
+      recipients,
+      selectedVtxos: plan.selectedVtxos,
+      prevAvailable,
+      timeoutMs: 90_000,
+      spendDropStartMs: 0,
+      spendPollMs: 600,
+      spendHitsRequired: 1,
+      txidGraceMs: 400,
+      spendReadTimeoutMs: ASP_READ_TIMEOUT_MS,
+      onLateSuccess: (late) => {
+        void markPaid(late.txid);
+      },
+    });
+    if (!paymentId) return { ok: false, message: "Payment failed." };
+    await markPaid(sent.txid);
     return { ok: true };
   } catch (e) {
-    await updateMeshDmMessage(row.id, { status: "pending", payment_id: null });
+    if (settledPaid) return { ok: true };
+    if (sendStarted && paymentId) {
+      if (await proveSpendDropped(payWallet.wallet, prevAvailable, payAmount)) {
+        await markPaid(`pending:${Date.now()}`);
+        return { ok: true };
+      }
+      await updateMeshDmMessage(row.id, { status: "sending", payment_id: paymentId });
+      return { ok: false, message: e instanceof Error ? e.message : "Payment failed." };
+    }
+    if (paymentId) {
+      await updateMeshDmMessage(row.id, { status: "pending", payment_id: null });
+    }
     return { ok: false, message: e instanceof Error ? e.message : "Payment failed." };
   } finally {
     if (paymentId) opts.hooks.endOutboundSend();
@@ -283,6 +322,7 @@ export async function settleMeshLightningPay(opts: {
   await updateMeshDmMessage(row.id, { payment_id: paymentId, status: "sending" });
   const networkId = getNetworkConfig().id;
   opts.hooks.beginOutboundSend();
+  let sendStarted = false;
   try {
     notePendingSendFromThisDevice(networkId, payWallet.walletId, amount, invoice);
     let spendSats = amount;
@@ -291,6 +331,7 @@ export async function settleMeshLightningPay(opts: {
       const rest = hub ? null : await loadLndRestCredentials(payWallet.walletId);
       if (!hub && !rest) throw new Error("Lightning node not connected for this wallet");
       const amtOpt = invoiceAmt == null ? amount : undefined;
+      sendStarted = true;
       const result = hub
         ? await lndhubPayInvoice(hub, invoice, { amountSats: amtOpt })
         : await lndPayInvoice(
@@ -321,6 +362,7 @@ export async function settleMeshLightningPay(opts: {
       recordSentFromThisDevice(networkId, payWallet.walletId, activityId);
       spendSats = amount + (result.feeSats ?? 0);
     } else {
+      sendStarted = true;
       const paid = await payArkadeLightning({
         wallet: payWallet.wallet,
         networkId,
@@ -344,6 +386,10 @@ export async function settleMeshLightningPay(opts: {
     await sendReceipt(opts.peerIdHex, opts.requestId, paymentId, amount, "lightning");
     return { ok: true };
   } catch (e) {
+    if (sendStarted) {
+      await updateMeshDmMessage(row.id, { status: "sending", payment_id: paymentId });
+      return { ok: false, message: e instanceof Error ? e.message : "Payment failed." };
+    }
     await updateMeshDmMessage(row.id, { status: "pending", payment_id: null });
     return { ok: false, message: e instanceof Error ? e.message : "Payment failed." };
   } finally {
