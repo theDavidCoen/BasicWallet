@@ -3,7 +3,7 @@
 export const PERIPHERAL_SUBSCRIBE_GRACE_MS = 2_000;
 export const PENDING_OS_DISCONNECT_TTL_MS = 2_500;
 export const PAUSE_BOUND_MS = 10_000;
-export const PAUSE_PENDING_OS_DISCONNECT_TTL_MS = PAUSE_BOUND_MS + PENDING_OS_DISCONNECT_TTL_MS;
+export const PAUSED_PENDING_OS_DISCONNECT_EXPIRY = Number.POSITIVE_INFINITY;
 
 export type MeshSimLink = {
   id: string;
@@ -123,6 +123,10 @@ export class MeshLinkGuardSim {
     this.prunePendingOsDisconnects();
   }
 
+  resumeAfterPair(): void {
+    this.stampPausedPendingOsDisconnects();
+  }
+
   queueTxTimeout(link: MeshSimLink): void {
     this.queuedTimeout = link;
   }
@@ -146,8 +150,19 @@ export class MeshLinkGuardSim {
   private enqueuePendingOsDisconnect(address: string, ttlMs = PENDING_OS_DISCONNECT_TTL_MS): void {
     this.prunePendingOsDisconnects();
     const queue = this.pendingOsDisconnects.get(address) ?? [];
-    queue.push(this.nowMs + ttlMs);
+    const expiry = ttlMs === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : this.nowMs + ttlMs;
+    queue.push(expiry);
     this.pendingOsDisconnects.set(address, queue);
+  }
+
+  private stampPausedPendingOsDisconnects(): void {
+    const stamped = this.nowMs + PENDING_OS_DISCONNECT_TTL_MS;
+    for (const [address, queue] of this.pendingOsDisconnects) {
+      this.pendingOsDisconnects.set(
+        address,
+        queue.map((expiresAt) => (expiresAt === Number.POSITIVE_INFINITY ? stamped : expiresAt)),
+      );
+    }
   }
 
   private consumePendingOsDisconnect(address: string): boolean {

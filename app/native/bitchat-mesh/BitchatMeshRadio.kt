@@ -37,8 +37,6 @@ class BitchatMeshRadio(
   private val links = ConcurrentHashMap<String, MeshLink>()
   private val peripheralPendingOsDisconnects = ConcurrentHashMap<String, ArrayDeque<Long>>()
   private val PENDING_OS_DISCONNECT_TTL_MS = 2_500L
-  private val PAUSE_PENDING_OS_DISCONNECT_TTL_MS =
-    BitchatMeshUuids.PAUSE_BOUND_MS + PENDING_OS_DISCONNECT_TTL_MS
   private val rssiByPeer = ConcurrentHashMap<String, Int>()
   private val hintByAddress = ConcurrentHashMap<String, String>()
   private val peripheralNotifyOwner = ConcurrentHashMap<String, MeshLink>()
@@ -318,7 +316,7 @@ class BitchatMeshRadio(
       }
       scanner?.stop()
       advertiser?.stop()
-      beginDisconnectAll(PAUSE_PENDING_OS_DISCONNECT_TTL_MS)
+      beginDisconnectAll(Long.MAX_VALUE)
     }
     val forceAt = System.currentTimeMillis() + BitchatMeshUuids.LINK_DISCONNECT_WAIT_MS
     while (System.currentTimeMillis() < forceAt && meshLinksStillUp()) {
@@ -352,6 +350,7 @@ class BitchatMeshRadio(
     var opened: String? = null
     onMesh {
       paused = false
+      stampPausedPendingOsDisconnects()
       if (serverClosedByPause || gattServer?.isOpen() != true) {
         serverClosedByPause = false
         opened = openServerAndRadio(peerId)
@@ -879,7 +878,18 @@ class BitchatMeshRadio(
   ) {
     prunePendingOsDisconnects()
     val queue = peripheralPendingOsDisconnects.getOrPut(address) { ArrayDeque() }
-    queue.addLast(System.currentTimeMillis() + ttlMs)
+    val expiry = if (ttlMs == Long.MAX_VALUE) Long.MAX_VALUE else System.currentTimeMillis() + ttlMs
+    queue.addLast(expiry)
+  }
+
+  private fun stampPausedPendingOsDisconnects(nowMs: Long = System.currentTimeMillis()) {
+    val stamped = nowMs + PENDING_OS_DISCONNECT_TTL_MS
+    for (addr in peripheralPendingOsDisconnects.keys.toList()) {
+      val queue = peripheralPendingOsDisconnects[addr] ?: continue
+      for (i in queue.indices) {
+        if (queue[i] == Long.MAX_VALUE) queue[i] = stamped
+      }
+    }
   }
 
   private fun consumePendingOsDisconnect(address: String): Boolean {

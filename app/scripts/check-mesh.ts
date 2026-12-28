@@ -1832,6 +1832,7 @@ async function main() {
   );
   const radioStopFn = radioKt.slice(radioKt.indexOf("fun stop()"), radioKt.indexOf("fun pauseForPair"));
   const radioPauseFn = radioKt.slice(radioKt.indexOf("fun pauseForPair"), radioKt.indexOf("fun resumeAfterPair"));
+  const radioResumeFn = radioKt.slice(radioKt.indexOf("fun resumeAfterPair"), radioKt.indexOf("fun meshLinksStillUp"));
   assert(
     "pendingUntilReady overflow fails the transfer instead of dropping silently",
     bufferFn.includes("onFail") || bufferFn.includes("failPendingTransfer"),
@@ -2148,6 +2149,7 @@ async function main() {
     "enqueuePendingOsDisconnect",
     "consumePendingOsDisconnect",
     "cancelPeripheralConnection",
+    "stampPausedPendingOsDisconnects",
   ];
   const pendingMapOnlyOnMesh = (fnSrc: string): boolean => {
     for (const name of pendingMapTouches) {
@@ -2179,13 +2181,20 @@ async function main() {
   );
   assert(
     "pauseForPair cancel uses a TTL that covers PAUSE_BOUND_MS plus the normal pending TTL",
-    radioKt.includes("PAUSE_PENDING_OS_DISCONNECT_TTL_MS") &&
-      radioKt.includes("PAUSE_BOUND_MS + PENDING_OS_DISCONNECT_TTL_MS") &&
+    radioPauseFn.includes("Long.MAX_VALUE") &&
       cancelPeripheralFn.includes("ttlMs") &&
       radioKt.includes("fun enqueuePendingOsDisconnect") &&
-      radioPauseFn.includes("PAUSE_PENDING_OS_DISCONNECT_TTL_MS") &&
       radioStopFn.includes("beginDisconnectAll()") &&
-      !radioStopFn.includes("PAUSE_PENDING_OS_DISCONNECT_TTL_MS"),
+      !radioKt.includes("PAUSE_PENDING_OS_DISCONNECT_TTL_MS"),
+  );
+  assert(
+    "resumeAfterPair stamps paused pending OS disconnects before advertising",
+    radioResumeFn.includes("onMesh") &&
+      radioResumeFn.includes("stampPausedPendingOsDisconnects") &&
+      radioKt.includes("Long.MAX_VALUE") &&
+      radioKt.includes("stampPausedPendingOsDisconnects") &&
+      radioResumeFn.indexOf("stampPausedPendingOsDisconnects") < radioResumeFn.indexOf("startAdvertiseAndScan") &&
+      pendingMapOnlyOnMesh(radioResumeFn),
   );
   assert(
     "Chats tab surfaces a Nostr transport tag without editing PayHubScreen",
@@ -2434,7 +2443,8 @@ async function main() {
         typeof peri.releaseUnsubscribedPeripheral !== "function" ||
         typeof peri.sweepVerifiedDownLinks !== "function" ||
         typeof peri.pauseForPair !== "function" ||
-        typeof peri.cancelPeripheralConnection !== "function"
+        typeof peri.cancelPeripheralConnection !== "function" ||
+        typeof peri.resumeAfterPair !== "function"
       ) {
         assert("subscribe timeout drop reconnect then real L2 disconnect drops L2", false);
         assert("sweep verified-down drop without OS callback lets later L2 disconnect drop L2", false);
@@ -2442,7 +2452,9 @@ async function main() {
         assert("pauseForPair keeps pending tokens so late L1 disconnect keeps L2 then real L2 disconnect drops it", false);
         assert("verified-down drop without callback expires then later L2 disconnect drops L2", false);
         assert("pause longer than 2.5s still keeps L2 across late L1 disconnect", false);
-        assert("pause-originated missing callback expires after pause TTL", false);
+        assert("pause longer than 12.5s keeps L2 across late L1 disconnect after resume", false);
+        assert("post-resume missing pause callback expires so later L2 disconnect drops L2", false);
+        assert("pause callback during pause lets later L2 disconnect drop L2", false);
       } else {
         const grace = new MeshLinkGuardSim();
         const g1 = grace.addLink("p:hh", false);
@@ -2548,19 +2560,56 @@ async function main() {
             longPauseBound.slotCount() === 0 &&
             longPauseBound.nativeReadyCount() === 0,
         );
-        const pauseExpired = new MeshLinkGuardSim();
-        const pe1 = pauseExpired.addLink("p:mo", false);
-        pauseExpired.markReady(pe1);
-        pauseExpired.cancelPeripheralConnection("mo", 12_500);
-        pauseExpired.dropLinkInstance(pe1, false, false);
-        pauseExpired.pauseForPair();
-        pauseExpired.nowMs += 12_501;
-        const pe2 = pauseExpired.addLink("p:mo", false);
-        pauseExpired.markReady(pe2);
-        pauseExpired.onOsPeripheralDisconnected("mo");
+        const pausedLong = new MeshLinkGuardSim();
+        const pl1 = pausedLong.addLink("p:mp", false);
+        pausedLong.markReady(pl1);
+        pausedLong.cancelPeripheralConnection("mp", Number.POSITIVE_INFINITY);
+        pausedLong.dropLinkInstance(pl1, false, false);
+        pausedLong.pauseForPair();
+        pausedLong.nowMs += 60_000;
+        pausedLong.resumeAfterPair();
+        const pl2 = pausedLong.addLink("p:mp", false);
+        pausedLong.markReady(pl2);
+        pausedLong.onOsPeripheralDisconnected("mp");
+        const pausedLongKept = pausedLong.live("p:mp") === pl2 && pausedLong.slotCount() === 1;
+        pausedLong.onOsPeripheralDisconnected("mp");
         assert(
-          "pause-originated missing callback expires after pause TTL",
-          pauseExpired.live("p:mo") == null && pauseExpired.slotCount() === 0 && pauseExpired.nativeReadyCount() === 0,
+          "pause longer than 12.5s keeps L2 across late L1 disconnect after resume",
+          pausedLongKept &&
+            pausedLong.live("p:mp") == null &&
+            pausedLong.slotCount() === 0 &&
+            pausedLong.nativeReadyCount() === 0,
+        );
+        const pausedExpire = new MeshLinkGuardSim();
+        const px1 = pausedExpire.addLink("p:mq", false);
+        pausedExpire.markReady(px1);
+        pausedExpire.cancelPeripheralConnection("mq", Number.POSITIVE_INFINITY);
+        pausedExpire.dropLinkInstance(px1, false, false);
+        pausedExpire.pauseForPair();
+        pausedExpire.nowMs += 60_000;
+        pausedExpire.resumeAfterPair();
+        pausedExpire.nowMs += 2_501;
+        const px2 = pausedExpire.addLink("p:mq", false);
+        pausedExpire.markReady(px2);
+        pausedExpire.onOsPeripheralDisconnected("mq");
+        assert(
+          "post-resume missing pause callback expires so later L2 disconnect drops L2",
+          pausedExpire.live("p:mq") == null && pausedExpire.slotCount() === 0 && pausedExpire.nativeReadyCount() === 0,
+        );
+        const pausedDuring = new MeshLinkGuardSim();
+        const pd1 = pausedDuring.addLink("p:mr", false);
+        pausedDuring.markReady(pd1);
+        pausedDuring.cancelPeripheralConnection("mr", Number.POSITIVE_INFINITY);
+        pausedDuring.dropLinkInstance(pd1, false, false);
+        pausedDuring.pauseForPair();
+        pausedDuring.onOsPeripheralDisconnected("mr");
+        pausedDuring.resumeAfterPair();
+        const pd2 = pausedDuring.addLink("p:mr", false);
+        pausedDuring.markReady(pd2);
+        pausedDuring.onOsPeripheralDisconnected("mr");
+        assert(
+          "pause callback during pause lets later L2 disconnect drop L2",
+          pausedDuring.live("p:mr") == null && pausedDuring.slotCount() === 0 && pausedDuring.nativeReadyCount() === 0,
         );
       }
     }
