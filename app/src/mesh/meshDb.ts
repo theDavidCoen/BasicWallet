@@ -51,6 +51,58 @@ CREATE TABLE IF NOT EXISTS mesh_settings (
   k TEXT PRIMARY KEY NOT NULL,
   v TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mesh_dm_message (
+  id TEXT PRIMARY KEY NOT NULL,
+  peer_id_hex TEXT NOT NULL,
+  wire_id TEXT NOT NULL,
+  base_id TEXT NOT NULL,
+  part_index INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  body TEXT,
+  status TEXT NOT NULL,
+  timestamp_ms INTEGER NOT NULL,
+  request_id TEXT,
+  payment_id TEXT,
+  amount_sats INTEGER,
+  asset TEXT,
+  pay_to_json TEXT,
+  rail TEXT,
+  UNIQUE (peer_id_hex, wire_id)
+);
+CREATE TABLE IF NOT EXISTS mesh_dm_receipt (
+  peer_id_hex TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  at_ms INTEGER NOT NULL,
+  PRIMARY KEY (peer_id_hex, message_id, kind)
+);
+CREATE TABLE IF NOT EXISTS mesh_media (
+  message_id TEXT NOT NULL,
+  peer_id_hex TEXT NOT NULL,
+  path TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  sha256_hex TEXT,
+  direction TEXT NOT NULL,
+  PRIMARY KEY (peer_id_hex, message_id)
+);
+CREATE TABLE IF NOT EXISTS mesh_dm_unread (
+  peer_id_hex TEXT PRIMARY KEY NOT NULL,
+  unread_count INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mesh_plain22_consent (
+  peer_id_hex TEXT PRIMARY KEY NOT NULL,
+  consented_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mesh_basic_peer (
+  peer_id_hex TEXT NOT NULL,
+  npub_hex TEXT NOT NULL,
+  proven_at_ms INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  PRIMARY KEY (peer_id_hex, npub_hex)
+);
 ${MESH_MODERATION_SCHEMA_SQL}
 `;
 

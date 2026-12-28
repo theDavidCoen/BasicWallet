@@ -258,6 +258,12 @@ export async function blockNostrPeer(opts: {
   dropBlockedTextFileOutbox(peer);
   await dismissContactShareOffersFromBlocked(peer);
   notifyChat();
+  try {
+    const { pushMeshBlockUnion } = await import("../mesh/meshBlockUnion");
+    await pushMeshBlockUnion();
+  } catch {
+    /* mesh union push is best effort */
+  }
 }
 
 export async function unblockNostrPeer(peerPubkey: string): Promise<void> {
@@ -270,6 +276,12 @@ export async function unblockNostrPeer(peerPubkey: string): Promise<void> {
   if (!db) throw new Error("Chat database is not ready.");
   deleteNostrBlock(db, owner, peer);
   notifyChat();
+  try {
+    const { pushMeshBlockUnion } = await import("../mesh/meshBlockUnion");
+    await pushMeshBlockUnion();
+  } catch {
+    /* mesh union push is best effort */
+  }
 }
 
 export async function resolveBlockPubkeyForContact(contactId: string): Promise<string> {

@@ -22,6 +22,34 @@ type NativeMesh = {
   resumeAfterPair: () => Promise<boolean>;
   setChannelsVisible?: (visible: boolean) => Promise<boolean>;
   setNpub?: (nostrPubHex: string) => Promise<unknown>;
+  setBlockedPeers?: (peerIdHexJson: string) => Promise<boolean>;
+  setBlockListLoaded?: (loaded: boolean) => Promise<boolean>;
+  sendPrivateText?: (
+    peerIdHex: string,
+    messageId: string,
+    text: string,
+  ) => Promise<{ status: "sent" | "pending" }>;
+  sendDelivered?: (peerIdHex: string, messageId: string) => Promise<boolean>;
+  sendRead?: (peerIdHex: string, messageId: string) => Promise<boolean>;
+  sendPrivateFile?: (
+    peerIdHex: string,
+    messageId: string,
+    path: string,
+    fileName: string,
+    mime: string,
+    plaintextConsent: boolean,
+  ) => Promise<{ transferId: string }>;
+  proveCaps?: (
+    peerIdHex: string,
+  ) => Promise<{ privateMedia: boolean; privateMediaReceipts: boolean }>;
+  compressMeshImage?: (
+    path: string,
+    maxBytes: number,
+  ) => Promise<{ path: string; size: number; mime: string }>;
+  dropSessions?: () => Promise<boolean>;
+  confirmPlaintextFile?: (transferId: string) => Promise<boolean>;
+  showMeshNotification?: (title: string, body: string, peerIdHex: string) => Promise<boolean>;
+  consumeMeshDmPeer?: () => Promise<string | null>;
   addListener: (eventName: string) => void;
   removeListeners: (count: number) => void;
 };

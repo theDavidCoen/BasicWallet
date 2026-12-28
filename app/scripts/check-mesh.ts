@@ -120,6 +120,9 @@ const FORBIDDEN = [
   "app/src/wallet/WalletProvider.tsx",
   "app/src/chat/bitchat1Codec.ts",
   "app/src/buildInfo.ts",
+  "app/src/screens/PayHubScreen.tsx",
+  "app/src/screens/ChatThreadScreen.tsx",
+  "app/src/screens/ChatAmountScreen.tsx",
 ];
 
 const FORBIDDEN_PREFIXES = [
@@ -726,6 +729,31 @@ async function main() {
     "meshFgsPausedPair",
     "meshPermissionTitle",
     "meshPermissionBody",
+    "meshDmInboxTitle",
+    "meshDmInboxEmpty",
+    "meshDmOpenA11y",
+    "meshDmPlaceholder",
+    "meshDmSend",
+    "meshDmNearbyOnly",
+    "meshDmTooLong",
+    "meshDmUnread",
+    "meshDmOpenNostr",
+    "meshDmRequest",
+    "meshDmCompress",
+    "meshDmCompressResend",
+    "meshDmFileTooLarge",
+    "meshDmNotImage",
+    "meshDmPlaintextConsentTitle",
+    "meshDmPlaintextConsentBody",
+    "meshDmStorageWarning",
+    "meshDmReceiptDelivered",
+    "meshDmReceiptRead",
+    "meshDmPendingParts",
+    "meshDmBlock",
+    "meshDmDeleteThread",
+    "meshDmVerifiedNpub",
+    "meshNotifyTitle",
+    "meshNotifyBody",
   ];
   for (const loc of ["en", "it", "pt"] as const) {
     const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
@@ -1191,6 +1219,191 @@ async function main() {
 
   const pkg = JSON.parse(read("app/package.json")) as { version: string };
   assert("app version remains 0.10.1", pkg.version === "0.10.1");
+
+  const meshStartFn = runtime.slice(runtime.indexOf("export async function startMeshRuntime"));
+  const startBody = meshStartFn.slice(0, meshStartFn.indexOf("export async function stopMeshRuntime"));
+  assert(
+    "startMeshRuntime calls startMeshLockLatch on its first line before any await",
+    /export async function startMeshRuntime\(\): Promise<void> \{\n  startMeshLockLatch\(\);/.test(runtime) &&
+      startBody.indexOf("startMeshLockLatch()") < startBody.indexOf("await "),
+  );
+  const enableTrue = runtime.slice(runtime.indexOf("export async function setMeshEnabled"));
+  assert(
+    "setMeshEnabled(true) calls startMeshLockLatch",
+    enableTrue.includes("startMeshLockLatch()"),
+  );
+  const latch = read("app/src/mesh/meshLockLatch.ts");
+  assert("meshLockLatch has a latchStarted guard", latch.includes("let latchStarted = false"));
+  assert(
+    "startMeshLockLatch returns early when already started",
+    latch.includes("if (latchStarted) return"),
+  );
+  assert(
+    "meshLockLatch contains exactly one readPrivacySettings call",
+    (latch.match(/readPrivacySettings\(/g) || []).length === 1,
+  );
+  assert("meshLockLatch starts locked", latch.includes("let locked = true"));
+  assert("meshLockLatch awaits readPrivacySettings", latch.includes("await readPrivacySettings"));
+  assert("meshLockLatch stores mountLockEnabled from the start read", latch.includes("mountLockEnabled = privacy.biometricsLock"));
+  assert(
+    "meshLockLatch does not read biometricsLock off the promise",
+    !latch.includes("readPrivacySettings().biometricsLock"),
+  );
+  const appStateHandler = latch.slice(
+    latch.indexOf("AppState.addEventListener"),
+    latch.indexOf("subscribeAppUnlocked(()"),
+  );
+  assert("latch AppState handler locks on background", appStateHandler.includes('"background"') && appStateHandler.includes("locked = true"));
+  assert("latch AppState handler does not lock on inactive", !appStateHandler.includes("inactive"));
+  const dmRuntime = read("app/src/mesh/meshDmRuntime.ts");
+  assert(
+    "sendRead call sites also check the mesh lock latch",
+    dmRuntime.includes("sendRead") && dmRuntime.includes("meshLockLatch.isUnlocked()"),
+  );
+  assert(
+    "tofuPinsJson includes noisePubHex",
+    runtime.includes("noisePubHex: p.noise_pub_hex"),
+  );
+  const nativeTs = read("app/src/mesh/meshNative.ts");
+  const moduleKtM4 = read("app/native/bitchat-mesh/BitchatMeshModule.kt");
+  for (const method of [
+    "setBlockedPeers",
+    "setBlockListLoaded",
+    "sendPrivateText",
+    "sendDelivered",
+    "sendRead",
+    "sendPrivateFile",
+    "proveCaps",
+    "compressMeshImage",
+    "dropSessions",
+  ]) {
+    assert(`meshNative exposes ${method}`, nativeTs.includes(method));
+    assert(`BitchatMeshModule exposes ${method}`, moduleKtM4.includes(`fun ${method}`));
+  }
+  const sendFileKt = moduleKtM4.slice(moduleKtM4.indexOf("fun sendPrivateFile"), moduleKtM4.indexOf("fun proveCaps"));
+  assert("sendPrivateFile does not call Thread.sleep", !sendFileKt.includes("Thread.sleep"));
+  assert("sendPrivateFile does not hold onMesh across the proof wait", !sendFileKt.includes("onMesh"));
+  assert("PayHub still has no mesh DM rows", !payHub.includes("mesh_dm_message") && !payHub.includes("MeshDmThread"));
+  assert(
+    "PayHub still opens MeshBluetoothChat for the public room",
+    payHub.includes('navigation.navigate("MeshBluetoothChat"'),
+  );
+  const envelopeDiff = execSync(`git diff ${resolveBaseRef()} -- app/src/chat/chatEnvelope.ts`, { cwd: repoRoot })
+    .toString();
+  assert("chatEnvelope.ts diff is empty", envelopeDiff.length === 0);
+  const threadScreen = read("app/src/screens/MeshDmThreadScreen.tsx");
+  const payEnvelope = read("app/src/screens/meshPayEnvelope.ts");
+  assert(
+    "MeshDmThreadScreen or meshPayEnvelope imports parseChatEnvelope",
+    threadScreen.includes("parseChatEnvelope") || payEnvelope.includes("parseChatEnvelope"),
+  );
+  const settle = read("app/src/screens/meshPaySettle.ts");
+  assert("settle source does not import executeChatPay", !settle.includes("executeChatPay"));
+  assert("settle source does not import resolveChatPayTarget", !settle.includes("resolveChatPayTarget"));
+  assert(
+    "Arkade settle calls ensureSatsForPay with live spendable and quiet true",
+    settle.includes("spendable") &&
+      settle.includes("balance?.available ?? balanceSats") &&
+      settle.includes("quiet: true") &&
+      settle.includes("payWallet.wallet.getBalance()") &&
+      !settle.includes("useWallet().spendable"),
+  );
+  assert(
+    "Arkade settle uses plan.amount, plan.selectedVtxos, and plan.totalAvailable",
+    settle.includes("plan.amount") && settle.includes("plan.selectedVtxos") && settle.includes("plan.totalAvailable"),
+  );
+  assert("Fiat Arkade settle holds auto inbound for 180000", settle.includes("holdAutoInboundForPay(180_000)"));
+  const lightningFn = settle.slice(settle.indexOf("export async function settleMeshLightningPay"));
+  assert("Lightning LND writes upsertLightningPayments", lightningFn.includes("upsertLightningPayments"));
+  assert(
+    "Lightning LND records ln-out payment hash",
+    lightningFn.includes("recordSentFromThisDevice") && lightningFn.includes("ln-out-${paymentHash}"),
+  );
+  assert("Arkade corridor writes recordArkadeLnCorridorPay", lightningFn.includes("recordArkadeLnCorridorPay"));
+  assert("Lightning settle does not call recordOptimisticArkadeSend", !lightningFn.includes("recordOptimisticArkadeSend"));
+  assert(
+    "Fiat Mode on Arkade refuses bolt11 and LNURL mesh pay",
+    lightningFn.includes("fiatMode") && lightningFn.includes('payWallet.kind === "arkade"') && lightningFn.includes("bolt11"),
+  );
+  assert(
+    "amountless LND bolt11 passes request amount and fixed invoices omit override",
+    lightningFn.includes("invoiceAmt == null ? amount : undefined") &&
+      lightningFn.includes("{ amountSats: amtOpt }"),
+  );
+  assert(
+    "Arkade corridor calls payArkadeLightning with payWallet.wallet and walletId",
+    lightningFn.includes("wallet: payWallet.wallet") && lightningFn.includes("walletId: payWallet.walletId"),
+  );
+  const amountScreen = read("app/src/screens/MeshDmAmountScreen.tsx");
+  assert(
+    "Fiat request uses depix or usdt and padded sats",
+    amountScreen.includes('network.id === "mutinynet" ? "usdt" : "depix"') &&
+      amountScreen.includes("padSatsForDepixSwap"),
+  );
+  const { meshPayEligible } = await import("../src/mesh/meshPayGate");
+  assert(
+    "no npub is not pay eligible",
+    !meshPayEligible({
+      sessionUp: true,
+      npubHex: null,
+      contactPinBasic: true,
+      kind0Basic: true,
+      storedProofMatchesLiveNpub: true,
+      contactLookupThrew: false,
+    }),
+  );
+  assert(
+    "npub without Basic proof is not pay eligible",
+    !meshPayEligible({
+      sessionUp: true,
+      npubHex: "a".repeat(64),
+      contactPinBasic: false,
+      kind0Basic: false,
+      storedProofMatchesLiveNpub: false,
+      contactLookupThrew: false,
+    }),
+  );
+  assert(
+    "contact lookup throw hides Pay when no other proof exists",
+    !meshPayEligible({
+      sessionUp: true,
+      npubHex: "a".repeat(64),
+      contactPinBasic: true,
+      kind0Basic: false,
+      storedProofMatchesLiveNpub: false,
+      contactLookupThrew: true,
+    }),
+  );
+  const checks = await import("../src/screens/meshPayChecks");
+  assert("duplicate request id is detected", checks.duplicateInboundRequest(["req1"], "req1"));
+  assert("expired request is detected", checks.payRequestExpired(10, 11));
+  assert("unmatched reply is refused", !checks.relatedRequestPresent(["req1"], "req2"));
+  assert("underpaid Arkade receipt is refused", !checks.arkadeReceiptMarksPaid(1000, 999, 330));
+  assert(
+    "Arkade receipt above request plus dust minus one is refused",
+    !checks.arkadeReceiptMarksPaid(1000, 1000 + 330, 330),
+  );
+  assert(
+    "dust-bumped Arkade receipt marks the request paid",
+    checks.arkadeReceiptMarksPaid(1000, 1000 + 330 - 1, 330),
+  );
+  assert("Lightning receipt amount mismatch is refused", !checks.lightningReceiptAmountMatches(1000, 999));
+  assert("bolt11 amount mismatch is refused", !checks.bolt11AmountMatchesRequest(900, 1000));
+  const sanitize = await import("../src/mesh/meshFileSanitize");
+  assert("traversal message ids are rejected", !sanitize.meshMessageIdOk("../secret") && !sanitize.meshMessageIdOk("a/b"));
+  assert("peer ids must be 16 hex chars", sanitize.meshPeerIdOk("aabbccddeeff0011") && !sanitize.meshPeerIdOk("nope"));
+  const appJson = read("app/app.json");
+  assert(
+    "app.json gained no broad storage permission",
+    !appJson.includes("READ_MEDIA_") && !appJson.includes("READ_EXTERNAL_STORAGE"),
+  );
+  const builds = read("docs/reproducible-builds.md");
+  assert(
+    "reproducible builds records the picker modules",
+    builds.includes("expo-image-picker") &&
+      builds.includes("expo-document-picker") &&
+      builds.includes("expo-file-system"),
+  );
 
   if (failed > 0) {
     console.error(`check:mesh failed: ${failed}`);

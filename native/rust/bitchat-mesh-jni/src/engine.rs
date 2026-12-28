@@ -2,18 +2,38 @@
 //! Radio TX and relay always use `PaddingPolicy::NoiseOnly`. Signature
 //! preimages stay on the Always-padded form via `sign_packet` / `verify_packet`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 
-use bitchat_protocol::fragment::{Fragment, Reassembler, MAX_FRAGMENTS};
-use bitchat_protocol::packet::{PaddingPolicy, BROADCAST_RECIPIENT};
+use bitchat_protocol::file_packet::FilePacket;
+use bitchat_protocol::fragment::{self, Fragment, Reassembler, MAX_FRAGMENTS};
+use bitchat_protocol::noise::{NoiseHandshake, MAX_NONCE};
+use bitchat_protocol::packet::{
+    encrypted_packet, handshake_packet, PaddingPolicy, BROADCAST_RECIPIENT,
+};
 use bitchat_protocol::peer_id::peer_id_bytes;
+use bitchat_protocol::peer_state::AuthenticatedPeerState;
+use bitchat_protocol::private_message::split_noise_plaintext;
 use bitchat_protocol::signing::{sign_packet, verify_packet};
 use bitchat_protocol::sonar::{SonarAnnounce, MAX_MESH_PAYLOAD_BYTES};
-use bitchat_protocol::types::msg_type;
-use bitchat_protocol::{Announce, Packet};
+use bitchat_protocol::types::{msg_type, noise_payload};
+use bitchat_protocol::{Announce, Packet, PeerCapabilities};
 use sha2::{Digest, Sha256};
 
+use crate::blocklist::BlockList;
+use crate::files::{
+    mime_allowed_on_send, sanitize_file_name, sanitize_mime, LEGACY_FILE_CAP, LEGACY_MAX_FRAGMENTS,
+    NOISE_FILE_CAP, PROOF_WAIT_MS, V1_PAYLOAD_CEILING,
+};
 use crate::identity::MeshIdentity;
+use crate::noise_sessions::{
+    bind_remote_static, local_is_initiator, proven_caps, HandshakePhase, HandshakeSlot,
+    NoiseTables, ProvenPeerState, SessionSlot,
+};
+use crate::private_dm::{
+    decode_private_message, encode_delivered, encode_outbound_texts, encode_read, is_private_file_type,
+    receipt_id,
+};
 
 pub const ORIGINATE_TTL: u8 = 7;
 pub const CLOCK_WINDOW_MS: u64 = 120_000;
@@ -30,6 +50,10 @@ pub const RATE_MAP_CAP: usize = 256;
 pub const RATE_IDLE_MS: u64 = 60_000;
 pub const MAX_FRAME_BYTES: usize = 512;
 pub const NICKNAME_MAX_BYTES: usize = 255;
+pub const CLOCK_WINDOW_FRAGMENT_MS: u64 = 300_000;
+pub const FRAGMENT_RATE_PER_SEC: u32 = 200;
+pub const FRAGMENT_RATE_BURST: u32 = 400;
+pub const RELAY_QUEUE_CAP_FRAG: usize = 512;
 
 #[derive(Debug, Clone)]
 pub struct EngineError {
@@ -68,6 +92,15 @@ impl EngineError {
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new("INTERNAL", message)
     }
+    pub fn busy() -> Self {
+        Self::new("MESH_BUSY", "mesh session table is busy")
+    }
+    pub fn tofu_import() -> Self {
+        Self::new("TOFU_IMPORT", "TOFU pin noise key does not match peer id")
+    }
+    pub fn path_jail() -> Self {
+        Self::new("PATH_JAIL", "path is outside the mesh media jail")
+    }
 }
 
 pub type EngineResult<T> = Result<T, EngineError>;
@@ -99,13 +132,52 @@ pub enum Action {
     },
     Held53,
     AnnounceHint,
+    Tx {
+        frames_b64: Vec<String>,
+        transfer_id: Option<String>,
+    },
+    Dm {
+        peer_id_hex: String,
+        message_id: String,
+        text: String,
+        timestamp_ms: u64,
+    },
+    Receipt {
+        peer_id_hex: String,
+        message_id: String,
+        kind: String,
+    },
+    File {
+        peer_id_hex: String,
+        message_id: String,
+        path: String,
+        file_name: String,
+        mime: String,
+        size: u64,
+        sha256_hex: String,
+        private_media: bool,
+    },
+    Session {
+        peer_id_hex: String,
+        up: bool,
+    },
+    HandshakeDrop {
+        peer_id_hex: String,
+        reason: String,
+    },
+    Transfer {
+        transfer_id: String,
+        peer_id_hex: String,
+        status: String,
+        message_id: String,
+    },
 }
 
 #[derive(Clone)]
-struct TofuPin {
-    signing_pub: [u8; 32],
-    noise_pub: [u8; 32],
-    nickname: String,
+pub(crate) struct TofuPin {
+    pub(crate) signing_pub: [u8; 32],
+    pub(crate) noise_pub: [u8; 32],
+    pub(crate) nickname: String,
 }
 
 #[derive(Clone)]
@@ -140,11 +212,33 @@ struct LinkState {
     ready: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingFileState {
+    Queued,
+    WaitingSession,
+    WaitingProof,
+    SendNoise,
+    NeedConsent,
+    SendLegacy,
+    Failed,
+}
+
+pub(crate) struct PendingFile {
+    pub peer: [u8; 8],
+    pub message_id: String,
+    pub file_name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    pub plaintext_consent: bool,
+    pub state: PendingFileState,
+    pub proof_deadline_ms: u64,
+}
+
 pub struct Engine {
-    identity: MeshIdentity,
+    pub(crate) identity: MeshIdentity,
     nickname: String,
     nostr_pub: Option<[u8; 32]>,
-    tofu: HashMap<[u8; 8], TofuPin>,
+    pub(crate) tofu: HashMap<[u8; 8], TofuPin>,
     peers: HashMap<[u8; 8], PeerState>,
     held_53: Vec<Held53>,
     dedup: VecDeque<DedupEntry>,
@@ -153,6 +247,15 @@ pub struct Engine {
     rate: HashMap<[u8; 8], RateState>,
     relay_queued: usize,
     last_announce_hint_ms: u64,
+    pub(crate) noise: NoiseTables,
+    pub(crate) blocked: BlockList,
+    fragment_rate: HashMap<[u8; 8], RateState>,
+    relay_queued_frag: usize,
+    pub(crate) transfers: HashMap<String, PendingFile>,
+    pub(crate) pending_tx: Vec<Action>,
+    pub(crate) cache_inbox: PathBuf,
+    pub(crate) plaintext_consent: HashSet<[u8; 8]>,
+    pub(crate) now_hint_ms: u64,
 }
 
 impl Engine {
@@ -177,6 +280,15 @@ impl Engine {
             rate: HashMap::new(),
             relay_queued: 0,
             last_announce_hint_ms: 0,
+            noise: NoiseTables::new(),
+            blocked: BlockList::new(),
+            fragment_rate: HashMap::new(),
+            relay_queued_frag: 0,
+            transfers: HashMap::new(),
+            pending_tx: Vec::new(),
+            cache_inbox: std::env::temp_dir().join("mesh-inbox"),
+            plaintext_consent: HashSet::new(),
+            now_hint_ms: 0,
         })
     }
 
@@ -192,6 +304,10 @@ impl Engine {
 
     pub fn peer_id_hex(&self) -> String {
         hex::encode(self.identity.peer_id())
+    }
+
+    pub fn peer_id_bytes(&self) -> [u8; 8] {
+        self.identity.peer_id()
     }
 
     pub fn noise_pub_hex(&self) -> String {
@@ -249,6 +365,9 @@ impl Engine {
             self.nickname.clone(),
             self.identity.noise_public().to_vec(),
             self.identity.signing_public().to_vec(),
+        )
+        .with_capabilities(
+            PeerCapabilities::PRIVATE_MEDIA.union(PeerCapabilities::PRIVATE_MEDIA_RECEIPTS),
         )
         .encode()
         .map_err(|e| EngineError::internal(e.to_string()))?;
@@ -314,6 +433,7 @@ impl Engine {
     }
 
     fn ingest_inner(&mut self, frame: &[u8], now_ms: u64, reassembled: bool) -> Vec<Action> {
+        self.now_hint_ms = now_ms;
         if !reassembled && frame.len() > MAX_FRAME_BYTES {
             return vec![Action::Drop {
                 reason: "frame exceeds 512 bytes".into(),
@@ -338,7 +458,12 @@ impl Engine {
             }
         };
 
-        if clock_skew(packet.timestamp, now_ms) > CLOCK_WINDOW_MS {
+        let window = if reassembled {
+            CLOCK_WINDOW_FRAGMENT_MS
+        } else {
+            CLOCK_WINDOW_MS
+        };
+        if clock_skew(packet.timestamp, now_ms) > window {
             return vec![Action::Drop {
                 reason: "clock window".into(),
             }];
@@ -368,6 +493,7 @@ impl Engine {
         if let Some(relay) = self.maybe_relay(&packet, frame, &actions) {
             actions.push(relay);
         }
+        actions.append(&mut self.take_pending_tx());
         actions
     }
 
@@ -380,12 +506,12 @@ impl Engine {
                 }]
             }
         };
-        if clock_skew(packet.timestamp, now_ms) > CLOCK_WINDOW_MS {
+        if clock_skew(packet.timestamp, now_ms) > CLOCK_WINDOW_FRAGMENT_MS {
             return vec![Action::Drop {
                 reason: "clock window".into(),
             }];
         }
-        if !self.allow_rate(packet.sender_id, now_ms) {
+        if !self.allow_fragment_rate(packet.sender_id, now_ms) {
             return vec![Action::Drop {
                 reason: "rate limit".into(),
             }];
@@ -393,6 +519,11 @@ impl Engine {
         if self.is_duplicate(&packet, now_ms) {
             return vec![Action::Drop {
                 reason: "duplicate".into(),
+            }];
+        }
+        if packet.sender_id == self.identity.peer_id() {
+            return vec![Action::Drop {
+                reason: "self packet".into(),
             }];
         }
         let Some(frag) = Fragment::decode_payload(&packet.payload) else {
@@ -412,18 +543,10 @@ impl Engine {
         }
 
         if let Some(original) = self.reassembler.add(packet.sender_id, &frag, now_ms) {
-            if original.len() >= 2 {
-                let orig_type = original[1];
-                if is_m4_plus(orig_type) {
-                    actions.push(Action::Drop {
-                        reason: "reassembled M4+ type dropped".into(),
-                    });
-                    return actions;
-                }
-            }
             let mut inner = self.ingest_inner(&original, now_ms, true);
             actions.append(&mut inner);
         }
+        actions.append(&mut self.take_pending_tx());
         actions
     }
 
@@ -432,11 +555,9 @@ impl Engine {
             msg_type::ANNOUNCE => self.apply_announce(packet, now_ms),
             msg_type::SONAR_ANNOUNCE => self.apply_sonar(packet, now_ms),
             msg_type::MESSAGE => self.apply_public(packet),
-            msg_type::FILE_TRANSFER | msg_type::NOISE_HANDSHAKE | msg_type::NOISE_ENCRYPTED => {
-                vec![Action::Drop {
-                    reason: "M4+ type ignored".into(),
-                }]
-            }
+            msg_type::NOISE_HANDSHAKE => self.apply_handshake(packet, now_ms),
+            msg_type::NOISE_ENCRYPTED => self.apply_noise_encrypted(packet, now_ms),
+            msg_type::FILE_TRANSFER => self.apply_file_transfer(packet, now_ms),
             _ => Vec::new(),
         }
     }
@@ -492,6 +613,11 @@ impl Engine {
                     reason: "TOFU impersonation".into(),
                 }];
             }
+            if pin.noise_pub != [0u8; 32] && pin.noise_pub != noise {
+                return vec![Action::Drop {
+                    reason: "TOFU impersonation".into(),
+                }];
+            }
         } else {
             self.tofu.insert(
                 packet.sender_id,
@@ -504,7 +630,9 @@ impl Engine {
         }
         if let Some(pin) = self.tofu.get_mut(&packet.sender_id) {
             pin.nickname = announce.nickname.clone();
-            pin.noise_pub = noise;
+            if pin.noise_pub == [0u8; 32] {
+                pin.noise_pub = noise;
+            }
         }
 
         let existing_npub = self.peers.get(&packet.sender_id).and_then(|p| p.npub);
@@ -695,50 +823,48 @@ impl Engine {
         if packet.sender_id == self.identity.peer_id() {
             return None;
         }
-        if actions.iter().any(|a| matches!(a, Action::Drop { .. })) {
-            // Still relay unknown types that produced no drop. Drops of unsigned
-            // or impersonation must not relay.
-            let only_held = actions
-                .iter()
-                .all(|a| matches!(a, Action::Held53 | Action::Drop { .. }));
-            if actions.iter().any(|a| matches!(a, Action::Drop { .. })) && !only_held {
-                return None;
-            }
-            if actions.iter().any(|a| matches!(a, Action::Drop { .. }))
-                && !actions.iter().any(|a| matches!(a, Action::Held53))
-            {
-                return None;
-            }
+        if drop_forbids_relay(actions) {
+            return None;
         }
         let eligible = match packet.type_ {
             msg_type::ANNOUNCE | msg_type::MESSAGE | msg_type::SONAR_ANNOUNCE => actions
                 .iter()
                 .any(|a| matches!(a, Action::Peer { .. } | Action::Public { .. })),
             msg_type::FRAGMENT => true,
-            t if is_m4_plus(t) => false,
+            msg_type::NOISE_HANDSHAKE
+            | msg_type::NOISE_ENCRYPTED
+            | msg_type::FILE_TRANSFER => true,
             _ => true, // unknown types decoded at frame level
         };
         if !eligible {
             return None;
         }
-        self.encode_relay(packet, received)
+        self.encode_relay(packet, received, false)
     }
 
     fn maybe_relay_fragment(&mut self, packet: &Packet, received: &[u8]) -> Option<Action> {
         if packet.ttl == 0 || packet.sender_id == self.identity.peer_id() {
             return None;
         }
-        self.encode_relay(packet, received)
+        self.encode_relay(packet, received, true)
     }
 
-    fn encode_relay(&mut self, packet: &Packet, received: &[u8]) -> Option<Action> {
-        if self.relay_queued >= RELAY_QUEUE_CAP {
+    fn encode_relay(&mut self, packet: &Packet, received: &[u8], fragment: bool) -> Option<Action> {
+        if fragment {
+            if self.relay_queued_frag >= RELAY_QUEUE_CAP_FRAG {
+                return None;
+            }
+        } else if self.relay_queued >= RELAY_QUEUE_CAP {
             return None;
         }
         let mut relayed = packet.clone();
         relayed.ttl = packet.ttl.saturating_sub(1);
         let frame = encode_relay_frame(&relayed, received).ok()?;
-        self.relay_queued = self.relay_queued.saturating_add(1);
+        if fragment {
+            self.relay_queued_frag = self.relay_queued_frag.saturating_add(1);
+        } else {
+            self.relay_queued = self.relay_queued.saturating_add(1);
+        }
         Some(Action::Relay {
             frame_b64: b64_encode(&frame),
             ttl: relayed.ttl,
@@ -746,11 +872,21 @@ impl Engine {
     }
 
     pub fn note_relay_sent(&mut self) {
-        self.relay_queued = self.relay_queued.saturating_sub(1);
+        if self.relay_queued_frag > 0 && self.relay_queued == 0 {
+            self.relay_queued_frag = self.relay_queued_frag.saturating_sub(1);
+        } else if self.relay_queued > 0 {
+            self.relay_queued = self.relay_queued.saturating_sub(1);
+        } else {
+            self.relay_queued_frag = self.relay_queued_frag.saturating_sub(1);
+        }
     }
 
     pub fn relay_outstanding(&self) -> usize {
         self.relay_queued
+    }
+
+    pub fn relay_outstanding_frag(&self) -> usize {
+        self.relay_queued_frag
     }
 
     pub fn rate_map_len(&self) -> usize {
@@ -762,18 +898,21 @@ impl Engine {
     }
 
     pub fn tick(&mut self, now_ms: u64) -> Vec<Action> {
+        self.now_hint_ms = now_ms;
         self.reassembler.sweep(now_ms);
         self.expire_held(now_ms);
         self.expire_dedup(now_ms);
         self.expire_rate(now_ms);
+        self.expire_fragment_rate(now_ms);
+        let mut actions = self.tick_m4(now_ms);
         self.peers
             .retain(|_, p| now_ms.saturating_sub(p.last_announce_ms) <= PEER_EXPIRY_MS);
-        let mut actions = Vec::new();
         let (_, ready) = self.originate_cap();
         if ready > 0 && now_ms.saturating_sub(self.last_announce_hint_ms) >= ANNOUNCE_PERIOD_MS {
             self.last_announce_hint_ms = now_ms;
             actions.push(Action::AnnounceHint);
         }
+        actions.append(&mut self.take_pending_tx());
         actions
     }
 
@@ -795,15 +934,34 @@ impl Engine {
     }
 
     pub fn tofu_import(&mut self, pins: &[([u8; 8], [u8; 32])]) {
-        for (peer, signing) in pins {
+        let expanded: Vec<([u8; 8], [u8; 32], [u8; 32])> = pins
+            .iter()
+            .map(|(peer, signing)| (*peer, *signing, [0u8; 32]))
+            .collect();
+        let _ = self.tofu_import_noise(&expanded);
+    }
+
+    pub fn tofu_import_noise(
+        &mut self,
+        pins: &[([u8; 8], [u8; 32], [u8; 32])],
+    ) -> EngineResult<()> {
+        for (peer, signing, noise) in pins {
             if self.is_local_pin(*peer, signing) {
                 continue;
             }
+            if *noise != [0u8; 32] && peer_id_bytes(noise) != *peer {
+                return Err(EngineError::tofu_import());
+            }
             self.tofu.entry(*peer).or_insert(TofuPin {
                 signing_pub: *signing,
-                noise_pub: [0u8; 32],
+                noise_pub: *noise,
                 nickname: String::new(),
             });
+            if let Some(pin) = self.tofu.get_mut(peer) {
+                if pin.noise_pub == [0u8; 32] && *noise != [0u8; 32] {
+                    pin.noise_pub = *noise;
+                }
+            }
         }
         let local_peer = self.identity.peer_id();
         let local_signing = self.identity.signing_public();
@@ -813,6 +971,7 @@ impl Engine {
         self.peers.retain(|peer, state| {
             *peer != local_peer && state.noise_pub != local_noise && state.signing_pub != local_signing
         });
+        Ok(())
     }
 
     pub fn tofu_export(&self) -> Vec<([u8; 8], [u8; 32])> {
@@ -820,6 +979,14 @@ impl Engine {
             .iter()
             .filter(|(id, pin)| !self.is_local_pin(**id, &pin.signing_pub))
             .map(|(id, pin)| (*id, pin.signing_pub))
+            .collect()
+    }
+
+    pub fn tofu_export_noise(&self) -> Vec<([u8; 8], [u8; 32], [u8; 32])> {
+        self.tofu
+            .iter()
+            .filter(|(id, pin)| !self.is_local_pin(**id, &pin.signing_pub))
+            .map(|(id, pin)| (*id, pin.signing_pub, pin.noise_pub))
             .collect()
     }
 
@@ -894,6 +1061,76 @@ impl Engine {
         state.tokens -= 1.0;
         true
     }
+
+    fn expire_fragment_rate(&mut self, now_ms: u64) {
+        self.fragment_rate
+            .retain(|_, state| now_ms.saturating_sub(state.last_ms) <= RATE_IDLE_MS);
+    }
+
+    fn allow_fragment_rate(&mut self, sender: [u8; 8], now_ms: u64) -> bool {
+        self.expire_fragment_rate(now_ms);
+        if !self.fragment_rate.contains_key(&sender) && self.fragment_rate.len() >= RATE_MAP_CAP {
+            if let Some(oldest) = self
+                .fragment_rate
+                .iter()
+                .min_by_key(|(_, state)| state.last_ms)
+                .map(|(id, _)| *id)
+            {
+                self.fragment_rate.remove(&oldest);
+            }
+        }
+        let state = self.fragment_rate.entry(sender).or_insert(RateState {
+            tokens: FRAGMENT_RATE_BURST as f64,
+            last_ms: now_ms,
+        });
+        let elapsed = now_ms.saturating_sub(state.last_ms) as f64 / 1000.0;
+        state.tokens =
+            (state.tokens + elapsed * FRAGMENT_RATE_PER_SEC as f64).min(FRAGMENT_RATE_BURST as f64);
+        state.last_ms = now_ms;
+        if state.tokens < 1.0 {
+            return false;
+        }
+        state.tokens -= 1.0;
+        true
+    }
+
+    pub(crate) fn take_pending_tx(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.pending_tx)
+    }
+
+    pub(crate) fn queue_tx_frames(&mut self, frames: Vec<Vec<u8>>, transfer_id: Option<String>) {
+        if frames.is_empty() {
+            return;
+        }
+        self.pending_tx.push(Action::Tx {
+            frames_b64: frames.iter().map(|f| b64_encode(f)).collect(),
+            transfer_id,
+        });
+    }
+}
+
+fn drop_forbids_relay(actions: &[Action]) -> bool {
+    actions.iter().any(|a| match a {
+        Action::Drop { reason } => {
+            let r = reason.to_ascii_lowercase();
+            r.contains("impersonation")
+                || r.contains("bad announce signature")
+                || r.contains("unsigned announce")
+                || r.contains("senderid/peerid mismatch")
+                || r.contains("announce decode failed")
+                || r.contains("announce key length")
+                || r.contains("nickname too long")
+                || r.contains("self announce")
+                || r.contains("self packet")
+                || r.contains("decode failed")
+        }
+        _ => false,
+    })
+}
+
+#[allow(dead_code)]
+fn local_policy_drop(actions: &[Action]) -> bool {
+    actions.iter().any(|a| matches!(a, Action::Drop { .. }))
 }
 
 fn check_nickname(nickname: &str) -> EngineResult<()> {
@@ -911,6 +1148,7 @@ fn clock_skew(ts: u64, now_ms: u64) -> u64 {
     ts.abs_diff(now_ms)
 }
 
+#[allow(dead_code)]
 fn is_m4_plus(type_: u8) -> bool {
     matches!(
         type_,
@@ -1086,3 +1324,5 @@ pub fn foreign_announce_payload(
 pub fn foreign_peer_id(noise_secret: [u8; 32], ed25519_seed: [u8; 32]) -> EngineResult<[u8; 8]> {
     Ok(MeshIdentity::from_secrets(noise_secret, ed25519_seed)?.peer_id())
 }
+
+include!("engine_m4.rs");

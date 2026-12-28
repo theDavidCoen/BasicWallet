@@ -1,0 +1,56 @@
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { meshPreviewMimeAllowed, sanitizeChatMime } from "../../mesh/meshFileSanitize";
+import { fonts } from "../../theme/typography";
+
+export function MeshFileBubble({
+  fileName,
+  mime,
+  uri,
+  onPress,
+}: {
+  fileName: string;
+  mime: string;
+  uri: string | null;
+  onPress?: () => void;
+}) {
+  const safeMime = sanitizeChatMime(mime);
+  const preview = meshPreviewMimeAllowed(safeMime) && !!uri;
+  return (
+    <Pressable onPress={onPress} style={styles.card} accessibilityRole="button">
+      {preview ? <Image source={{ uri: uri ?? undefined }} style={styles.image} /> : null}
+      <View>
+        <Text style={styles.name}>{fileName}</Text>
+        <Text style={styles.mime}>{safeMime}</Text>
+      </View>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: {
+    backgroundColor: "#141414",
+    borderColor: "#333333",
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 8,
+  },
+  image: {
+    width: "100%",
+    height: 180,
+    borderRadius: 8,
+    marginBottom: 8,
+    backgroundColor: "#0a0a0a",
+  },
+  name: {
+    color: "#f5f5f5",
+    fontFamily: fonts.bold,
+    fontSize: 15,
+  },
+  mime: {
+    color: "#999999",
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    marginTop: 4,
+  },
+});

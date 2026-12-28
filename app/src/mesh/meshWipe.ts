@@ -25,6 +25,12 @@ export async function wipeMeshForFactoryReset(): Promise<void> {
     await deleteMeshIdentitySecrets();
     await deleteMeshDbKey();
     await deleteMeshDatabase();
+    try {
+      const { deleteMeshMediaTree } = await import("./meshMediaStore");
+      await deleteMeshMediaTree();
+    } catch {
+      /* media dir cleanup is best effort after the DB wipe */
+    }
     clearMeshDbKeyCache();
     clearMeshRuntimeMemory();
     setMeshEnabledFlag(false);

@@ -33,4 +33,22 @@ object BitchatMeshNative {
   @JvmStatic external fun nativePeerSnapshot(): String
   @JvmStatic external fun nativeTofuImport(jsonPins: String): String
   @JvmStatic external fun nativeTofuExport(): String
+  @JvmStatic external fun nativeSetBlockedPeers(jsonIds: String): String
+  @JvmStatic external fun nativeSetBlockListLoaded(loaded: Boolean): String
+  @JvmStatic external fun nativeStartHandshake(peerIdHex: String): String
+  @JvmStatic external fun nativeSendPrivateText(peerIdHex: String, messageId: String, text: String): String
+  @JvmStatic external fun nativeSendDelivered(peerIdHex: String, messageId: String): String
+  @JvmStatic external fun nativeSendRead(peerIdHex: String, messageId: String): String
+  @JvmStatic external fun nativeSendPrivateFile(
+    peerIdHex: String,
+    messageId: String,
+    path: String,
+    fileName: String,
+    mime: String,
+    plaintextConsent: Boolean,
+  ): String
+  @JvmStatic external fun nativeDropSessions(): String
+  @JvmStatic external fun nativeProveCaps(peerIdHex: String): String
+  @JvmStatic external fun nativeConfirmLegacyFile(transferId: String): String
+  @JvmStatic external fun nativeSetCacheInbox(path: String): String
 }

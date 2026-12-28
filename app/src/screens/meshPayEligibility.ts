@@ -1,0 +1,66 @@
+/** Live Basic-pay gate for a mesh peer. Lookup errors never open Pay. */
+
+import { fetchVerifiedKind0BasicMarker } from "../chat/chatBasicPeer";
+import { findContactIdByPeerPubkey } from "../chat/contactPeer";
+import { resolveChatRelaySet } from "../chat/chatRelays";
+import { getChatThread } from "../chat/chatStore";
+import { listContacts } from "../contacts/contactStore";
+import { meshPayEligible } from "../mesh/meshPayGate";
+import { meshDmSessionUp } from "../mesh/meshDmRuntime";
+import { readMeshBasicPeer, writeMeshBasicPeer } from "../mesh/meshDmStore";
+
+export async function evaluateMeshPayGate(
+  peerIdHex: string,
+  npubHex: string | null,
+): Promise<{ eligible: boolean; lookupThrew: boolean }> {
+  const sessionUp = meshDmSessionUp(peerIdHex);
+  const live = npubHex?.trim().toLowerCase() ?? "";
+  let contactPinBasic = false;
+  let lookupThrew = false;
+  if (/^[0-9a-f]{64}$/.test(live)) {
+    try {
+      const contacts = listContacts();
+      const contactId = findContactIdByPeerPubkey(live, contacts);
+      if (contactId && getChatThread(contactId)?.peerFormat === "basic_json") {
+        contactPinBasic = true;
+      }
+    } catch {
+      lookupThrew = true;
+      contactPinBasic = false;
+    }
+  }
+  let kind0Basic = false;
+  if (/^[0-9a-f]{64}$/.test(live)) {
+    try {
+      const relays = await resolveChatRelaySet();
+      kind0Basic = await fetchVerifiedKind0BasicMarker(live, relays);
+    } catch {
+      kind0Basic = false;
+    }
+  }
+  let storedProofMatchesLiveNpub = false;
+  if (/^[0-9a-f]{64}$/.test(live)) {
+    try {
+      const row = await readMeshBasicPeer(peerIdHex, live);
+      storedProofMatchesLiveNpub = !!row && row.npub_hex === live;
+    } catch {
+      storedProofMatchesLiveNpub = false;
+    }
+  }
+  const eligible = meshPayEligible({
+    sessionUp,
+    npubHex: live || null,
+    contactPinBasic,
+    kind0Basic,
+    storedProofMatchesLiveNpub,
+    contactLookupThrew: lookupThrew,
+  });
+  if (eligible && (contactPinBasic || kind0Basic)) {
+    try {
+      await writeMeshBasicPeer(peerIdHex, live, contactPinBasic ? "contact_pin" : "kind0");
+    } catch {
+      /* proof row is advisory; gate already passed */
+    }
+  }
+  return { eligible, lookupThrew };
+}

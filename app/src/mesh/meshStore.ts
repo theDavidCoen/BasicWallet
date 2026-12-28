@@ -72,6 +72,8 @@ export async function upsertNpubLink(peerIdHex: string, npubHex: string, nowMs: 
     "INSERT OR REPLACE INTO mesh_npub_link (peer_id_hex, npub_hex, verified_ms) VALUES (?, ?, ?)",
     [peerIdHex, npubHex, nowMs],
   );
+  const { pushMeshBlockUnion } = await import("./meshBlockUnion");
+  await pushMeshBlockUnion();
 }
 
 export async function deleteTofuPin(peerIdHex: string): Promise<void> {
@@ -160,6 +162,8 @@ export async function blockMeshPeer(opts: {
      VALUES (?, ?, ?)`,
     [id, Date.now(), opts.nickname?.trim() || null],
   );
+  const { pushMeshBlockUnion } = await import("./meshBlockUnion");
+  await pushMeshBlockUnion();
 }
 
 export async function unblockMeshPeer(peerIdHex: string): Promise<void> {
@@ -167,6 +171,8 @@ export async function unblockMeshPeer(peerIdHex: string): Promise<void> {
   if (!id) return;
   const db = await openMeshDatabase();
   db.runSync("DELETE FROM mesh_blocked_peer WHERE peer_id_hex = ?", [id]);
+  const { pushMeshBlockUnion } = await import("./meshBlockUnion");
+  await pushMeshBlockUnion();
 }
 
 export async function clearMeshPublicHistoryLocal(): Promise<void> {

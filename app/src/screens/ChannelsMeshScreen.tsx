@@ -22,6 +22,8 @@ import {
   subscribeMeshRuntime,
   type MeshRuntimeStatus,
 } from "../mesh/meshRuntime";
+import { listMeshDmInbox, type MeshInboxRow } from "../mesh/meshDmStore";
+import { subscribeMeshDm } from "../mesh/meshDmRuntime";
 import type { RootNav } from "../navigation/types";
 import { fonts } from "../theme/typography";
 
@@ -66,6 +68,7 @@ export function ChannelsMeshScreen() {
   const mountedRef = useRef(true);
   const [busy, setBusy] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
+  const [inbox, setInbox] = useState<MeshInboxRow[]>([]);
 
   useEffect(() => () => {
     mountedRef.current = false;
@@ -78,11 +81,19 @@ export function ChannelsMeshScreen() {
       body: t("chat.meshFgsBody"),
       pausedPair: t("chat.meshFgsPausedPair"),
     });
-    return subscribeMeshRuntime(() => {
+    const unsubRuntime = subscribeMeshRuntime(() => {
       const next = getMeshRuntimeSnapshot();
       setSnap(next);
       setNickDraft((prev) => (prev ? prev : next.nickname));
     });
+    const unsubDm = subscribeMeshDm(() => {
+      void listMeshDmInbox().then(setInbox).catch(() => setInbox([]));
+    });
+    void listMeshDmInbox().then(setInbox).catch(() => setInbox([]));
+    return () => {
+      unsubRuntime();
+      unsubDm();
+    };
   }, [t]);
 
   useFocusEffect(
@@ -207,8 +218,16 @@ export function ChannelsMeshScreen() {
           {snap.peers.length === 0 ? (
             <Text style={styles.body}>{t("chat.meshRadarEmpty")}</Text>
           ) : (
-            snap.peers.map((peer) => (
-              <View key={peer.peerIdHex} style={styles.peerRow}>
+            snap.peers.map((peer) => {
+              const unread = inbox.find((row) => row.peer_id_hex === peer.peerIdHex)?.unread_count ?? 0;
+              return (
+              <Pressable
+                key={peer.peerIdHex}
+                style={styles.peerRow}
+                onPress={() => navigation.navigate("MeshDmThread", { peerIdHex: peer.peerIdHex })}
+                accessibilityRole="button"
+                accessibilityLabel={t("chat.meshDmOpenA11y")}
+              >
                 <Text style={styles.peerName}>{peer.nickname || peer.peerIdHex}</Text>
                 <Text style={styles.peerMeta}>
                   {t("chat.meshPeerIdLabel")} {peer.peerIdHex}
@@ -221,7 +240,38 @@ export function ChannelsMeshScreen() {
                     {t("chat.meshNpubLabel")} {displayNpub(peer.npubHex)}
                   </Text>
                 ) : null}
-              </View>
+                {unread > 0 ? (
+                  <Text style={styles.peerMeta}>
+                    {t("chat.meshDmUnread")} {unread}
+                  </Text>
+                ) : null}
+              </Pressable>
+              );
+            })
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.title}>{t("chat.meshDmInboxTitle")}</Text>
+          {inbox.length === 0 ? (
+            <Text style={styles.body}>{t("chat.meshDmInboxEmpty")}</Text>
+          ) : (
+            inbox.map((row) => (
+              <Pressable
+                key={row.peer_id_hex}
+                style={styles.peerRow}
+                onPress={() => navigation.navigate("MeshDmThread", { peerIdHex: row.peer_id_hex })}
+                accessibilityRole="button"
+                accessibilityLabel={t("chat.meshDmOpenA11y")}
+              >
+                <Text style={styles.peerName}>{row.peer_id_hex}</Text>
+                <Text style={styles.peerMeta}>{row.preview}</Text>
+                {row.unread_count > 0 ? (
+                  <Text style={styles.peerMeta}>
+                    {t("chat.meshDmUnread")} {row.unread_count}
+                  </Text>
+                ) : null}
+              </Pressable>
             ))
           )}
         </View>

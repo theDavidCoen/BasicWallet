@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -28,6 +29,7 @@ class BitchatMeshRadio(
   private val emitPeer: (JSONObject) -> Unit,
   private val emitPublic: (JSONObject) -> Unit,
   private val emitError: (String, String) -> Unit,
+  private val emitAction: (JSONObject) -> Unit = {},
 ) {
   private val main = Handler(Looper.getMainLooper())
   private val links = ConcurrentHashMap<String, MeshLink>()
@@ -45,6 +47,19 @@ class BitchatMeshRadio(
     private set
   private var tickPosted = false
   private var lastPeerId: ByteArray = ByteArray(8)
+  private val txQueue = BitchatMeshTxQueue(
+    startWrite = { linkId, frame, fragment -> startLinkWrite(linkId, frame, fragment) },
+    onFail = { transferId ->
+      if (transferId != null) {
+        emitAction(
+          JSONObject()
+            .put("type", "transfer")
+            .put("transferId", transferId)
+            .put("status", "failed"),
+        )
+      }
+    },
+  )
 
   private data class MeshLink(
     val id: String,
@@ -130,6 +145,7 @@ class BitchatMeshRadio(
           onMtu = { device, mtu -> post { onPeripheralMtu(device, mtu) } },
           onConnected = { device -> post { onPeripheralConnected(device) } },
           onDisconnected = { device -> post { dropLink("p:${device.address}") } },
+          onNotifySent = { device, ok -> post { txQueue.onComplete("p:${device.address}", ok) } },
           onServiceReady = {
             post {
               if (running && !paused && gattServer?.serviceReady == true) {
@@ -188,6 +204,11 @@ class BitchatMeshRadio(
     onMesh {
       running = false
       paused = false
+      txQueue.clearAll()
+      try {
+        BitchatMeshNative.nativeDropSessions()
+      } catch (_: Exception) {
+      }
       scanner?.stop()
       advertiser?.stop()
       beginDisconnectAll()
@@ -217,6 +238,11 @@ class BitchatMeshRadio(
     val deadline = System.currentTimeMillis() + BitchatMeshUuids.PAUSE_BOUND_MS
     onMesh {
       paused = true
+      txQueue.clearAll()
+      try {
+        BitchatMeshNative.nativeDropSessions()
+      } catch (_: Exception) {
+      }
       scanner?.stop()
       advertiser?.stop()
       beginDisconnectAll()
@@ -342,16 +368,30 @@ class BitchatMeshRadio(
       return JSONObject().put("ok", false).put("code", "NO_READY_LINK").put("message", "no TX-ready mesh link")
     }
     var sent = 0
+    var busy = false
+    val fragment = frame.size > 1 && frame[1] == 0x20.toByte()
     for (link in links.values) {
       if (!link.ready) continue
       val fit = parseNative(BitchatMeshNative.nativeAssertTxFits(frame, link.id)) ?: continue
       if (!fit.optBoolean("ok")) continue
-      if (writeOrNotify(link, frame)) sent += 1
+      if (txQueue.enqueue(link.id, frame, null, fragment)) sent += 1 else busy = true
     }
-    return if (sent > 0) {
-      JSONObject().put("ok", true)
-    } else {
-      JSONObject().put("ok", false).put("code", "NO_READY_LINK").put("message", "no TX-ready mesh link")
+    return when {
+      sent > 0 -> JSONObject().put("ok", true)
+      busy -> JSONObject().put("ok", false).put("code", "MESH_BUSY").put("message", "mesh TX queue is full")
+      else -> JSONObject().put("ok", false).put("code", "NO_READY_LINK").put("message", "no TX-ready mesh link")
+    }
+  }
+
+  fun enqueueFrames(frames: JSONArray, transferId: String?) {
+    post {
+      for (i in 0 until frames.length()) {
+        try {
+          val frame = Base64.decode(frames.getString(i), Base64.DEFAULT)
+          sendFrameQueued(frame, transferId)
+        } catch (_: Exception) {
+        }
+      }
     }
   }
 
@@ -383,13 +423,7 @@ class BitchatMeshRadio(
               startAdvertiseAndScan(lastPeerId)
             }
             val tick = parseNative(BitchatMeshNative.nativeTick(System.currentTimeMillis()))
-            val actions = tick?.optJSONArray("actions")
-            if (actions != null) {
-              for (i in 0 until actions.length()) {
-                val a = actions.getJSONObject(i)
-                if (a.optString("type") == "announceHint") announceNow()
-              }
-            }
+            dispatchActions(tick?.optJSONArray("actions"))
           }
         }
         main.postDelayed(this, 1000)
@@ -524,6 +558,7 @@ class BitchatMeshRadio(
   }
 
   private fun dropLink(linkId: String) {
+    txQueue.clearLink(linkId)
     val link = links.remove(linkId) ?: return
     releaseSlot()
     settleConnect(link)
@@ -620,7 +655,11 @@ class BitchatMeshRadio(
     val json = parseNative(BitchatMeshNative.nativeIngestFrame(bytes, System.currentTimeMillis(), hint))
       ?: return
     if (!json.optBoolean("ok")) return
-    val actions = json.optJSONArray("actions") ?: return
+    dispatchActions(json.optJSONArray("actions"))
+  }
+
+  private fun dispatchActions(actions: JSONArray?) {
+    if (actions == null) return
     for (i in 0 until actions.length()) {
       val a = actions.getJSONObject(i)
       when (a.optString("type")) {
@@ -638,7 +677,65 @@ class BitchatMeshRadio(
             }
           }
         }
+        "tx" -> {
+          val frames = a.optJSONArray("framesB64")
+          val transferId = a.optString("transferId").ifEmpty { null }
+          if (frames != null) {
+            for (i in 0 until frames.length()) {
+              try {
+                val frame = Base64.decode(frames.getString(i), Base64.DEFAULT)
+                sendFrameQueued(frame, transferId)
+              } catch (_: Exception) {
+              }
+            }
+          }
+        }
+        "announceHint" -> announceNow()
+        "dm", "receipt", "file", "session", "handshakeDrop", "transfer" -> emitAction(a)
       }
+    }
+  }
+
+  private fun sendFrameQueued(frame: ByteArray, transferId: String?) {
+    val fragment = frame.size > 1 && frame[1] == 0x20.toByte()
+    for (link in links.values) {
+      if (!link.ready) continue
+      val fit = parseNative(BitchatMeshNative.nativeAssertTxFits(frame, link.id)) ?: continue
+      if (!fit.optBoolean("ok")) continue
+      txQueue.enqueue(link.id, frame, transferId, fragment)
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun startLinkWrite(linkId: String, frame: ByteArray, fragment: Boolean): Boolean {
+    val link = links[linkId] ?: return false
+    return try {
+      if (link.central) {
+        val gatt = link.gatt ?: return false
+        val ch = link.characteristic ?: return false
+        val writeType =
+          if (fragment) {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+          } else if (ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+          } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+          }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          gatt.writeCharacteristic(ch, frame, writeType) == BluetoothGatt.GATT_SUCCESS
+        } else {
+          @Suppress("DEPRECATION")
+          run {
+            ch.writeType = writeType
+            ch.value = frame
+            gatt.writeCharacteristic(ch)
+          }
+        }
+      } else {
+        gattServer?.notify(link.device, frame) == true
+      }
+    } catch (_: Exception) {
+      false
     }
   }
 
@@ -686,6 +783,10 @@ class BitchatMeshRadio(
         post {
           if (status == BluetoothGatt.GATT_SUCCESS) onLinkMtu(link.id, mtu) else onLinkMtu(link.id, 23)
         }
+      }
+
+      override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+        post { txQueue.onComplete(link.id, status == BluetoothGatt.GATT_SUCCESS) }
       }
 
       override fun onCharacteristicChanged(

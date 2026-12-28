@@ -21,6 +21,7 @@ class BitchatMeshGattServer(
   private val onConnected: (BluetoothDevice) -> Unit,
   private val onDisconnected: (BluetoothDevice) -> Unit,
   private val onServiceReady: () -> Unit,
+  private val onNotifySent: (BluetoothDevice, Boolean) -> Unit = { _, _ -> },
 ) {
   private var server: BluetoothGattServer? = null
   private var characteristic: BluetoothGattCharacteristic? = null
@@ -140,6 +141,13 @@ class BitchatMeshGattServer(
       override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
         try {
           onMtu(device, mtu)
+        } catch (_: Exception) {
+        }
+      }
+
+      override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+        try {
+          onNotifySent(device, status == BluetoothGatt.GATT_SUCCESS)
         } catch (_: Exception) {
         }
       }

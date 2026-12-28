@@ -25,6 +25,10 @@ needed=(
   BitchatMeshScanner.kt
   BitchatMeshForegroundService.kt
   BitchatMeshUuids.kt
+  BitchatMeshTxQueue.kt
+  BitchatMeshMediaStore.kt
+  BitchatMeshNotify.kt
+  BitchatMeshImageCompress.kt
 )
 for f in "${needed[@]}"; do
   if [[ ! -f "$SRC/$f" ]]; then

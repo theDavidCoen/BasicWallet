@@ -1,0 +1,110 @@
+/** Outbound mesh DM text and files. Payment JSON is sent only after the Basic gate. */
+
+import { meshNativeModule } from "../mesh/meshNative";
+import {
+  insertMeshDmMessage,
+  meshDmBaseId,
+  meshDmPartIndex,
+  updateMeshDmMessage,
+} from "../mesh/meshDmStore";
+import { meshMessageIdOk, meshPeerIdOk } from "../mesh/meshFileSanitize";
+import { evaluateMeshPayGate } from "./meshPayEligibility";
+import { isChatEnvelopeJson } from "../chat/chatEnvelope";
+
+function newMeshMessageId(): string {
+  return `m${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+}
+
+export async function sendMeshDmText(
+  peerIdHex: string,
+  text: string,
+  kind: "text" | "pay" = "text",
+  npubHex: string | null = null,
+): Promise<{ ok: true; messageId: string } | { ok: false; message: string }> {
+  const peer = peerIdHex.trim().toLowerCase();
+  if (!meshPeerIdOk(peer)) return { ok: false, message: "Invalid peer." };
+  if ([...text].length > 2000 && kind === "text") return { ok: false, message: "too_long" };
+  if (kind === "pay" || isChatEnvelopeJson(text)) {
+    const gate = await evaluateMeshPayGate(peer, npubHex);
+    if (!gate.eligible) return { ok: false, message: "Pay in Chat works with Basic contacts only." };
+  }
+  const messageId = newMeshMessageId();
+  if (!meshMessageIdOk(messageId)) return { ok: false, message: "Invalid message id." };
+  await insertMeshDmMessage({
+    id: `${peer}:${messageId}`,
+    peer_id_hex: peer,
+    wire_id: messageId,
+    base_id: meshDmBaseId(messageId),
+    part_index: meshDmPartIndex(messageId),
+    kind,
+    direction: "out",
+    body: text,
+    status: "pending",
+    timestamp_ms: Date.now(),
+    request_id: null,
+    payment_id: null,
+    amount_sats: null,
+    asset: null,
+    pay_to_json: null,
+    rail: null,
+  });
+  const mod = meshNativeModule();
+  if (!mod?.sendPrivateText) {
+    return { ok: false, message: "Mesh native module is unavailable." };
+  }
+  try {
+    const result = await mod.sendPrivateText(peer, messageId, text);
+    await updateMeshDmMessage(`${peer}:${messageId}`, {
+      status: result.status === "sent" ? "sent" : "pending",
+    });
+    return { ok: true, messageId };
+  } catch (e) {
+    await updateMeshDmMessage(`${peer}:${messageId}`, { status: "pending" });
+    return { ok: false, message: e instanceof Error ? e.message : "Send failed." };
+  }
+}
+
+export async function sendMeshDmFile(opts: {
+  peerIdHex: string;
+  path: string;
+  fileName: string;
+  mime: string;
+  plaintextConsent: boolean;
+}): Promise<{ ok: true; transferId: string; messageId: string } | { ok: false; message: string }> {
+  const peer = opts.peerIdHex.trim().toLowerCase();
+  const messageId = newMeshMessageId();
+  const mod = meshNativeModule();
+  if (!mod?.sendPrivateFile) return { ok: false, message: "Mesh native module is unavailable." };
+  await insertMeshDmMessage({
+    id: `${peer}:${messageId}`,
+    peer_id_hex: peer,
+    wire_id: messageId,
+    base_id: messageId,
+    part_index: 1,
+    kind: "file",
+    direction: "out",
+    body: opts.fileName,
+    status: "sending",
+    timestamp_ms: Date.now(),
+    request_id: null,
+    payment_id: null,
+    amount_sats: null,
+    asset: null,
+    pay_to_json: null,
+    rail: null,
+  });
+  try {
+    const result = await mod.sendPrivateFile(
+      peer,
+      messageId,
+      opts.path,
+      opts.fileName,
+      opts.mime,
+      opts.plaintextConsent,
+    );
+    return { ok: true, transferId: result.transferId, messageId };
+  } catch (e) {
+    await updateMeshDmMessage(`${peer}:${messageId}`, { status: "failed" });
+    return { ok: false, message: e instanceof Error ? e.message : "File send failed." };
+  }
+}
