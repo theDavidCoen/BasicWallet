@@ -1,6 +1,7 @@
 /** Host-executable BLE link-replacement guard contract mirrored from Radio.kt. */
 
 export const PERIPHERAL_SUBSCRIBE_GRACE_MS = 2_000;
+export const PENDING_OS_DISCONNECT_TTL_MS = 2_500;
 
 export type MeshSimLink = {
   id: string;
@@ -18,7 +19,7 @@ export class MeshLinkGuardSim {
   private readonly links = new Map<string, MeshSimLink>();
   private readonly nativeReady = new Set<string>();
   private queuedTimeout: MeshSimLink | null = null;
-  private readonly pendingOsDisconnects = new Map<string, number>();
+  private readonly pendingOsDisconnects = new Map<string, number[]>();
 
   addLink(id: string, central: boolean): MeshSimLink {
     const link: MeshSimLink = {
@@ -52,23 +53,18 @@ export class MeshLinkGuardSim {
     this.nativeReady.add(`${link.id}:${link.gen}`);
   }
 
-  dropLinkInstance(link: MeshSimLink, fromOsDisconnect = false): void {
+  dropLinkInstance(link: MeshSimLink, fromOsDisconnect = false, expectOsDisconnect = false): void {
     if (this.links.get(link.id) !== link) return;
     this.links.delete(link.id);
     this.nativeReady.delete(`${link.id}:${link.gen}`);
-    if (!link.central && !fromOsDisconnect && link.id.startsWith("p:")) {
-      const address = link.id.slice(2);
-      this.pendingOsDisconnects.set(address, (this.pendingOsDisconnects.get(address) ?? 0) + 1);
+    if (!link.central && !fromOsDisconnect && expectOsDisconnect && link.id.startsWith("p:")) {
+      this.enqueuePendingOsDisconnect(link.id.slice(2));
     }
   }
 
   onOsPeripheralDisconnected(address: string): void {
-    const pending = this.pendingOsDisconnects.get(address) ?? 0;
-    if (pending > 0) {
-      if (pending === 1) this.pendingOsDisconnects.delete(address);
-      else this.pendingOsDisconnects.set(address, pending - 1);
-      return;
-    }
+    this.prunePendingOsDisconnects();
+    if (this.consumePendingOsDisconnect(address)) return;
     const link = this.links.get(`p:${address}`) ?? null;
     if (link && !link.central) this.dropLinkInstance(link, true);
   }
@@ -97,12 +93,30 @@ export class MeshLinkGuardSim {
       if (peripheral.subscribed && peripheral.ready) return;
       if (!peripheral.subscribed) {
         if (this.nowMs - peripheral.createdAtMs < PERIPHERAL_SUBSCRIBE_GRACE_MS) return;
-        this.dropLinkInstance(peripheral);
+        this.releaseUnsubscribedPeripheral(peripheral);
       } else {
         return;
       }
     }
     this.addLink(`c:${address}`, true);
+  }
+
+  releaseUnsubscribedPeripheral(link: MeshSimLink): void {
+    if (link.central || link.subscribed) return;
+    if (this.links.get(link.id) !== link) return;
+    this.dropLinkInstance(link, false, true);
+  }
+
+  sweepVerifiedDownLinks(link: MeshSimLink): void {
+    this.prunePendingOsDisconnects();
+    this.dropLinkInstance(link, false, false);
+    if (!link.central && link.id.startsWith("p:")) {
+      this.pendingOsDisconnects.delete(link.id.slice(2));
+    }
+  }
+
+  pauseForPair(): void {
+    this.pendingOsDisconnects.clear();
   }
 
   queueTxTimeout(link: MeshSimLink): void {
@@ -112,6 +126,33 @@ export class MeshLinkGuardSim {
   fireQueuedTxTimeout(): void {
     const token = this.queuedTimeout;
     this.queuedTimeout = null;
-    if (token) this.dropLinkInstance(token);
+    if (token) this.dropLinkInstance(token, false, !token.central);
+  }
+
+  private prunePendingOsDisconnects(): void {
+    for (const [address, queue] of this.pendingOsDisconnects) {
+      const live = queue.filter((expiresAt) => expiresAt > this.nowMs);
+      if (live.length === 0) this.pendingOsDisconnects.delete(address);
+      else this.pendingOsDisconnects.set(address, live);
+    }
+  }
+
+  private enqueuePendingOsDisconnect(address: string): void {
+    this.prunePendingOsDisconnects();
+    const queue = this.pendingOsDisconnects.get(address) ?? [];
+    queue.push(this.nowMs + PENDING_OS_DISCONNECT_TTL_MS);
+    this.pendingOsDisconnects.set(address, queue);
+  }
+
+  private consumePendingOsDisconnect(address: string): boolean {
+    this.prunePendingOsDisconnects();
+    const queue = this.pendingOsDisconnects.get(address);
+    if (!queue || queue.length === 0) {
+      this.pendingOsDisconnects.delete(address);
+      return false;
+    }
+    queue.shift();
+    if (queue.length === 0) this.pendingOsDisconnects.delete(address);
+    return true;
   }
 }

@@ -2063,7 +2063,7 @@ async function main() {
     serverDisconnectFn.includes("dropLink(link, fromOsDisconnect = true)") &&
       !serverDisconnectFn.includes('dropLink("p:') &&
       !serverDisconnectFn.includes("dropLink(link.id)") &&
-      linkTimeoutFn.includes("dropLink(link)") &&
+      linkTimeoutFn.includes("dropLink(link, expectOsDisconnect") &&
       !linkTimeoutFn.includes("dropLink(linkId)") &&
       txQueueKt.includes("onLinkTimeout") &&
       (txQueueKt.includes("token") || radioKt.includes("txTimeoutTokens")),
@@ -2091,12 +2091,31 @@ async function main() {
   );
   assert(
     "proactive peripheral drop increments pending OS disconnects until stop",
-    dropLinkIdFn.includes("peripheralPendingOsDisconnects") &&
-      dropLinkIdFn.includes("!fromOsDisconnect") &&
-      serverDisconnectFn.includes("peripheralPendingOsDisconnects") &&
+    dropLinkIdFn.includes("enqueuePendingOsDisconnect") &&
+      dropLinkIdFn.includes("expectOsDisconnect") &&
+      serverDisconnectFn.includes("consumePendingOsDisconnect") &&
       !peripheralConnectedFn.includes("peripheralPendingOsDisconnects") &&
       !peripheralSubscribedFn.includes("peripheralPendingOsDisconnects") &&
       radioStopFn.includes("peripheralPendingOsDisconnects.clear"),
+  );
+  const releaseUnsubscribedFn = radioKt.slice(
+    radioKt.indexOf("private fun releaseUnsubscribedPeripheral"),
+    radioKt.indexOf("private fun onLinkTimeout"),
+  );
+  const sweepDownFn = radioKt.slice(
+    radioKt.indexOf("private fun sweepVerifiedDownLinks"),
+    radioKt.indexOf("private fun hasPeripheralLink"),
+  );
+  assert(
+    "pending OS peripheral disconnects expire and enqueue only after cancelConnection",
+    radioKt.includes("PENDING_OS_DISCONNECT_TTL_MS") &&
+      radioKt.includes("ArrayDeque") &&
+      dropLinkIdFn.includes("expectOsDisconnect") &&
+      dropLinkIdFn.includes("!fromOsDisconnect") &&
+      releaseUnsubscribedFn.includes("cancelConnection") &&
+      releaseUnsubscribedFn.includes("expectOsDisconnect = true") &&
+      sweepDownFn.includes("expectOsDisconnect = false") &&
+      radioPauseFn.includes("peripheralPendingOsDisconnects.clear"),
   );
   assert(
     "Chats tab surfaces a Nostr transport tag without editing PayHubScreen",
@@ -2331,7 +2350,7 @@ async function main() {
       const late = new MeshLinkGuardSim();
       const late1 = late.addLink("p:gg", false);
       late.markReady(late1);
-      late.dropLinkInstance(late1);
+      late.dropLinkInstance(late1, false, true);
       const late2 = late.addLink("p:gg", false);
       late.markReady(late2);
       late.onOsPeripheralDisconnected("gg");
@@ -2341,6 +2360,65 @@ async function main() {
         "late OS disconnect after proactive drop keeps replacement then real disconnect drops it",
         survived && late.live("p:gg") == null && late.slotCount() === 0 && late.nativeReadyCount() === 0,
       );
+      if (
+        typeof peri.releaseUnsubscribedPeripheral !== "function" ||
+        typeof peri.sweepVerifiedDownLinks !== "function" ||
+        typeof peri.pauseForPair !== "function"
+      ) {
+        assert("subscribe timeout drop reconnect then real L2 disconnect drops L2", false);
+        assert("sweep verified-down drop without OS callback lets later L2 disconnect drop L2", false);
+        assert("lost OS callback expires after TTL so later L2 disconnect drops L2", false);
+        assert("pauseForPair clears leftover pending OS disconnects before resume", false);
+      } else {
+        const grace = new MeshLinkGuardSim();
+        const g1 = grace.addLink("p:hh", false);
+        grace.nowMs = g1.createdAtMs + 2_500;
+        grace.releaseUnsubscribedPeripheral(g1);
+        const g2 = grace.addLink("p:hh", false);
+        grace.markReady(g2);
+        grace.onOsPeripheralDisconnected("hh");
+        const lateKept = grace.live("p:hh") === g2 && grace.slotCount() === 1;
+        grace.onOsPeripheralDisconnected("hh");
+        assert(
+          "subscribe timeout drop reconnect then real L2 disconnect drops L2",
+          lateKept && grace.live("p:hh") == null && grace.slotCount() === 0 && grace.nativeReadyCount() === 0,
+        );
+        const swept = new MeshLinkGuardSim();
+        const s1 = swept.addLink("p:ii", false);
+        swept.markReady(s1);
+        swept.sweepVerifiedDownLinks(s1);
+        const s2 = swept.addLink("p:ii", false);
+        swept.markReady(s2);
+        swept.onOsPeripheralDisconnected("ii");
+        assert(
+          "sweep verified-down drop without OS callback lets later L2 disconnect drop L2",
+          swept.live("p:ii") == null && swept.slotCount() === 0 && swept.nativeReadyCount() === 0,
+        );
+        const expired = new MeshLinkGuardSim();
+        const e1 = expired.addLink("p:jj", false);
+        expired.markReady(e1);
+        expired.dropLinkInstance(e1, false, true);
+        expired.nowMs += 3_000;
+        const e2 = expired.addLink("p:jj", false);
+        expired.markReady(e2);
+        expired.onOsPeripheralDisconnected("jj");
+        assert(
+          "lost OS callback expires after TTL so later L2 disconnect drops L2",
+          expired.live("p:jj") == null && expired.slotCount() === 0 && expired.nativeReadyCount() === 0,
+        );
+        const paused = new MeshLinkGuardSim();
+        const pPause = paused.addLink("p:kk", false);
+        paused.markReady(pPause);
+        paused.dropLinkInstance(pPause, false, true);
+        paused.pauseForPair();
+        const pResume = paused.addLink("p:kk", false);
+        paused.markReady(pResume);
+        paused.onOsPeripheralDisconnected("kk");
+        assert(
+          "pauseForPair clears leftover pending OS disconnects before resume",
+          paused.live("p:kk") == null && paused.slotCount() === 0 && paused.nativeReadyCount() === 0,
+        );
+      }
     }
   } else {
     assert("meshLinkGuardSim helper exists", false);
