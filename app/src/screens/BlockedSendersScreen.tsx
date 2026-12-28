@@ -20,6 +20,10 @@ import {
 } from "../chat/chatBlock";
 import { shortMeshPeerId } from "../chat/chatModeration";
 import { listBlockedMeshPeers, unblockMeshPeer } from "../mesh/meshStore";
+import {
+  blockedSendersEmptyStateVisible,
+  type MeshBlockedPeerLoadState,
+} from "../mesh/meshChatFailClosed";
 import { npubEncode } from "nostr-tools/nip19";
 import { pulseConfirmSuccess } from "../ui/haptics";
 
@@ -30,7 +34,10 @@ type Row =
 export function BlockedSendersScreen() {
   const navigation = useNavigation<RootNav>();
   const { t } = useI18n();
-  const [rows, setRows] = useState<Row[]>([]);
+  const [nostrRows, setNostrRows] = useState<Row[]>([]);
+  const [meshRows, setMeshRows] = useState<Row[]>([]);
+  const [nostrReady, setNostrReady] = useState(false);
+  const [meshLoad, setMeshLoad] = useState<MeshBlockedPeerLoadState>("loading");
 
   const reload = useCallback(async () => {
     await ensureChatModerationOwner();
@@ -41,17 +48,21 @@ export function BlockedSendersScreen() {
         : npubEncode(item.peerPubkey).slice(0, 16);
       return { kind: "nostr" as const, peerPubkey: item.peerPubkey, label };
     });
-    let mesh: Row[] = [];
+    setNostrRows(nostr);
+    setNostrReady(true);
+    setMeshLoad("loading");
     try {
-      mesh = (await listBlockedMeshPeers()).map((item) => ({
+      const mesh = (await listBlockedMeshPeers()).map((item) => ({
         kind: "mesh" as const,
         peerIdHex: item.peer_id_hex,
         label: item.nickname?.trim() || shortMeshPeerId(item.peer_id_hex),
       }));
+      setMeshRows(mesh);
+      setMeshLoad("ready");
     } catch {
-      mesh = [];
+      setMeshRows([]);
+      setMeshLoad("error");
     }
-    setRows([...nostr, ...mesh]);
   }, []);
 
   useFocusEffect(
@@ -81,12 +92,32 @@ export function BlockedSendersScreen() {
     ]);
   }
 
+  const rows = [...nostrRows, ...(meshLoad === "ready" ? meshRows : [])];
+  const showEmpty = blockedSendersEmptyStateVisible({
+    nostrReady,
+    meshLoad,
+    nostrCount: nostrRows.length,
+    meshCount: meshRows.length,
+  });
+
   return (
     <ScreenChrome logoScale={0.77}>
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <ScreenTitle>{t("chat.blockedSendersTitle")}</ScreenTitle>
         <Caption>{t("chat.blockedSendersCaption")}</Caption>
-        {rows.length === 0 ? (
+        {meshLoad === "error" ? (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>{t("chat.blockedMeshLoadFailed")}</Text>
+            <Button
+              variant="secondary"
+              onPress={() => void reload()}
+              accessibilityLabel={t("chat.blockedMeshLoadRetry")}
+            >
+              {t("chat.blockedMeshLoadRetry")}
+            </Button>
+          </View>
+        ) : null}
+        {showEmpty ? (
           <EmptyStateCard variant="muted" style={styles.empty}>
             <Text style={styles.emptyTitle}>{t("chat.blockedSendersEmpty")}</Text>
           </EmptyStateCard>
@@ -129,6 +160,17 @@ const styles = StyleSheet.create({
     fontFamily: "JetBrainsMono_700Bold",
     fontSize: 14,
     color: colors.fg,
+  },
+  errorBox: {
+    marginTop: 16,
+    marginBottom: 16,
+    gap: 8,
+  },
+  errorText: {
+    fontFamily: "JetBrainsMono_400Regular",
+    fontSize: 13,
+    color: colors.fg,
+    lineHeight: 20,
   },
   row: {
     flexDirection: "row",

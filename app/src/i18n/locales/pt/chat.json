@@ -175,6 +175,8 @@
   "meshDisableFailed": "A mesh próxima foi desligada, mas a configuração não pôde ser salva.",
   "meshBlockedLoadFailed": "Não foi possível carregar os peers próximos bloqueados. As mensagens ficam ocultas até esta lista carregar.",
   "meshBlockedLoadRetry": "Tentar de novo",
+  "blockedMeshLoadFailed": "Não foi possível carregar os peers próximos bloqueados. Tente de novo.",
+  "blockedMeshLoadRetry": "Tentar de novo",
   "meshPeerIdLabel": "peer",
   "meshFgsChannel": "Mesh Basic",
   "meshFgsTitle": "Mesh Basic",

@@ -175,6 +175,8 @@
   "meshDisableFailed": "La mesh vicina è stata spenta, ma non è stato possibile salvare l'impostazione.",
   "meshBlockedLoadFailed": "Impossibile caricare i peer vicini bloccati. I messaggi restano nascosti finché questo elenco non viene caricato.",
   "meshBlockedLoadRetry": "Riprova",
+  "blockedMeshLoadFailed": "Impossibile caricare i peer vicini bloccati. Riprova.",
+  "blockedMeshLoadRetry": "Riprova",
   "meshPeerIdLabel": "peer",
   "meshFgsChannel": "Mesh Basic",
   "meshFgsTitle": "Mesh Basic",

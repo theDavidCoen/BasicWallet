@@ -31,3 +31,26 @@ export function filterMeshChatMessagesForDisplay<T extends MeshChatMessageLike>(
     return !blockedIds.has(id);
   });
 }
+
+export function latestMeshPreviewMessage<T extends MeshChatMessageLike>(
+  messages: readonly T[],
+  blockedIds: ReadonlySet<string>,
+  loadState: MeshBlockedPeerLoadState,
+): T | null {
+  const visible = filterMeshChatMessagesForDisplay(messages, blockedIds, loadState);
+  return visible.length > 0 ? (visible[visible.length - 1] ?? null) : null;
+}
+
+export function blockedSendersEmptyStateVisible(opts: {
+  nostrReady: boolean;
+  meshLoad: MeshBlockedPeerLoadState;
+  nostrCount: number;
+  meshCount: number;
+}): boolean {
+  return (
+    opts.nostrReady &&
+    opts.meshLoad === "ready" &&
+    opts.nostrCount === 0 &&
+    opts.meshCount === 0
+  );
+}

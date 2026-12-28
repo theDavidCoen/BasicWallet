@@ -37,8 +37,10 @@ import {
   type SqlAdapter,
 } from "../src/chat/chatModerationSql";
 import {
+  blockedSendersEmptyStateVisible,
   filterMeshChatMessagesForDisplay,
   keepMeshMessagesAfterInboundPersistFailure,
+  latestMeshPreviewMessage,
 } from "../src/mesh/meshChatFailClosed";
 import {
   MESH_CLEARED_RETENTION_MS,
@@ -827,6 +829,61 @@ function main(): void {
     meshChat.includes('setBlockedLoad("error")') &&
       meshChat.includes("filterMeshChatMessagesForDisplay") &&
       meshChat.includes('t("chat.meshBlockedLoadFailed")'),
+  );
+  const previewRows = [
+    { peer_id_hex: "aabb", message_key: "blocked-preview" },
+    { peer_id_hex: "eeff", message_key: "open-preview" },
+  ];
+  assert(
+    "PayHub Mesh preview stays hidden while blocked peers load",
+    latestMeshPreviewMessage(previewRows, new Set(["aabb"]), "loading") === null,
+  );
+  assert(
+    "PayHub Mesh preview stays hidden when blocked-peer load fails",
+    latestMeshPreviewMessage(previewRows, new Set(), "error") === null,
+  );
+  assert(
+    "PayHub Mesh preview filters blocked peers after a successful load",
+    latestMeshPreviewMessage(previewRows, new Set(["aabb"]), "ready")?.message_key ===
+      "open-preview",
+  );
+  assert(
+    "PayHubScreen fail-closes Mesh preview and forbids silent blocked-peer load errors",
+    payHub.includes("latestMeshPreviewMessage") &&
+      payHub.includes('setBlockedLoad("error")') &&
+      payHub.includes('t("chat.meshBlockedLoadRetry")') &&
+      !payHub.includes(".catch(() => undefined)"),
+  );
+  const blockedSenders = read("app/src/screens/BlockedSendersScreen.tsx");
+  assert(
+    "blocked senders empty state requires a clean mesh load",
+    blockedSendersEmptyStateVisible({
+      nostrReady: true,
+      meshLoad: "error",
+      nostrCount: 0,
+      meshCount: 0,
+    }) === false &&
+      blockedSendersEmptyStateVisible({
+        nostrReady: true,
+        meshLoad: "loading",
+        nostrCount: 0,
+        meshCount: 0,
+      }) === false &&
+      blockedSendersEmptyStateVisible({
+        nostrReady: true,
+        meshLoad: "ready",
+        nostrCount: 0,
+        meshCount: 0,
+      }) === true,
+  );
+  assert(
+    "BlockedSendersScreen shows mesh load error and retry without a false empty state",
+    blockedSenders.includes('setMeshLoad("error")') &&
+      blockedSenders.includes('t("chat.blockedMeshLoadFailed")') &&
+      blockedSenders.includes('t("chat.blockedMeshLoadRetry")') &&
+      blockedSenders.includes("blockedSendersEmptyStateVisible") &&
+      blockedSenders.includes("void reload()") &&
+      !blockedSenders.includes("mesh = []"),
   );
 
   const locales = ["en", "it", "pt"] as const;

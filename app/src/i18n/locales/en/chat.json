@@ -175,6 +175,8 @@
   "meshDisableFailed": "Nearby mesh was turned off, but the setting could not be saved.",
   "meshBlockedLoadFailed": "Could not load blocked nearby peers. Messages stay hidden until this list loads.",
   "meshBlockedLoadRetry": "Retry",
+  "blockedMeshLoadFailed": "Could not load blocked nearby peers. Try again.",
+  "blockedMeshLoadRetry": "Retry",
   "meshPeerIdLabel": "peer",
   "meshFgsChannel": "Basic mesh",
   "meshFgsTitle": "Basic mesh",

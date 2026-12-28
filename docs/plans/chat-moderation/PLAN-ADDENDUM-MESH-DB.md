@@ -38,6 +38,8 @@ A successful Bluetooth send stays successful if the local save fails. The compos
 
 The `#bluetooth` screen starts with blocked-peer loading in progress and does not render public messages until `listBlockedMeshPeers()` succeeds. If that load fails, the screen shows a plain-language error and a retry action, and it keeps messages hidden.
 
+PayHub Mesh preview uses the same fail-closed load state. The preview stays hidden until `listBlockedMeshPeers()` succeeds. On failure the preview stays hidden and PayHub offers retry. Blocked senders keeps Nostr rows visible if the mesh block list fails, shows a localized error and retry, and shows the empty state only when both lists loaded cleanly and both are empty.
+
 ## Checks
 
 `check:mesh` covers concurrent first opens, a failed open followed by retry, close or reset during an in-flight open, and reopen after an invalidated handle. `check:mesh` and `check:chat-moderation` also cover fail-closed inbound persistence and fail-closed blocked-peer loading. Plan CI plus a Metro Android export remain the automated proof. This environment has no emulator or device, so the addendum does not claim a phone test.

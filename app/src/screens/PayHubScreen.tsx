@@ -35,6 +35,10 @@ import {
 import { deleteChatContentLocal } from "../chat/chatDelete";
 import { pulseConfirmSuccess, pulseLongPressSurface } from "../ui/haptics";
 import { listBlockedMeshPeers } from "../mesh/meshStore";
+import {
+  latestMeshPreviewMessage,
+  type MeshBlockedPeerLoadState,
+} from "../mesh/meshChatFailClosed";
 import type { ChatThread } from "../chat/types";
 import { getContact, listContacts } from "../contacts/contactStore";
 import { contactDisplayName, contactInitials } from "../contacts/types";
@@ -69,7 +73,6 @@ import {
   setPayHubChatFilter,
   subscribePayHubChatFilter,
 } from "../navigation/payHubChatFilterStore";
-import type { MeshPublicMessage } from "../mesh/meshStore";
 import { Button, EmptyStateCard, ScreenTitle } from "../components/ui";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
@@ -119,20 +122,6 @@ function meshStatusKey(status: MeshRuntimeStatus): string {
     default:
       return "chat.meshStatusOff";
   }
-}
-
-function latestMeshMessage(
-  messages: MeshPublicMessage[],
-  blockedPeerIds: Set<string>,
-): MeshPublicMessage | null {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i];
-    if (!msg) continue;
-    const id = msg.peer_id_hex.trim().toLowerCase();
-    if (id && blockedPeerIds.has(id)) continue;
-    return msg;
-  }
-  return null;
 }
 
 function NostrIdentity({ size = 22 }: { size?: number }) {
@@ -280,6 +269,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   );
   const [archivedCount, setArchivedCount] = useState(() => countVisibleArchivedChatThreads());
   const [blockedMeshIds, setBlockedMeshIds] = useState<Set<string>>(new Set());
+  const [blockedLoad, setBlockedLoad] = useState<MeshBlockedPeerLoadState>("loading");
   const [showArchived, setShowArchived] = useState(false);
   const [contactCount, setContactCount] = useState(() => listContacts().length);
   const [botContact, setBotContact] = useState<Contact | null>(() => getCursorBotContact());
@@ -308,12 +298,17 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
       setContactCount(listContacts().length);
       setBotContact(getCursorBotContact());
     });
+    setBlockedLoad("loading");
     void listBlockedMeshPeers()
       .then((rows) => {
         if (!mountedRef.current) return;
         setBlockedMeshIds(new Set(rows.map((row) => row.peer_id_hex.trim().toLowerCase())));
+        setBlockedLoad("ready");
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!mountedRef.current) return;
+        setBlockedLoad("error");
+      });
   }, []);
 
   const readIdentity = useCallback(() => {
@@ -507,7 +502,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const showMeshRoom = filter === "mesh";
   const showThreadList = identityPresent === true && !filterComingSoon && !showMeshRoom;
   const identityLoading = identityPresent === null;
-  const latestMesh = latestMeshMessage(meshSnap.messages, blockedMeshIds);
+  const latestMesh = latestMeshPreviewMessage(meshSnap.messages, blockedMeshIds, blockedLoad);
 
   function confirmArchive(contactId: string, archived: boolean, name: string) {
     Alert.alert(
@@ -809,46 +804,64 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
                   <Text style={styles.emptyBody}>{t("chat.filterGroupsEmptyBody")}</Text>
                 </EmptyStateCard>
               ) : showMeshRoom ? (
-                <Pressable
-                  style={styles.row}
-                  onPress={openMeshBluetoothChat}
-                  accessibilityRole="button"
-                  accessibilityLabel={t("chat.filterMeshOpenA11y")}
-                >
-                  <View style={styles.avatar}>
-                    <Text style={styles.avatarText}>#</Text>
-                  </View>
-                  <View style={styles.rowMeta}>
-                    <Text style={styles.rowName} numberOfLines={1}>
-                      {t("chat.meshRoomTitle")}
-                    </Text>
-                    <Text style={styles.rowSub} numberOfLines={1}>
-                      {t(meshStatusKey(meshSnap.status))}
-                    </Text>
-                    {latestMesh ? (
-                      <Text style={styles.rowSub} numberOfLines={1}>
-                        {t("chat.filterMeshPreview", {
-                          sender: latestMesh.nickname || latestMesh.peer_id_hex,
-                          text: latestMesh.body,
-                        })}
+                <>
+                  <Pressable
+                    style={styles.row}
+                    onPress={openMeshBluetoothChat}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("chat.filterMeshOpenA11y")}
+                  >
+                    <View style={styles.avatar}>
+                      <Text style={styles.avatarText}>#</Text>
+                    </View>
+                    <View style={styles.rowMeta}>
+                      <Text style={styles.rowName} numberOfLines={1}>
+                        {t("chat.meshRoomTitle")}
                       </Text>
-                    ) : (
-                      <>
+                      <Text style={styles.rowSub} numberOfLines={1}>
+                        {t(meshStatusKey(meshSnap.status))}
+                      </Text>
+                      {blockedLoad === "ready" && latestMesh ? (
                         <Text style={styles.rowSub} numberOfLines={1}>
-                          {t("chat.filterMeshEmptyTitle")}
+                          {t("chat.filterMeshPreview", {
+                            sender: latestMesh.nickname || latestMesh.peer_id_hex,
+                            text: latestMesh.body,
+                          })}
                         </Text>
-                        <Text style={styles.rowSub} numberOfLines={2}>
-                          {t("chat.filterMeshEmptyBody")}
-                        </Text>
-                      </>
-                    )}
-                  </View>
-                  <View style={styles.rowRight}>
-                    <Text style={styles.rowDate}>
-                      {latestMesh ? formatMeshTime(latestMesh.timestamp_ms) : ""}
-                    </Text>
-                  </View>
-                </Pressable>
+                      ) : blockedLoad === "ready" ? (
+                        <>
+                          <Text style={styles.rowSub} numberOfLines={1}>
+                            {t("chat.filterMeshEmptyTitle")}
+                          </Text>
+                          <Text style={styles.rowSub} numberOfLines={2}>
+                            {t("chat.filterMeshEmptyBody")}
+                          </Text>
+                        </>
+                      ) : blockedLoad === "loading" ? (
+                        <ActivityIndicator color="#fff" />
+                      ) : null}
+                    </View>
+                    <View style={styles.rowRight}>
+                      <Text style={styles.rowDate}>
+                        {blockedLoad === "ready" && latestMesh
+                          ? formatMeshTime(latestMesh.timestamp_ms)
+                          : ""}
+                      </Text>
+                    </View>
+                  </Pressable>
+                  {blockedLoad === "error" ? (
+                    <View style={styles.meshBlockError}>
+                      <Text style={styles.rowSub}>{t("chat.meshBlockedLoadFailed")}</Text>
+                      <Button
+                        variant="secondary"
+                        onPress={reload}
+                        accessibilityLabel={t("chat.meshBlockedLoadRetry")}
+                      >
+                        {t("chat.meshBlockedLoadRetry")}
+                      </Button>
+                    </View>
+                  ) : null}
+                </>
               ) : (
                 <>
                   {showBotSection ? (
@@ -1283,6 +1296,10 @@ const styles = StyleSheet.create({
   emptyCard: {
     padding: 20,
     marginTop: 0,
+    marginBottom: 12,
+  },
+  meshBlockError: {
+    gap: 8,
     marginBottom: 12,
   },
   emptyTitle: {

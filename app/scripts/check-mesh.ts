@@ -14,6 +14,7 @@ import {
 import {
   filterMeshChatMessagesForDisplay,
   keepMeshMessagesAfterInboundPersistFailure,
+  latestMeshPreviewMessage,
 } from "../src/mesh/meshChatFailClosed";
 import {
   RETENTION_MAX_AGE_MS,
@@ -491,6 +492,34 @@ async function runMeshDbOpenContracts() {
       readyVisible[0]?.message_key === "out-1" &&
       readyVisible[1]?.message_key === "open-1",
   );
+
+  const previewRows = [
+    {
+      peer_id_hex: "aabb",
+      message_key: "blocked-preview",
+      nickname: "Blocked",
+      body: "secret",
+    },
+    {
+      peer_id_hex: "eeff",
+      message_key: "open-preview",
+      nickname: "Open",
+      body: "hello",
+    },
+  ];
+  assert(
+    "PayHub Mesh preview stays hidden while blocked peers are loading",
+    latestMeshPreviewMessage(previewRows, blocked, "loading") === null,
+  );
+  assert(
+    "PayHub Mesh preview stays hidden when blocked-peer load fails",
+    latestMeshPreviewMessage(previewRows, new Set(), "error") === null,
+  );
+  const readyPreview = latestMeshPreviewMessage(previewRows, blocked, "ready");
+  assert(
+    "PayHub Mesh preview filters blocked peers after a successful load",
+    readyPreview?.message_key === "open-preview",
+  );
 }
 
 async function main() {
@@ -644,6 +673,8 @@ async function main() {
     "meshDisableFailed",
     "meshBlockedLoadFailed",
     "meshBlockedLoadRetry",
+    "blockedMeshLoadFailed",
+    "blockedMeshLoadRetry",
     "transportMeshActive",
     "transportMeshStarting",
     "transportMeshPaused",
@@ -739,7 +770,7 @@ async function main() {
       payHub.includes('navigation.navigate("MeshBluetoothChat"') &&
       payHub.includes('returnTo: "chats-mesh"') &&
       payHub.includes('setPayHubChatFilter("mesh")') &&
-      payHub.includes("latestMeshMessage") &&
+      payHub.includes("latestMeshPreviewMessage") &&
       payHub.includes("meshSnap.messages") &&
       payHub.includes('t("chat.meshRoomTitle")') &&
       payHub.includes('t("chat.filterMeshEmptyTitle")') &&
@@ -1010,6 +1041,18 @@ async function main() {
       meshChatSrc.includes('t("chat.meshBlockedLoadFailed")') &&
       meshChatSrc.includes("reloadBlocked") &&
       !meshChatSrc.includes(".catch(() => undefined)"),
+  );
+  assert(
+    "PayHub Mesh preview fail-closes blocked-peer loading and offers retry",
+    payHub.includes("latestMeshPreviewMessage") &&
+      payHub.includes('useState<MeshBlockedPeerLoadState>("loading")') &&
+      payHub.includes('setBlockedLoad("error")') &&
+      payHub.includes('blockedLoad === "ready"') &&
+      payHub.includes('t("chat.meshBlockedLoadFailed")') &&
+      payHub.includes('t("chat.meshBlockedLoadRetry")') &&
+      payHub.includes("onPress={reload}") &&
+      !payHub.includes(".catch(() => undefined)") &&
+      !payHub.includes("latestMeshMessage"),
   );
   assert(
     "clear history shows a clear error instead of raw native text",
