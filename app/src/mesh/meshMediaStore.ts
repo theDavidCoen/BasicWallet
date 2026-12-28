@@ -120,16 +120,19 @@ export async function copyInboundMeshFile(opts: {
   if (!dirInfo.exists) await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
   const dest = `${dir}${opts.messageId}`;
   await assertCanonicalInside(dest, rootDir());
-  try {
-    await FileSystem.copyAsync({ from: source, to: dest });
-    await assertCanonicalInside(dest, rootDir());
-  } catch (error) {
+  const destInfo = await FileSystem.getInfoAsync(dest);
+  if (!destInfo.exists) {
     try {
-      await FileSystem.deleteAsync(source, { idempotent: true });
-    } catch {
-      /* cache cleanup */
+      await FileSystem.copyAsync({ from: source, to: dest });
+      await assertCanonicalInside(dest, rootDir());
+    } catch (error) {
+      try {
+        await FileSystem.deleteAsync(source, { idempotent: true });
+      } catch {
+        /* cache cleanup */
+      }
+      throw error;
     }
-    throw error;
   }
   try {
     await FileSystem.deleteAsync(source, { idempotent: true });

@@ -1580,6 +1580,33 @@ async function main() {
         inboundFileFn,
       ),
   );
+  const storeSrcForDupFile = read("app/src/mesh/meshDmStore.ts");
+  const mediaStoreSrc = read("app/src/mesh/meshMediaStore.ts");
+  const copyInboundFn = mediaStoreSrc.slice(
+    mediaStoreSrc.indexOf("export async function copyInboundMeshFile"),
+    mediaStoreSrc.indexOf("export async function deleteInboundCacheFile"),
+  );
+  const hasMeshIdx = inboundFileFn.indexOf("hasMeshDmMessage");
+  const copyIdx = inboundFileFn.indexOf("copyInboundMeshFile");
+  assert(
+    "duplicate inbound file checks stored DM row before copying media",
+    storeSrcForDupFile.includes("export async function hasMeshDmMessage") &&
+      hasMeshIdx >= 0 &&
+      copyIdx >= 0 &&
+      hasMeshIdx < copyIdx &&
+      inboundFileFn.includes("discardInboundCache") &&
+      inboundFileFn.includes("sendDeliveredIfAllowed") &&
+      inboundFileFn.includes("sendMeshReadIfAllowed"),
+  );
+  assert(
+    "duplicate inbound file race does not delete media already owned by mesh_media",
+    inboundFileFn.includes("readMeshMedia") &&
+      !/if \(!inserted\) \{\s*await deleteMeshMediaFile\(copied\.path\);/.test(inboundFileFn),
+  );
+  assert(
+    "inbound media copy does not overwrite an existing stored file",
+    copyInboundFn.includes("getInfoAsync(dest)") && copyInboundFn.includes("destInfo.exists"),
+  );
   const meshPayGate = await import("../src/mesh/meshPayGate");
   const { meshPeerDisplayBadge } = meshPayGate;
   const meshBasicProofSkipKind0Fetch = meshPayGate.meshBasicProofSkipKind0Fetch;

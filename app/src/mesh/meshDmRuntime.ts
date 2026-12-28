@@ -11,6 +11,7 @@ import {
   clearMeshDmUnread,
   insertMeshDmMessage,
   insertMeshDmReceipt,
+  hasMeshDmMessage,
   hasPlain22Consent,
   insertMeshMedia,
   listMeshDmMessages,
@@ -213,6 +214,14 @@ async function handleInboundFile(ev: {
     await discardInboundCache(ev.path);
     return;
   }
+  if (await hasMeshDmMessage(peerIdHex, messageId)) {
+    await discardInboundCache(ev.path);
+    await sendDeliveredIfAllowed(peerIdHex, messageId);
+    if (focusedPeerId === peerIdHex && meshLockLatch.isUnlocked()) {
+      await sendMeshReadIfAllowed(peerIdHex, messageId);
+    }
+    return;
+  }
   let destPath: string | null = null;
   try {
     const copied = await copyInboundMeshFile({
@@ -242,7 +251,11 @@ async function handleInboundFile(ev: {
       rail: null,
     });
     if (!inserted) {
-      await deleteMeshMediaFile(copied.path);
+      const owned = await readMeshMedia(peerIdHex, messageId);
+      if (!owned || owned.path !== copied.path) {
+        const stillOwned = await hasMeshDmMessage(peerIdHex, messageId);
+        if (!stillOwned) await deleteMeshMediaFile(copied.path);
+      }
       destPath = null;
       await discardInboundCache(ev.path);
       await sendDeliveredIfAllowed(peerIdHex, messageId);
@@ -280,7 +293,11 @@ async function handleInboundFile(ev: {
   } catch {
     if (destPath) {
       try {
-        await deleteMeshMediaFile(destPath);
+        const owned = await readMeshMedia(peerIdHex, messageId);
+        const stored = await hasMeshDmMessage(peerIdHex, messageId);
+        if (!stored && (!owned || owned.path !== destPath)) {
+          await deleteMeshMediaFile(destPath);
+        }
       } catch {
         /* uncommitted dest cleanup */
       }

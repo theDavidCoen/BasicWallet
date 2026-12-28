@@ -82,6 +82,15 @@ export async function listMeshNpubLinks(): Promise<MeshNpubLinkRow[]> {
   );
 }
 
+export async function hasMeshDmMessage(peerIdHex: string, messageId: string): Promise<boolean> {
+  const db = await openMeshDatabase();
+  const row = db.getFirstSync<{ id: string }>(
+    "SELECT id FROM mesh_dm_message WHERE peer_id_hex = ? AND wire_id = ? LIMIT 1",
+    [peerIdHex.trim().toLowerCase(), messageId],
+  );
+  return !!row;
+}
+
 export async function insertMeshDmMessage(row: MeshDmMessage): Promise<boolean> {
   const db = await openMeshDatabase();
   const existing = db.getFirstSync<{ id: string }>(
