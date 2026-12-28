@@ -2,12 +2,12 @@
  * Pay in Chat local store — SQLCipher account DB (mainnet file, like Contacts).
  */
 
-import { accountKvGet, getAccountDb } from "../account/accountDb";
+import { getAccountDb } from "../account/accountDb";
 import { CURSOR_BOT_CONTACT_ID } from "../agent/botConstants";
 import type { ArkadeNetworkId } from "../config/network";
 import { getFocusedChatContactId } from "./chatThreadFocus";
-import { isPaymentRecord, normalizePubkeyHex } from "./chatModeration";
-import { CHAT_MODERATION_OWNER_KV_KEY } from "./chatModerationSql";
+import { isPaymentRecord } from "./chatModeration";
+import { isContactBlocked, isNostrPeerBlocked } from "./chatBlockRead";
 import {
   type ChatDirection,
   type ChatFileStatus,
@@ -216,65 +216,12 @@ export function listChatThreads(opts?: { archived?: boolean }): ChatThread[] {
   return rows.map(rowToThread);
 }
 
-function storedModerationOwner(): string | null {
-  try {
-    return normalizePubkeyHex(accountKvGet(CHAT_NETWORK, CHAT_MODERATION_OWNER_KV_KEY));
-  } catch {
-    return null;
-  }
-}
+export { isContactBlocked, isNostrPeerBlocked };
 
 function threadPeerBlocked(thread: ChatThread): boolean {
-  const owner = storedModerationOwner();
-  if (!owner) return false;
-  const peer = normalizePubkeyHex(thread.peerPubkey);
-  try {
-    if (peer) {
-      const row = db().getFirstSync<{ peer_pubkey: string }>(
-        `SELECT peer_pubkey FROM chat_nostr_block WHERE owner_pubkey = ? AND peer_pubkey = ? LIMIT 1`,
-        [owner, peer],
-      );
-      if (row) return true;
-    }
-    const byContact = db().getFirstSync<{ peer_pubkey: string }>(
-      `SELECT peer_pubkey FROM chat_nostr_block WHERE owner_pubkey = ? AND contact_id = ? LIMIT 1`,
-      [owner, thread.contactId],
-    );
-    return !!byContact;
-  } catch {
-    return false;
-  }
-}
-
-export function isNostrPeerBlocked(pubkey: string | null | undefined): boolean {
-  const peer = normalizePubkeyHex(pubkey ?? null);
-  const owner = storedModerationOwner();
-  if (!peer || !owner) return false;
-  try {
-    const row = db().getFirstSync<{ peer_pubkey: string }>(
-      `SELECT peer_pubkey FROM chat_nostr_block WHERE owner_pubkey = ? AND peer_pubkey = ? LIMIT 1`,
-      [owner, peer],
-    );
-    return !!row;
-  } catch {
-    return false;
-  }
-}
-
-export function isContactBlocked(contactId: string): boolean {
-  const thread = getChatThread(contactId);
-  if (thread && threadPeerBlocked(thread)) return true;
-  const owner = storedModerationOwner();
-  if (!owner) return false;
-  try {
-    const row = db().getFirstSync<{ peer_pubkey: string }>(
-      `SELECT peer_pubkey FROM chat_nostr_block WHERE owner_pubkey = ? AND contact_id = ? LIMIT 1`,
-      [owner, contactId],
-    );
-    return !!row;
-  } catch {
-    return false;
-  }
+  if (isContactBlocked(thread.contactId)) return true;
+  if (thread.peerPubkey && isNostrPeerBlocked(thread.peerPubkey)) return true;
+  return false;
 }
 
 /** UI list reader. Payment matching keeps using unfiltered listChatThreads. */

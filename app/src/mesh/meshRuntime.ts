@@ -8,6 +8,7 @@ import { readNostrProfile, readPublicIdentity } from "../nostr/identityStore";
 import { ensureBlePermissions } from "../pair/pairBleTransport";
 import { subscribeAppUnlocked } from "../security/appLockEvents";
 import { keepMeshMessagesAfterInboundPersistFailure } from "./meshChatFailClosed";
+import { meshDisabledLatchAfterDisable, meshRadioMayStart } from "./meshDisabledLatch";
 import { applyMeshRetention, openMeshDatabase } from "./meshDb";
 import { readMeshSecretsForHandoff } from "./meshIdentityStore";
 import { meshEventEmitter, meshNativeModule, meshNativePresent } from "./meshNative";
@@ -66,6 +67,7 @@ const NICKNAME_MAX_BYTES = 255;
 
 let started = false;
 let enabled = false;
+let disabledLatch = false;
 let enabling = false;
 let deferredForPair = false;
 let status: MeshRuntimeStatus = "off";
@@ -382,7 +384,8 @@ export async function startMeshRuntime(): Promise<void> {
     await openMeshDatabase();
     await loadStoredLocalSelf();
     await purgeLocalSelfPins();
-    enabled = await readMeshEnabled();
+    const storedEnabled = await readMeshEnabled();
+    enabled = meshRadioMayStart({ disabledLatch, storedEnabled });
     if (!enabled) {
       setMeshEnabledFlag(false);
       messages = await listPublicMessages();
@@ -548,17 +551,21 @@ async function enableMeshInternal(): Promise<void> {
 export async function setMeshEnabled(next: boolean): Promise<void> {
   if (!next) {
     enabled = false;
+    disabledLatch = true;
     setMeshEnabledFlag(false);
     await stopMeshRuntime();
     try {
       await writeMeshEnabled(false);
+      disabledLatch = meshDisabledLatchAfterDisable(true);
     } catch {
+      disabledLatch = meshDisabledLatchAfterDisable(false);
       console.warn("[basic] mesh disable persist failed");
       throw new Error("Could not save the mesh setting.");
     }
     return;
   }
   await writeMeshEnabled(true);
+  disabledLatch = false;
   setMeshPairReleaseHandler(resumeDeferredMeshAfterPair);
   // Hold starting before the enabled flag is visible to pair acquire.
   setMeshStartingFlag(true);

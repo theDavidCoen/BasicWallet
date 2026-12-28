@@ -17,6 +17,15 @@ import {
   latestMeshPreviewMessage,
 } from "../src/mesh/meshChatFailClosed";
 import {
+  beginMeshDbKeyWipe,
+  createMeshDbKeyFenceState,
+  endMeshDbKeyWipe,
+  meshDbKeyOpenAllowed,
+  meshDbKeyPublishAllowed,
+  meshDbKeyStillPresent,
+} from "../src/mesh/meshDbKeyFence";
+import { meshDisabledLatchAfterDisable, meshRadioMayStart } from "../src/mesh/meshDisabledLatch";
+import {
   RETENTION_MAX_AGE_MS,
   RETENTION_MAX_ROWS,
   retainPublicMessages,
@@ -630,6 +639,27 @@ async function main() {
   );
   const meshDbKeySrc = read("app/src/mesh/meshDbKey.ts");
   assert("meshDbKey single-flights concurrent first key creation", meshDbKeySrc.includes("if (ensuring) return ensuring"));
+  assert(
+    "mesh key wipe waits for in-flight ensure and reads the slot back",
+    meshDbKeySrc.includes("beginMeshDbWipeFence") &&
+      meshDbKeySrc.includes("await inflight") &&
+      meshDbKeySrc.includes("meshDbKeyStillPresent") &&
+      meshDbKeySrc.includes("Mesh DB key is still stored."),
+  );
+  const meshWipeSrc = read("app/src/mesh/meshWipe.ts");
+  assert(
+    "mesh factory-reset wipe fences opens until wipe completes",
+    meshWipeSrc.includes("beginMeshDbWipeFence") &&
+      meshWipeSrc.includes("endMeshDbWipeFence") &&
+      meshDb.includes("isMeshDbWipeInProgress"),
+  );
+  const fence = createMeshDbKeyFenceState();
+  const startEpoch = fence.epoch;
+  beginMeshDbKeyWipe(fence);
+  assert("exclusive mesh key wipe refuses new opens", !meshDbKeyOpenAllowed(fence));
+  assert("exclusive mesh key wipe refuses publish after epoch change", !meshDbKeyPublishAllowed(fence, startEpoch));
+  endMeshDbKeyWipe(fence);
+  assert("mesh key still present after a failed delete is detected", meshDbKeyStillPresent("b".repeat(64)));
 
   const meshKeys = [
     "meshEnable",
@@ -1014,6 +1044,25 @@ async function main() {
     "disable stops the radio before persisting the mesh setting",
     setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await writeMeshEnabled(false)"),
   );
+  const meshStoreSrc = read("app/src/mesh/meshStore.ts");
+  const insertFn = meshStoreSrc.slice(
+    meshStoreSrc.indexOf("export async function insertPublicMessage"),
+    meshStoreSrc.indexOf("export async function listPublicMessages"),
+  );
+  assert(
+    "mesh insert checks tombstones and inserts in one BEGIN IMMEDIATE transaction",
+    insertFn.includes("BEGIN IMMEDIATE") &&
+      insertFn.indexOf("BEGIN IMMEDIATE") < insertFn.indexOf("mesh_cleared_message") &&
+      insertFn.includes("COMMIT"),
+  );
+  assert(
+    "disabled latch keeps the radio off after a failed disable persist",
+    runtime.includes("disabledLatch") &&
+      runtime.includes("meshRadioMayStart") &&
+      runtime.includes("meshDisabledLatchAfterDisable(false)"),
+  );
+  assert("disabled latch blocks start while stored enabled is still true", !meshRadioMayStart({ disabledLatch: true, storedEnabled: true }));
+  assert("failed disable persist keeps the latch", meshDisabledLatchAfterDisable(false) === true);
   const sendFn = runtime.slice(
     runtime.indexOf("export async function sendMeshPublic"),
     runtime.indexOf("export async function setMeshChannelsVisible"),
@@ -1050,7 +1099,8 @@ async function main() {
       payHub.includes('blockedLoad === "ready"') &&
       payHub.includes('t("chat.meshBlockedLoadFailed")') &&
       payHub.includes('t("chat.meshBlockedLoadRetry")') &&
-      payHub.includes("onPress={reload}") &&
+      payHub.includes("onPress={retryBlockedLoad}") &&
+      payHub.includes('reloadBlockedPeers("keep")') &&
       !payHub.includes(".catch(() => undefined)") &&
       !payHub.includes("latestMeshMessage"),
   );

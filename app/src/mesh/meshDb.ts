@@ -4,7 +4,7 @@
  * Concurrent first opens share one operation. Open failures never delete the file.
  */
 
-import { ensureMeshDbKey, requireMeshDbKeyHex } from "./meshDbKey";
+import { ensureMeshDbKey, isMeshDbWipeInProgress, requireMeshDbKeyHex } from "./meshDbKey";
 import { createMeshDbSession } from "./meshDbOpen";
 import {
   MESH_CLEARED_RETENTION_MS,
@@ -148,6 +148,9 @@ const session = createMeshDbSession<MeshSqliteDb>({
 });
 
 export async function openMeshDatabase(): Promise<MeshSqliteDb> {
+  if (isMeshDbWipeInProgress()) {
+    throw new Error("Mesh database wipe is in progress");
+  }
   const db = await session.open();
   applyMeshRetention(db, Date.now());
   return db;

@@ -3,18 +3,15 @@
  * Chat moderation always uses the mainnet account database.
  */
 
+import * as SecureStore from "expo-secure-store";
 import { accountKvGet, accountKvSet, getAccountDb } from "../account/accountDb";
 import { getContact } from "../contacts/contactStore";
-import { decode } from "nostr-tools/nip19";
 import {
   CHAT_MODERATION_OWNER_KV_KEY,
   applyChatModerationOwnerRules,
-  applyIdentityStoreAfterSuccessfulWrite,
   deleteNostrBlock,
-  isNostrPeerBlockedOnDb,
   listNostrBlocksForOwner,
   readModerationOwner,
-  wipeNostrChatModerationOnDb,
   writeNostrBlock,
   type SqlAdapter,
 } from "./chatModerationSql";
@@ -23,8 +20,29 @@ import {
   dismissContactShareOffersFromBlocked,
 } from "../contacts/contactShareInbox";
 import { dropBlockedTextFileOutbox } from "./chatDelete";
+import {
+  PENDING_IDENTITY_WIPE_SLOT,
+  applyIdentityChangeOrQueuePendingWipe,
+  identityChangeNeedsPendingWipe,
+  moderationTablesPresent,
+  planNostrModerationWipe,
+  runPendingIdentityWipeOnDb,
+  shouldDeferOwnerFirstPersist,
+  wipeNostrChatModerationOnDbStrict,
+} from "./chatModerationFailClosed";
+import {
+  isContactBlocked,
+  isNostrPeerBlocked,
+  resolveContactBlockPubkeySync,
+} from "./chatBlockRead";
 
 const MAINNET = "mainnet" as const;
+
+const SECURE_OPTIONS: SecureStore.SecureStoreOptions = {
+  keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+};
+
+let pendingIdentityWipePubkey: string | null = null;
 
 function tryMainnetDb() {
   try {
@@ -41,14 +59,43 @@ export function mainnetSqlAdapter(): SqlAdapter | null {
     exec: (sql) => {
       database.execSync(sql);
     },
-    run: (sql, params = []) => {
-      database.runSync(sql, params as never);
-    },
+    run: (sql, params = []) => database.runSync(sql, params as never),
     get: (sql, params = []) =>
       database.getFirstSync(sql, params as never) as never,
     all: (sql, params = []) =>
       database.getAllSync(sql, params as never) as never,
   };
+}
+
+async function persistPendingIdentityWipe(pubkey: string): Promise<void> {
+  const hex = normalizePubkeyHex(pubkey);
+  if (!hex) return;
+  pendingIdentityWipePubkey = hex;
+  await SecureStore.setItemAsync(PENDING_IDENTITY_WIPE_SLOT, hex, SECURE_OPTIONS);
+}
+
+async function clearPendingIdentityWipe(): Promise<void> {
+  pendingIdentityWipePubkey = null;
+  await SecureStore.deleteItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+}
+
+async function readPendingIdentityWipe(): Promise<string | null> {
+  if (pendingIdentityWipePubkey) return pendingIdentityWipePubkey;
+  try {
+    const stored = await SecureStore.getItemAsync(PENDING_IDENTITY_WIPE_SLOT, SECURE_OPTIONS);
+    pendingIdentityWipePubkey = normalizePubkeyHex(stored);
+    return pendingIdentityWipePubkey;
+  } catch {
+    if (pendingIdentityWipePubkey) return pendingIdentityWipePubkey;
+    throw new Error("Could not read the pending identity wipe marker.");
+  }
+}
+
+async function consumePendingIdentityWipeBeforeOwnerPersist(db: SqlAdapter): Promise<void> {
+  const marker = await readPendingIdentityWipe();
+  if (!shouldDeferOwnerFirstPersist(marker) || !marker) return;
+  runPendingIdentityWipeOnDb(db, marker);
+  await clearPendingIdentityWipe();
 }
 
 export function readStoredModerationOwner(): string | null {
@@ -59,10 +106,11 @@ export function readStoredModerationOwner(): string | null {
   }
 }
 
-export function applyChatModerationOwner(currentPubkey: string | null): void {
+export async function applyChatModerationOwner(currentPubkey: string | null): Promise<void> {
   const db = mainnetSqlAdapter();
   if (!db) return;
   try {
+    await consumePendingIdentityWipeBeforeOwnerPersist(db);
     applyChatModerationOwnerRules(db, currentPubkey);
   } catch (e) {
     console.warn("[basic] chat moderation owner persist failed", e);
@@ -73,75 +121,42 @@ export async function ensureChatModerationOwner(): Promise<void> {
   try {
     const { readNostrPubkeyForModeration } = await import("../nostr/identityStore");
     const pubkey = await readNostrPubkeyForModeration();
-    applyChatModerationOwner(pubkey);
+    await applyChatModerationOwner(pubkey);
   } catch (e) {
     console.warn("[basic] ensureChatModerationOwner failed", e);
   }
 }
 
-export function applyIdentityChangeAfterStore(opts: {
+export async function applyIdentityChangeAfterStore(opts: {
   previousNsecPresent: boolean;
   previousPubkey: string | null;
   newPubkey: string;
   storeSucceeded: boolean;
-}): void {
+}): Promise<void> {
+  if (!opts.storeSucceeded) return;
+  const needsWipe = identityChangeNeedsPendingWipe(opts);
   const db = mainnetSqlAdapter();
-  if (!db) return;
-  const run = () => applyIdentityStoreAfterSuccessfulWrite(db, opts);
+  if (!db) {
+    if (needsWipe) await persistPendingIdentityWipe(opts.newPubkey);
+    return;
+  }
+  const run = () => applyIdentityChangeOrQueuePendingWipe(db, opts);
   try {
     run();
+    if (needsWipe) await clearPendingIdentityWipe();
   } catch (e) {
     console.warn("[basic] identity-change moderation wipe failed, retrying", e);
     try {
       run();
+      if (needsWipe) await clearPendingIdentityWipe();
     } catch (retryError) {
       console.warn("[basic] identity-change moderation wipe retry failed", retryError);
+      if (needsWipe) await persistPendingIdentityWipe(opts.newPubkey);
     }
   }
 }
 
-export function isNostrPeerBlocked(pubkey: string | null | undefined): boolean {
-  const peer = normalizePubkeyHex(pubkey ?? null);
-  if (!peer) return false;
-  const db = mainnetSqlAdapter();
-  if (!db) return false;
-  return isNostrPeerBlockedOnDb(db, peer);
-}
-
-function contactNpubHex(contactId: string): string | null {
-  const contact = getContact(contactId);
-  if (!contact) return null;
-  const npubIdent = contact.identifiers.find((i) => i.kind === "npub" && i.value.trim());
-  if (!npubIdent) return null;
-  try {
-    const decoded = decode(npubIdent.value.trim().toLowerCase());
-    if (decoded.type !== "npub") return null;
-    const data = decoded.data;
-    const pubkeyHex =
-      typeof data === "string"
-        ? data.toLowerCase()
-        : Array.from(data as Uint8Array)
-            .map((b) => b.toString(16).padStart(2, "0"))
-            .join("");
-    return normalizePubkeyHex(pubkeyHex);
-  } catch {
-    return null;
-  }
-}
-
-export function resolveContactBlockPubkeySync(contactId: string): string | null {
-  try {
-    const row = getAccountDb(MAINNET).getFirstSync<{ peer_pubkey: string | null }>(
-      `SELECT peer_pubkey FROM chat_thread WHERE contact_id = ?`,
-      [contactId],
-    );
-    const fromThread = normalizePubkeyHex(row?.peer_pubkey ?? null);
-    if (fromThread) return fromThread;
-  } catch {
-    /* db may be closed */
-  }
-  return contactNpubHex(contactId);
-}
+export { isNostrPeerBlocked, isContactBlocked, resolveContactBlockPubkeySync };
 
 function notifyChat(): void {
   void import("./chatStore")
@@ -149,24 +164,6 @@ function notifyChat(): void {
     .catch(() => {
       /* store may be unavailable during boot */
     });
-}
-
-export function isContactBlocked(contactId: string): boolean {
-  const peer = resolveContactBlockPubkeySync(contactId);
-  if (peer && isNostrPeerBlocked(peer)) return true;
-  const owner = readStoredModerationOwner();
-  if (!owner) return false;
-  const db = mainnetSqlAdapter();
-  if (!db) return false;
-  try {
-    const row = db.get<{ peer_pubkey: string }>(
-      `SELECT peer_pubkey FROM chat_nostr_block WHERE owner_pubkey = ? AND contact_id = ? LIMIT 1`,
-      [owner, contactId],
-    );
-    return !!row;
-  } catch {
-    return false;
-  }
 }
 
 export function listBlockedNostrSenders(): Array<{
@@ -211,9 +208,9 @@ export async function unblockNostrPeer(peerPubkey: string): Promise<void> {
   if (!peer) throw new Error("Could not resolve a Nostr public key for this sender.");
   await ensureChatModerationOwner();
   const owner = readStoredModerationOwner();
-  if (!owner) return;
+  if (!owner) throw new Error("Chat identity is not ready.");
   const db = mainnetSqlAdapter();
-  if (!db) return;
+  if (!db) throw new Error("Chat database is not ready.");
   deleteNostrBlock(db, owner, peer);
   notifyChat();
 }
@@ -232,18 +229,42 @@ export async function resolveBlockPubkeyForContact(contactId: string): Promise<s
 }
 
 export function wipeNostrChatModerationLocal(): void {
-  const db = mainnetSqlAdapter();
-  if (!db) return;
+  let db: SqlAdapter | null = null;
+  let openFailed = false;
   try {
-    wipeNostrChatModerationOnDb(db);
-  } catch (e) {
-    console.warn("[basic] nostr chat moderation wipe failed", e);
+    const database = getAccountDb(MAINNET);
+    db = {
+      exec: (sql) => {
+        database.execSync(sql);
+      },
+      run: (sql, params = []) => database.runSync(sql, params as never),
+      get: (sql, params = []) => database.getFirstSync(sql, params as never) as never,
+      all: (sql, params = []) => database.getAllSync(sql, params as never) as never,
+    };
+  } catch {
+    openFailed = true;
+  }
+  const tablesPresent = db ? moderationTablesPresent(db) : false;
+  const plan = planNostrModerationWipe({
+    dbFileExists: true,
+    openFailed,
+    tablesPresent,
+  });
+  if (plan === "noop") return;
+  if (plan === "fail" || !db) {
+    throw new Error("Could not wipe chat moderation.");
+  }
+  try {
+    wipeNostrChatModerationOnDbStrict(db);
+  } catch {
+    throw new Error("Could not wipe chat moderation.");
   }
 }
 
 export function persistOwnerKeyIfPossible(pubkey: string): void {
   const hex = normalizePubkeyHex(pubkey);
   if (!hex) return;
+  if (shouldDeferOwnerFirstPersist(pendingIdentityWipePubkey)) return;
   try {
     accountKvSet(MAINNET, CHAT_MODERATION_OWNER_KV_KEY, hex);
   } catch {

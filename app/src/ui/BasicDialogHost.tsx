@@ -39,8 +39,10 @@ import {
 } from "./basicAlert";
 import { clampDialogDragY, shouldDismissDialogDrag } from "./basicDialogDrag";
 import { isDialogDismissible } from "./basicDialogLogic";
+import { useI18n } from "../i18n";
 
 function DialogSheet({ request }: { request: BasicDialogRequest }) {
+  const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const dismissible = isDialogDismissible(request.buttons, request.options);
@@ -120,7 +122,7 @@ function DialogSheet({ request }: { request: BasicDialogRequest }) {
             if (dismissible) dismissBasicDialog();
           }}
           accessibilityRole="button"
-          accessibilityLabel={dismissible ? "Close" : undefined}
+          accessibilityLabel={dismissible ? t("common.dialogClose") : undefined}
         />
       </Animated.View>
       <Animated.View
@@ -142,7 +144,7 @@ function DialogSheet({ request }: { request: BasicDialogRequest }) {
           <View
             style={styles.headerHit}
             accessibilityRole={dismissible ? "adjustable" : undefined}
-            accessibilityLabel={dismissible ? "Drag down to cancel" : undefined}
+            accessibilityLabel={dismissible ? t("common.dialogDragCancel") : undefined}
           >
             {dismissible ? <View style={styles.grabber} /> : <View style={styles.grabberSpacer} />}
             {request.title ? <Text style={styles.title}>{request.title}</Text> : null}

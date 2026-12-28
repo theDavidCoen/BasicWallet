@@ -270,6 +270,8 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
   const [archivedCount, setArchivedCount] = useState(() => countVisibleArchivedChatThreads());
   const [blockedMeshIds, setBlockedMeshIds] = useState<Set<string>>(new Set());
   const [blockedLoad, setBlockedLoad] = useState<MeshBlockedPeerLoadState>("loading");
+  const blockedLoadRef = useRef<MeshBlockedPeerLoadState>("loading");
+  blockedLoadRef.current = blockedLoad;
   const [showArchived, setShowArchived] = useState(false);
   const [contactCount, setContactCount] = useState(() => listContacts().length);
   const [botContact, setBotContact] = useState<Contact | null>(() => getCursorBotContact());
@@ -290,7 +292,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
       : bannerTopFromContentBottom + FAB_GAP;
   const listBottomPadding = fabBottom + FAB_SIZE + FAB_GAP;
 
-  const reload = useCallback(() => {
+  const reloadChatLists = useCallback(() => {
     startTransition(() => {
       setThreads(listVisibleChatThreads({ archived: false }));
       setArchivedThreads(listVisibleChatThreads({ archived: true }));
@@ -298,7 +300,14 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
       setContactCount(listContacts().length);
       setBotContact(getCursorBotContact());
     });
-    setBlockedLoad("loading");
+  }, []);
+
+  const reloadBlockedPeers = useCallback((mode: "load" | "keep" | "retry") => {
+    const current = blockedLoadRef.current;
+    if (mode === "keep" && current === "error") return;
+    if (mode !== "keep" || current !== "ready") {
+      setBlockedLoad("loading");
+    }
     void listBlockedMeshPeers()
       .then((rows) => {
         if (!mountedRef.current) return;
@@ -310,6 +319,16 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
         setBlockedLoad("error");
       });
   }, []);
+
+  const reload = useCallback(() => {
+    reloadChatLists();
+    reloadBlockedPeers(blockedLoadRef.current === "ready" ? "keep" : "load");
+  }, [reloadBlockedPeers, reloadChatLists]);
+
+  const retryBlockedLoad = useCallback(() => {
+    reloadChatLists();
+    reloadBlockedPeers("retry");
+  }, [reloadBlockedPeers, reloadChatLists]);
 
   const readIdentity = useCallback(() => {
     void hasNostrIdentity().then((present) => {
@@ -354,7 +373,14 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
     mountedRef.current = false;
   }, []);
 
-  useEffect(() => subscribeChatStore(reload), [reload]);
+  useEffect(
+    () =>
+      subscribeChatStore(() => {
+        reloadChatLists();
+        reloadBlockedPeers("keep");
+      }),
+    [reloadBlockedPeers, reloadChatLists],
+  );
 
   useEffect(() => {
     setFilter(getPayHubChatFilter());
@@ -854,7 +880,7 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
                       <Text style={styles.rowSub}>{t("chat.meshBlockedLoadFailed")}</Text>
                       <Button
                         variant="secondary"
-                        onPress={reload}
+                        onPress={retryBlockedLoad}
                         accessibilityLabel={t("chat.meshBlockedLoadRetry")}
                       >
                         {t("chat.meshBlockedLoadRetry")}

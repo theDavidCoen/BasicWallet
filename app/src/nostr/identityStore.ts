@@ -81,7 +81,7 @@ export async function writeNostrProfile(profile: NostrProfile): Promise<void> {
 async function persistModerationOwner(pubkey: string | null): Promise<void> {
   try {
     const { applyChatModerationOwner } = await import("../chat/chatBlock");
-    applyChatModerationOwner(pubkey);
+    await applyChatModerationOwner(pubkey);
   } catch (e) {
     console.warn("[basic] chat moderation owner persist skipped", e);
   }
@@ -136,7 +136,7 @@ export async function storeNostrKeyPair(pair: NostrKeyPair): Promise<void> {
   await SecureStore.setItemAsync(NSEC_KEY, pair.nsec, SECURE_OPTIONS);
   try {
     const { applyIdentityChangeAfterStore } = await import("../chat/chatBlock");
-    applyIdentityChangeAfterStore({
+    await applyIdentityChangeAfterStore({
       previousNsecPresent,
       previousPubkey,
       newPubkey: pair.pubkey,

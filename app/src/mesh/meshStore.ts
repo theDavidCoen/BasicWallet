@@ -86,17 +86,29 @@ export async function deleteNpubLink(peerIdHex: string): Promise<void> {
 
 export async function insertPublicMessage(msg: MeshPublicMessage): Promise<void> {
   const db = await openMeshDatabase();
-  const cleared = db.getFirstSync<{ message_key: string }>(
-    "SELECT message_key FROM mesh_cleared_message WHERE message_key = ? LIMIT 1",
-    [msg.message_key],
-  );
-  if (cleared) return;
-  db.runSync(
-    `INSERT OR IGNORE INTO mesh_public_message
-      (id, peer_id_hex, nickname, body, timestamp_ms, direction, message_key)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [msg.id, msg.peer_id_hex, msg.nickname, msg.body, msg.timestamp_ms, msg.direction, msg.message_key],
-  );
+  db.execSync("BEGIN IMMEDIATE");
+  try {
+    const cleared = db.getFirstSync<{ message_key: string }>(
+      "SELECT message_key FROM mesh_cleared_message WHERE message_key = ? LIMIT 1",
+      [msg.message_key],
+    );
+    if (!cleared) {
+      db.runSync(
+        `INSERT OR IGNORE INTO mesh_public_message
+          (id, peer_id_hex, nickname, body, timestamp_ms, direction, message_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [msg.id, msg.peer_id_hex, msg.nickname, msg.body, msg.timestamp_ms, msg.direction, msg.message_key],
+      );
+    }
+    db.execSync("COMMIT");
+  } catch (error) {
+    try {
+      db.execSync("ROLLBACK");
+    } catch {
+      /* rollback after failed mesh insert */
+    }
+    throw error;
+  }
   applyMeshRetention(db, Date.now());
 }
 

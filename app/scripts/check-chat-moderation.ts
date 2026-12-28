@@ -34,8 +34,29 @@ import {
   wipeNostrChatModerationOnDb,
   writeModerationOwner,
   writeNostrBlock,
+  deleteNostrBlock,
   type SqlAdapter,
 } from "../src/chat/chatModerationSql";
+import { decideInboundModeration } from "../src/chat/chatIngestDecision";
+import {
+  applyProductionInboundModeration,
+  identityChangeNeedsPendingWipe,
+  planNostrModerationWipe,
+  readInboundBlockState,
+  runFactoryResetAfterModerationWipe,
+  runPendingIdentityWipeOnDb,
+  shouldDeferOwnerFirstPersist,
+  wipeNostrChatModerationOnDbStrict,
+} from "../src/chat/chatModerationFailClosed";
+import {
+  beginMeshDbKeyWipe,
+  createMeshDbKeyFenceState,
+  endMeshDbKeyWipe,
+  meshDbKeyOpenAllowed,
+  meshDbKeyPublishAllowed,
+  meshDbKeyStillPresent,
+} from "../src/mesh/meshDbKeyFence";
+import { meshDisabledLatchAfterDisable, meshRadioMayStart } from "../src/mesh/meshDisabledLatch";
 import {
   blockedSendersEmptyStateVisible,
   filterMeshChatMessagesForDisplay,
@@ -737,6 +758,240 @@ function main(): void {
 
   assert("text outbox classifies as text_or_file", classifyOutboxPayload(JSON.stringify({ v: 1, format: "plaintext", content: "x" })) === "text_or_file");
 
+  // CR fail-closed production-path checks
+  const missingOwnerDb = new DatabaseSync(":memory:");
+  applyM3Schema(missingOwnerDb);
+  missingOwnerDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  const missingOwnerAdapter = adapterFor(missingOwnerDb);
+  assert("missing owner fail-closes block reads", isNostrPeerBlockedOnDb(missingOwnerAdapter, PEER));
+  const throwingAdapter: SqlAdapter = {
+    exec: () => undefined,
+    run: () => undefined,
+    get: () => {
+      throw new Error("block query failed");
+    },
+    all: () => [],
+  };
+  assert("block query failure fail-closes", isNostrPeerBlockedOnDb(throwingAdapter, PEER));
+  assert(
+    "missing owner ordinary ingest drops as blocked",
+    decideInboundModeration({
+      ownerPresent: false,
+      queryFailed: false,
+      blocked: true,
+      payment: false,
+    }).kind === "drop_blocked",
+  );
+  assert(
+    "block query failure payment ingest refuses without marking seen",
+    decideInboundModeration({
+      ownerPresent: true,
+      queryFailed: true,
+      blocked: true,
+      payment: true,
+    }).kind === "refuse_unseen",
+  );
+
+  const ingestDb = new DatabaseSync(":memory:");
+  applyM3Schema(ingestDb);
+  ingestDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  ingestDb.exec(`
+    CREATE TABLE IF NOT EXISTS chat_seen_wrap (
+      nostr_event_id TEXT PRIMARY KEY NOT NULL,
+      seen_at INTEGER NOT NULL
+    );
+  `);
+  const ingestAdapter = adapterFor(ingestDb);
+  writeModerationOwner(ingestAdapter, OWNER_A);
+  writeNostrBlock(ingestAdapter, { ownerPubkey: OWNER_A, peerPubkey: PEER, contactId: "c-block" });
+  const ordinary = applyProductionInboundModeration({
+    db: ingestAdapter,
+    peerPubkey: PEER,
+    wrapEventId: "wrap-ordinary-blocked",
+    payment: false,
+    decide: decideInboundModeration,
+    markSeen: (id) => markWrapSeenOnDb(ingestAdapter, id),
+    storePayment: () => {
+      throw new Error("ordinary wrap must not store payment");
+    },
+  });
+  assert(
+    "blocked ordinary drop marks seen and stores no payment",
+    ordinary.action === "drop_blocked" && ordinary.markedSeen && !ordinary.storedPayment,
+  );
+  insertThread(ingestDb, "pay-silent", PEER, 0, 4);
+  const paymentSilent = applyProductionInboundModeration({
+    db: ingestAdapter,
+    peerPubkey: PEER,
+    wrapEventId: "wrap-pay-blocked",
+    payment: true,
+    decide: decideInboundModeration,
+    markSeen: (id) => markWrapSeenOnDb(ingestAdapter, id),
+    storePayment: () => {
+      insertMessage(ingestDb, {
+        id: "pay-blocked-row",
+        contactId: "pay-silent",
+        kind: "payment",
+        wrap: "wrap-pay-blocked",
+        createdAt: 60,
+        paymentId: "pid-blocked",
+      });
+    },
+  });
+  const unreadAfterPay = ingestDb.prepare(`SELECT unread_count FROM chat_thread WHERE contact_id = ?`).get("pay-silent") as {
+    unread_count: number;
+  };
+  assert(
+    "blocked payment store does not bump unread",
+    paymentSilent.action === "store_payment_silent" &&
+      paymentSilent.storedPayment &&
+      paymentSilent.bumpUnread === false &&
+      unreadAfterPay.unread_count === 4,
+  );
+  const missingOwnerOrdinary = applyProductionInboundModeration({
+    db: missingOwnerAdapter,
+    peerPubkey: PEER,
+    wrapEventId: "wrap-missing-owner",
+    payment: false,
+    decide: decideInboundModeration,
+    markSeen: (id) => markWrapSeenOnDb(missingOwnerAdapter, id),
+    storePayment: () => undefined,
+  });
+  assert("production helper drops ordinary wrap when owner is missing", missingOwnerOrdinary.action === "drop_blocked");
+  const queryFailPayment = applyProductionInboundModeration({
+    db: throwingAdapter,
+    peerPubkey: PEER,
+    wrapEventId: "wrap-query-fail",
+    payment: true,
+    decide: decideInboundModeration,
+    markSeen: () => {
+      throw new Error("payment refuse must not mark seen");
+    },
+    storePayment: () => {
+      throw new Error("payment refuse must not store");
+    },
+  });
+  assert("production helper refuses payment ingest when block query fails", queryFailPayment.action === "refuse_unseen" && !queryFailPayment.markedSeen);
+
+  let factoryCalled = false;
+  let wipeThrew = false;
+  try {
+    runFactoryResetAfterModerationWipe(
+      () => {
+        throw new Error("Could not wipe chat moderation.");
+      },
+      () => {
+        factoryCalled = true;
+      },
+    );
+  } catch {
+    wipeThrew = true;
+  }
+  assert("factory reset wipe failure aborts reset", wipeThrew && !factoryCalled);
+  assert(
+    "missing moderation tables plan a successful wipe no-op",
+    planNostrModerationWipe({ dbFileExists: true, openFailed: false, tablesPresent: false }) === "noop",
+  );
+  assert(
+    "open failure plans a failed wipe",
+    planNostrModerationWipe({ dbFileExists: true, openFailed: true, tablesPresent: false }) === "fail",
+  );
+
+  const fence = createMeshDbKeyFenceState();
+  const startEpoch = fence.epoch;
+  beginMeshDbKeyWipe(fence);
+  assert("exclusive mesh key wipe refuses opens", !meshDbKeyOpenAllowed(fence));
+  assert("exclusive mesh key wipe refuses cache publish after epoch change", !meshDbKeyPublishAllowed(fence, startEpoch));
+  endMeshDbKeyWipe(fence);
+  assert("mesh key wipe fence ends after wipe", meshDbKeyOpenAllowed(fence));
+  assert("mesh key read-back treats a remaining 64-hex slot as present", meshDbKeyStillPresent("a".repeat(64)));
+
+  assert(
+    "pending identity-change wipe is required after a different nsec store",
+    identityChangeNeedsPendingWipe({
+      storeSucceeded: true,
+      previousNsecPresent: true,
+      previousPubkey: OWNER_A,
+      newPubkey: OWNER_B,
+    }),
+  );
+  assert("pending identity wipe defers owner first persist", shouldDeferOwnerFirstPersist(OWNER_B));
+  const pendingDb = new DatabaseSync(":memory:");
+  applyM3Schema(pendingDb);
+  pendingDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  pendingDb.exec(`
+    CREATE TABLE IF NOT EXISTS chat_seen_wrap (
+      nostr_event_id TEXT PRIMARY KEY NOT NULL,
+      seen_at INTEGER NOT NULL
+    );
+  `);
+  const pendingAdapter = adapterFor(pendingDb);
+  writeModerationOwner(pendingAdapter, OWNER_A);
+  writeNostrBlock(pendingAdapter, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  markWrapSeenOnDb(pendingAdapter, "pending-seen");
+  runPendingIdentityWipeOnDb(pendingAdapter, OWNER_B);
+  assert(
+    "pending identity-change wipe runs before the new owner keeps old blocks",
+    readModerationOwner(pendingAdapter) === OWNER_B &&
+      !isNostrPeerBlockedOnDb(pendingAdapter, PEER) &&
+      !hasSeenWrapOnDb(pendingAdapter, "pending-seen"),
+  );
+
+  const tombDb = new DatabaseSync(":memory:");
+  tombDb.exec(`
+    CREATE TABLE mesh_public_message (
+      id TEXT PRIMARY KEY NOT NULL,
+      peer_id_hex TEXT NOT NULL,
+      nickname TEXT NOT NULL,
+      body TEXT NOT NULL,
+      timestamp_ms INTEGER NOT NULL,
+      direction TEXT NOT NULL,
+      message_key TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE mesh_cleared_message (
+      message_key TEXT PRIMARY KEY NOT NULL,
+      cleared_at INTEGER NOT NULL
+    );
+  `);
+  tombDb.exec("BEGIN IMMEDIATE");
+  tombDb.prepare(`INSERT INTO mesh_cleared_message (message_key, cleared_at) VALUES (?, ?)`).run("cleared-key", Date.now());
+  const tombHit = tombDb.prepare(`SELECT message_key FROM mesh_cleared_message WHERE message_key = ?`).get("cleared-key");
+  if (!tombHit) {
+    tombDb.prepare(
+      `INSERT OR IGNORE INTO mesh_public_message (id, peer_id_hex, nickname, body, timestamp_ms, direction, message_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run("late", "peer", "n", "hi", 1, "in", "cleared-key");
+  }
+  tombDb.exec("COMMIT");
+  const lateRow = tombDb.prepare(`SELECT id FROM mesh_public_message WHERE message_key = ?`).get("cleared-key");
+  assert("atomic mesh tombstone insert skips a cleared message_key", !lateRow);
+
+  assert("disabled latch blocks radio start while persist failed", !meshRadioMayStart({ disabledLatch: true, storedEnabled: true }));
+  assert("disabled latch clears only after a successful disable persist", meshDisabledLatchAfterDisable(true) === false);
+  assert("disabled latch stays set when disable persist fails", meshDisabledLatchAfterDisable(false) === true);
+  assert("explicit enable is allowed after the latch is cleared", meshRadioMayStart({ disabledLatch: false, storedEnabled: true }));
+
+  writeNostrBlock(ingestAdapter, { ownerPubkey: OWNER_A, peerPubkey: PEER2 });
+  deleteNostrBlock(ingestAdapter, OWNER_A, PEER2);
+  assert("unblock deletes the block row", !isNostrPeerBlockedOnDb(ingestAdapter, PEER2));
+
+  const strictWipeDb = new DatabaseSync(":memory:");
+  applyM3Schema(strictWipeDb);
+  strictWipeDb.exec(CHAT_NOSTR_BLOCK_TABLE_SQL);
+  strictWipeDb.exec(`
+    CREATE TABLE IF NOT EXISTS chat_seen_wrap (
+      nostr_event_id TEXT PRIMARY KEY NOT NULL,
+      seen_at INTEGER NOT NULL
+    );
+  `);
+  const strictAdapter = adapterFor(strictWipeDb);
+  writeModerationOwner(strictAdapter, OWNER_A);
+  writeNostrBlock(strictAdapter, { ownerPubkey: OWNER_A, peerPubkey: PEER });
+  wipeNostrChatModerationOnDbStrict(strictAdapter);
+  assert("strict factory wipe removes owner and blocks", !readModerationOwner(strictAdapter));
+
+  assert("inbound block state reports missing owner", readInboundBlockState(missingOwnerAdapter, PEER).ownerPresent === false);
+
   // Source scans
   const chatDelete = read("app/src/chat/chatDelete.ts");
   const chatStore = read("app/src/chat/chatStore.ts");
@@ -756,7 +1011,7 @@ function main(): void {
   assert("user delete does not call clear helpers", !chatDelete.includes("clearChatMessagesLocal") && !chatDelete.includes("deleteChatThreadLocal"));
   const listChatThreadsFn = chatStore.slice(
     chatStore.indexOf("export function listChatThreads"),
-    chatStore.indexOf("function storedModerationOwner"),
+    chatStore.indexOf("export { isContactBlocked, isNostrPeerBlocked }"),
   );
   assert(
     "listChatThreads is not filtered by block",
@@ -766,10 +1021,38 @@ function main(): void {
       !listChatThreadsFn.includes("isNostrPeerBlocked"),
   );
   assert("ResetAppScreen calls mainnet moderation wipe", reset.includes("wipeNostrChatModerationLocal"));
+  const chatBlockSrc = read("app/src/chat/chatBlock.ts");
+  assert(
+    "moderation wipe throws instead of swallowing errors",
+    chatBlockSrc.includes("Could not wipe chat moderation.") &&
+      !chatBlockSrc.includes("nostr chat moderation wipe failed"),
+  );
+  assert(
+    "unblock throws when owner persist or the database is unavailable",
+    chatBlockSrc.includes('if (!owner) throw new Error("Chat identity is not ready.")') &&
+      chatBlockSrc.includes('if (!db) throw new Error("Chat database is not ready.")'),
+  );
+  assert(
+    "identity change persists a pending wipe marker when the mainnet DB cannot open",
+    chatBlockSrc.includes("PENDING_IDENTITY_WIPE_SLOT") &&
+      chatBlockSrc.includes("persistPendingIdentityWipe") &&
+      chatBlockSrc.includes("consumePendingIdentityWipeBeforeOwnerPersist"),
+  );
+  const resetSrc = read("app/src/screens/ResetAppScreen.tsx");
+  assert(
+    "factory reset aborts before device wipe when moderation wipe throws",
+    resetSrc.indexOf("wipeNostrChatModerationLocal()") < resetSrc.indexOf("factoryResetWipeDevice()"),
+  );
   const storeFn = identity.slice(identity.indexOf("export async function storeNostrKeyPair"));
   assert("storeNostrKeyPair reads previous nsec before overwrite", storeFn.indexOf("getItemAsync") < storeFn.indexOf("setItemAsync"));
   assert("storeNostrKeyPair does not wipe before store", storeFn.indexOf("setItemAsync") < storeFn.indexOf("applyIdentityChangeAfterStore"));
-  assert("block reads use mainnet owner key", chatStore.includes("chat.moderation.owner_pubkey.v1") || chatStore.includes("CHAT_MODERATION_OWNER_KV_KEY"));
+  const chatBlockRead = read("app/src/chat/chatBlockRead.ts");
+  assert(
+    "block reads use mainnet owner key",
+    chatBlockRead.includes("CHAT_MODERATION_OWNER_KV_KEY") &&
+      chatStore.includes('from "./chatBlockRead"') &&
+      !chatStore.includes("FROM chat_nostr_block"),
+  );
   assert("hasSeenChatWrap still treats any seen wrap as seen", chatStore.includes("FROM chat_seen_wrap WHERE nostr_event_id"));
   assert("migrate executes shared account SQL constant", accountDb.includes("CHAT_NOSTR_BLOCK_TABLE_SQL"));
   assert("mesh open executes shared mesh constants", meshDb.includes("MESH_MODERATION_SCHEMA_SQL"));
@@ -777,20 +1060,34 @@ function main(): void {
   const clearCalls = [...thread.matchAll(/clearThreadUnread\(contactId\)/g)];
   assert("ChatThreadScreen still has clearThreadUnread calls", clearCalls.length >= 4);
   assert("ChatThreadScreen skips clearThreadUnread on blocked paths", (thread.match(/if \(!nowBlocked\) clearThreadUnread|if \(!blockedNow\) clearThreadUnread/g) ?? []).length >= 4);
-  const ingestBlockAt = ingest.indexOf("isNostrPeerBlocked");
+  const ingestBlockAt = ingest.indexOf("inboundModerationDecision");
   const ingestContactAt = ingest.indexOf("resolveContactId(peerPubkey");
   assert("ordinary blocked ingest checks block list before contact creation", ingestBlockAt >= 0 && ingestBlockAt < ingestContactAt);
   assert("haptics helper uses only performAndroidHapticsAsync", haptics.includes("performAndroidHapticsAsync") && !haptics.includes("impactAsync") && !haptics.includes("notificationAsync") && !haptics.includes("selectionAsync"));
   assert("app.json does not list VIBRATE permission", !/"android.permission.VIBRATE"/.test(appJson.split("blockedPermissions")[0] ?? ""));
   assert("app.json lists blocked VIBRATE permission", appJson.includes("blockedPermissions") && appJson.includes("android.permission.VIBRATE"));
   assert("PayHub visible reads run ensureChatModerationOwner", payHub.includes("ensureChatModerationOwner") && payHub.includes("listVisibleChatThreads"));
-  assert("ingest runs ensureChatModerationOwner before block check", ingest.includes("ensureChatModerationOwner") && ingest.indexOf("ensureChatModerationOwner") < ingest.indexOf("isNostrPeerBlocked"));
+  assert(
+    "ingest runs ensureChatModerationOwner before block check",
+    ingest.includes("ensureChatModerationOwner") &&
+      ingest.indexOf("ensureChatModerationOwner") < ingest.indexOf("inboundModerationDecision"),
+  );
   const resolveFn = watch.slice(watch.indexOf("export async function resolveGiftWrapSenderPubkey"));
   assert("resolveGiftWrapSenderPubkey uses by-id query", resolveFn.includes("ids: [id]"));
   assert("resolveGiftWrapSenderPubkey uses maxWait 1500", resolveFn.includes("maxWait: 1_500"));
   assert("resolveGiftWrapSenderPubkey closes pool in finally", resolveFn.includes("finally") && resolveFn.includes("pool.close"));
   assert("resolveGiftWrapSenderPubkey does not insert a chat row", !resolveFn.includes("insertChatMessage"));
   assert("mesh insert skips cleared keys", meshStore.includes("mesh_cleared_message"));
+  const insertPublicFn = meshStore.slice(
+    meshStore.indexOf("export async function insertPublicMessage"),
+    meshStore.indexOf("export async function listPublicMessages"),
+  );
+  assert(
+    "mesh insert checks tombstones and inserts in one BEGIN IMMEDIATE transaction",
+    insertPublicFn.includes("BEGIN IMMEDIATE") &&
+      insertPublicFn.indexOf("BEGIN IMMEDIATE") < insertPublicFn.indexOf("mesh_cleared_message") &&
+      insertPublicFn.includes("COMMIT"),
+  );
   assert("mesh clear uses a transaction", meshStore.includes("BEGIN IMMEDIATE") && meshStore.includes("clearMeshPublicHistoryLocal"));
   const loadedAfterFail = keepMeshMessagesAfterInboundPersistFailure([
     { message_key: "kept-1" },
@@ -1020,6 +1317,22 @@ function main(): void {
   assert("dialog host wraps the modal in GestureHandlerRootView", host.includes("GestureHandlerRootView"));
   assert("dialog host drags from the grabber and header", host.includes("GestureDetector") && host.includes("headerHit"));
   assert("dialog host keeps long content in a ScrollView", host.includes("<ScrollView"));
+  assert(
+    "dialog host localizes dismiss and drag labels",
+    host.includes('t("common.dialogClose")') &&
+      host.includes('t("common.dialogDragCancel")') &&
+      !host.includes('"Close"') &&
+      !host.includes('"Drag down to cancel"'),
+  );
+  for (const loc of ["en", "it", "pt"] as const) {
+    const common = JSON.parse(read(`app/src/i18n/locales/${loc}/common.json`)) as Record<string, string>;
+    assert(`i18n ${loc} has dialogClose`, typeof common.dialogClose === "string" && common.dialogClose.length > 0);
+    assert(`i18n ${loc} has dialogDragCancel`, typeof common.dialogDragCancel === "string" && common.dialogDragCancel.length > 0);
+  }
+  const commonKeys = ["en", "it", "pt"].map(
+    (loc) => Object.keys(JSON.parse(read(`app/src/i18n/locales/${loc}/common.json`)) as Record<string, string>).sort().join(","),
+  );
+  assert("common.json keys have exact en/it/pt parity", commonKeys[0] === commonKeys[1] && commonKeys[1] === commonKeys[2]);
   assert("dialog drag dismiss uses the cancel path", host.includes("dismissBasicDialog()") && host.includes("shouldDismissDialogDrag"));
   assert("dialog drag does not play a success haptic", !host.includes("pulseConfirmSuccess") && !host.includes("haptics"));
   assert("non-dismissible dialogs disable the drag gesture", host.includes(".enabled(dismissible)"));

@@ -61,14 +61,29 @@ import {
 import { insertChatAttachment } from "./chatAttachmentStore";
 import { t } from "../i18n";
 import { isPaymentEnvelopeType } from "./chatModeration";
-import { ensureChatModerationOwner, isNostrPeerBlocked } from "./chatBlock";
+import { ensureChatModerationOwner, mainnetSqlAdapter, readStoredModerationOwner } from "./chatBlock";
+import { decideInboundModeration } from "./chatIngestDecision";
+import { readInboundBlockState } from "./chatModerationFailClosed";
+
+async function inboundModerationDecision(peerPubkey: string, payment: boolean) {
+  await ensureChatModerationOwner();
+  const db = mainnetSqlAdapter();
+  const owner = readStoredModerationOwner();
+  const state = readInboundBlockState(db, peerPubkey);
+  return decideInboundModeration({
+    ownerPresent: !!owner && state.ownerPresent,
+    queryFailed: state.queryFailed || !db,
+    blocked: state.blocked,
+    payment,
+  });
+}
 
 async function dropBlockedOrdinaryWrap(
   peerPubkey: string,
   wrapEventId: string,
 ): Promise<boolean> {
-  await ensureChatModerationOwner();
-  if (!isNostrPeerBlocked(peerPubkey)) return false;
+  const decision = await inboundModerationDecision(peerPubkey, false);
+  if (decision.kind !== "drop_blocked") return false;
   markChatWrapSeen(wrapEventId);
   return true;
 }
@@ -129,12 +144,14 @@ export async function ingestChatEnvelope(opts: {
   }
   if (hasSeenChatWrap(wrapEventId) || findMessageByNostrEventId(wrapEventId)) return false;
 
-  await ensureChatModerationOwner();
-  const blocked = isNostrPeerBlocked(peerPubkey);
-  if (blocked && !isPaymentEnvelopeType(envelope.type)) {
+  const payment = isPaymentEnvelopeType(envelope.type);
+  const moderation = await inboundModerationDecision(peerPubkey, payment);
+  if (moderation.kind === "refuse_unseen") return false;
+  if (moderation.kind === "drop_blocked") {
     markChatWrapSeen(wrapEventId);
     return true;
   }
+  const blocked = moderation.kind === "store_payment_silent";
 
   const contactId = resolveContactId(peerPubkey, envelope.threadContactHint);
   if (!contactId) {

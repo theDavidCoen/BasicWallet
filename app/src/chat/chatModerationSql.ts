@@ -139,16 +139,17 @@ export function applyChatModerationOwnerRules(
 
 export function isNostrPeerBlockedOnDb(db: SqlAdapter, peerPubkey: string): boolean {
   const peer = normalizePubkeyHex(peerPubkey);
-  const owner = readModerationOwner(db);
-  if (!peer || !owner) return false;
+  if (!peer) return false;
   try {
+    const owner = readModerationOwner(db);
+    if (!owner) return true;
     const row = db.get<{ peer_pubkey: string }>(
       `SELECT peer_pubkey FROM chat_nostr_block WHERE owner_pubkey = ? AND peer_pubkey = ? LIMIT 1`,
       [owner, peer],
     );
     return !!row;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -169,8 +170,13 @@ export function writeNostrBlock(
 export function deleteNostrBlock(db: SqlAdapter, ownerPubkey: string, peerPubkey: string): void {
   const owner = normalizePubkeyHex(ownerPubkey);
   const peer = normalizePubkeyHex(peerPubkey);
-  if (!owner || !peer) return;
+  if (!owner || !peer) throw new Error("Could not unblock this sender.");
   db.run(`DELETE FROM chat_nostr_block WHERE owner_pubkey = ? AND peer_pubkey = ?`, [owner, peer]);
+  const still = db.get<{ peer_pubkey: string }>(
+    `SELECT peer_pubkey FROM chat_nostr_block WHERE owner_pubkey = ? AND peer_pubkey = ? LIMIT 1`,
+    [owner, peer],
+  );
+  if (still) throw new Error("Could not unblock this sender.");
 }
 
 export function listNostrBlocksForOwner(
