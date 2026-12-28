@@ -82,7 +82,7 @@ import {
   waitForMeshArkadeWalletBound,
   type MeshPayWalletLike,
 } from "./meshPayWalletPick";
-import { meshPayEnvelopeLine } from "../mesh/meshPayEnvelopeLine";
+import { meshPayEnvelopeDisplay, meshPayEnvelopeLine } from "../mesh/meshPayEnvelopeLine";
 import { getOpenWalletId } from "../wallet/hdWallet";
 
 export function MeshDmThreadScreen() {
@@ -689,20 +689,27 @@ export function MeshDmThreadScreen() {
           );
         }
       }
-      if (parsed) {
-        return (
-          <ChatTextBubble
-            body={meshPayEnvelopeLine(parsed, {
-              request: t("chat.meshPayRequestLine"),
-              declined: t("chat.meshPayDeclinedLine"),
-              sent: t("chat.meshPaySentLine"),
-            })}
-            outgoing={outgoing}
-            status={outgoing ? receiptLabel(item) : null}
-            onLongPress={() => confirmDeleteMeshMessage(item)}
-          />
-        );
-      }
+      return (
+        <ChatTextBubble
+          body={
+            parsed
+              ? meshPayEnvelopeLine(parsed, {
+                  request: t("chat.meshPayRequestLine"),
+                  declined: t("chat.meshPayDeclinedLine"),
+                  sent: t("chat.meshPaySentLine"),
+                })
+              : meshPayEnvelopeDisplay(parsed, {
+                  request: t("chat.meshPayRequestLine"),
+                  declined: t("chat.meshPayDeclinedLine"),
+                  sent: t("chat.meshPaySentLine"),
+                  payment: t("chat.meshPreviewPayment"),
+                })
+          }
+          outgoing={outgoing}
+          status={outgoing ? receiptLabel(item) : null}
+          onLongPress={() => confirmDeleteMeshMessage(item)}
+        />
+      );
     }
     return (
       <View style={[styles.bubbleWrap, outgoing ? styles.outWrap : styles.inWrap]}>

@@ -1928,7 +1928,7 @@ async function main() {
       servicesDiscoveredFn.includes("link.gatt !== gatt") &&
       mtuChangedFn.includes("links[link.id] !== link") &&
       mtuChangedFn.includes("link.gatt !== gatt") &&
-      radioKt.includes("fun dropLink(link: MeshLink)"),
+      radioKt.includes("fun dropLink(link: MeshLink"),
   );
   assert(
     "nativeSetLinkMtu runs only after a mesh link is ready",
@@ -2040,7 +2040,7 @@ async function main() {
   );
   const linkTimeoutFn = radioKt.slice(
     radioKt.indexOf("private fun onLinkTimeout"),
-    radioKt.indexOf("private fun dropLink(link: MeshLink)"),
+    radioKt.indexOf("private fun dropLink(link: MeshLink"),
   );
   const txQueueKt = read("app/native/bitchat-mesh/BitchatMeshTxQueue.kt");
   const inboxStore = read("app/src/mesh/meshDmStore.ts");
@@ -2060,8 +2060,9 @@ async function main() {
   );
   assert(
     "GATT server disconnect and TX timeout drop the captured MeshLink instance",
-    serverDisconnectFn.includes("dropLink(link)") &&
+    serverDisconnectFn.includes("dropLink(link, fromOsDisconnect = true)") &&
       !serverDisconnectFn.includes('dropLink("p:') &&
+      !serverDisconnectFn.includes("dropLink(link.id)") &&
       linkTimeoutFn.includes("dropLink(link)") &&
       !linkTimeoutFn.includes("dropLink(linkId)") &&
       txQueueKt.includes("onLinkTimeout") &&
@@ -2071,7 +2072,21 @@ async function main() {
     "open mesh thread never renders raw Pay-in-Chat JSON",
     threadScreen.includes("meshPayEnvelopeLine") &&
       !threadScreen.includes("body={item.body}") &&
-      threadScreen.includes("payEligible"),
+      threadScreen.includes("payEligible") &&
+      threadScreen.includes("meshPreviewPayment") &&
+      threadScreen.includes("isChatEnvelopeJson(item.body)"),
+  );
+  const dropLinkIdFn = radioKt.slice(
+    radioKt.indexOf("private fun dropLink(linkId: String"),
+    radioKt.indexOf("private fun beginPeripheralNotifyDrain"),
+  );
+  assert(
+    "OS peripheral disconnect does not re-arm the expected-disconnect token",
+    radioKt.includes("fromOsDisconnect") &&
+      dropLinkIdFn.includes("fromOsDisconnect") &&
+      dropLinkIdFn.includes("!fromOsDisconnect") &&
+      serverDisconnectFn.includes("fromOsDisconnect = true") &&
+      radioKt.includes("peripheralDisconnectExpected.remove"),
   );
   assert(
     "Chats tab surfaces a Nostr transport tag without editing PayHubScreen",
@@ -2204,6 +2219,21 @@ async function main() {
         { request: "Payment request", declined: "Payment declined", sent: "Payment sent" },
       ) === "Payment declined",
     );
+    const envelopeLine = await import("../src/mesh/meshPayEnvelopeLine");
+    if (typeof envelopeLine.meshPayEnvelopeDisplay !== "function") {
+      assert("unparseable envelope JSON uses Payment label", false);
+    } else {
+      const unparsed = envelopeLine.meshPayEnvelopeDisplay(null, {
+        request: "Payment request",
+        declined: "Payment declined",
+        sent: "Payment sent",
+        payment: "Payment",
+      });
+      assert(
+        "unparseable envelope JSON uses Payment label",
+        unparsed === "Payment" && !unparsed.includes("{") && !unparsed.includes("basic.wallet.chat"),
+      );
+    }
   } else {
     assert("meshPayEnvelopeLine helper exists", false);
   }
@@ -2273,6 +2303,22 @@ async function main() {
       "queued TX timeout for L1 does not drop replacement L2",
       timeout.live("c:ee") === t2 && timeout.slotCount() === 1 && timeout.nativeReadyCount() === 1,
     );
+    const peri = new MeshLinkGuardSim();
+    if (typeof peri.onOsPeripheralDisconnected !== "function") {
+      assert("peripheral OS disconnect reconnect then second disconnect frees the slot", false);
+    } else {
+      const p1 = peri.addLink("p:ff", false);
+      peri.markReady(p1);
+      peri.onOsPeripheralDisconnected("ff");
+      const firstDropped = peri.live("p:ff") == null && peri.slotCount() === 0;
+      const p2 = peri.addLink("p:ff", false);
+      peri.markReady(p2);
+      peri.onOsPeripheralDisconnected("ff");
+      assert(
+        "peripheral OS disconnect reconnect then second disconnect frees the slot",
+        firstDropped && peri.live("p:ff") == null && peri.slotCount() === 0 && peri.nativeReadyCount() === 0,
+      );
+    }
   } else {
     assert("meshLinkGuardSim helper exists", false);
   }

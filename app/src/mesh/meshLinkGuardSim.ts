@@ -18,6 +18,7 @@ export class MeshLinkGuardSim {
   private readonly links = new Map<string, MeshSimLink>();
   private readonly nativeReady = new Set<string>();
   private queuedTimeout: MeshSimLink | null = null;
+  private readonly expectedDisconnect = new Map<string, MeshSimLink>();
 
   addLink(id: string, central: boolean): MeshSimLink {
     const link: MeshSimLink = {
@@ -30,6 +31,9 @@ export class MeshLinkGuardSim {
       mtu: 23,
     };
     this.links.set(id, link);
+    if (!central && id.startsWith("p:")) {
+      this.expectedDisconnect.delete(id.slice(2));
+    }
     return link;
   }
 
@@ -51,10 +55,22 @@ export class MeshLinkGuardSim {
     this.nativeReady.add(`${link.id}:${link.gen}`);
   }
 
-  dropLinkInstance(link: MeshSimLink): void {
+  dropLinkInstance(link: MeshSimLink, fromOsDisconnect = false): void {
     if (this.links.get(link.id) !== link) return;
     this.links.delete(link.id);
     this.nativeReady.delete(`${link.id}:${link.gen}`);
+    if (!link.central && !fromOsDisconnect && link.id.startsWith("p:")) {
+      this.expectedDisconnect.set(link.id.slice(2), link);
+    }
+  }
+
+  onOsPeripheralDisconnected(address: string): void {
+    const id = `p:${address}`;
+    const link = this.links.get(id) ?? null;
+    const expected = this.expectedDisconnect.get(address) ?? null;
+    this.expectedDisconnect.delete(address);
+    if (expected != null && expected !== link) return;
+    if (link && !link.central) this.dropLinkInstance(link, true);
   }
 
   onDisconnected(link: MeshSimLink): void {

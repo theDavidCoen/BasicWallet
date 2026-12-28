@@ -9,7 +9,16 @@ export type MeshPayEnvelopeLabels = {
   request: string;
   declined: string;
   sent: string;
+  payment?: string;
 };
+
+export function meshPayEnvelopeDisplay(
+  parsed: MeshPayEnvelopeLike | null | undefined,
+  labels: MeshPayEnvelopeLabels & { payment: string },
+): string {
+  if (!parsed) return labels.payment;
+  return meshPayEnvelopeLine(parsed, labels);
+}
 
 export function meshPayEnvelopeLine(
   parsed: MeshPayEnvelopeLike | null | undefined,

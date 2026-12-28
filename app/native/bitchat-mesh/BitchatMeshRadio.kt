@@ -184,7 +184,7 @@ class BitchatMeshRadio(
                 return@post
               }
               if (link != null && !link.central && link.device.address == device.address) {
-                dropLink(link)
+                dropLink(link, fromOsDisconnect = true)
               }
               onPeripheralNotifyDisconnected(device.address)
             }
@@ -592,6 +592,7 @@ class BitchatMeshRadio(
     pendingMtu.remove(device.address)?.let { link.mtu = it }
     link.subscribed = gattServer?.isSubscribed(device) == true
     links[id] = link
+    peripheralDisconnectExpected.remove(device.address)
     txQueue.bindToken(id, link)
     Log.d("BitchatMesh", "peripheral link up")
     schedulePeripheralSubscribeTimeout(link)
@@ -648,6 +649,7 @@ class BitchatMeshRadio(
       link = MeshLink(id = id, device = device, central = false, subscribed = true)
       pendingMtu.remove(device.address)?.let { link.mtu = it }
       links[id] = link
+      peripheralDisconnectExpected.remove(device.address)
       txQueue.bindToken(id, link)
       Log.d("BitchatMesh", "peripheral link up")
       if (link.mtu > 23) {
@@ -808,21 +810,23 @@ class BitchatMeshRadio(
     if (!link.central) onPeripheralNotifyDisconnected(link.device.address)
   }
 
-  private fun dropLink(link: MeshLink) {
+  private fun dropLink(link: MeshLink, fromOsDisconnect: Boolean = false) {
     if (links[link.id] !== link) {
       settleConnect(link)
       return
     }
-    dropLink(link.id)
+    dropLink(link.id, fromOsDisconnect)
   }
 
-  private fun dropLink(linkId: String) {
+  private fun dropLink(linkId: String, fromOsDisconnect: Boolean = false) {
     cancelCentralSetupTimeout(linkId)
     cancelPeripheralSubscribeTimeout(linkId)
     txQueue.clearLink(linkId)
     val link = links.remove(linkId) ?: return
     if (!link.central) {
-      peripheralDisconnectExpected[link.device.address] = link
+      if (!fromOsDisconnect) {
+        peripheralDisconnectExpected[link.device.address] = link
+      }
       beginPeripheralNotifyDrain(link)
     }
     Log.d("BitchatMesh", if (link.central) "central disconnect" else "peripheral disconnect")
