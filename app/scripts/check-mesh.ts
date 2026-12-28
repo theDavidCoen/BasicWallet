@@ -2210,14 +2210,17 @@ async function main() {
       /if\s*\(\s*!running\s*\|\|\s*paused\s*\)[\s\S]*Long\.MAX_VALUE/.test(peripheralConnectedFn),
   );
   assert(
-    "duplicate live peripheral connect reject enqueues a pending OS disconnect token",
-    peripheralConnectedFn.includes('links.containsKey(id) || links.containsKey("c:${device.address}")') &&
-      /if\s*\(\s*links\.containsKey\(id\)\s*\|\|\s*links\.containsKey\("c:\$\{device\.address\}"\)\s*\)[\s\S]*cancelPeripheralConnection\(device/.test(
+    "duplicate live central glare reject enqueues a pending OS disconnect token",
+    peripheralConnectedFn.includes('links.containsKey("c:${device.address}")') &&
+      /if\s*\(\s*links\.containsKey\("c:\$\{device\.address\}"\)\s*\)[\s\S]*cancelPeripheralConnection\(device/.test(
         peripheralConnectedFn,
       ) &&
-      !/if\s*\(\s*links\.containsKey\(id\)\s*\|\|\s*links\.containsKey\("c:\$\{device\.address\}"\)\s*\)[\s\S]*gattServer\?\.cancelConnection\(device\)/.test(
-        peripheralConnectedFn,
-      ),
+      !peripheralConnectedFn.includes('links.containsKey(id) || links.containsKey("c:${device.address}")'),
+  );
+  assert(
+    "duplicate live peripheral STATE_CONNECTED is ignored without canceling L1",
+    /if\s*\(\s*links\.containsKey\(id\)\s*\)\s*return/.test(peripheralConnectedFn) &&
+      !/if\s*\(\s*links\.containsKey\(id\)\s*\)[^\n]*cancelPeripheralConnection/.test(peripheralConnectedFn),
   );
   assert(
     "pauseForPair promotes already queued finite pending tokens to Long.MAX_VALUE",
@@ -2502,6 +2505,7 @@ async function main() {
         assert("duplicate live central reject keeps later peripheral L2 across late OS disconnect", false);
         assert("pre-pause 2.5s token survives 60s pause so late L1 disconnect keeps L2", false);
         assert("slot-full subscribe reject keeps later L2 across late OS disconnect", false);
+        assert("duplicate live peripheral STATE_CONNECTED keeps L1 until its real disconnect", false);
       } else {
         const grace = new MeshLinkGuardSim();
         const g1 = grace.addLink("p:hh", false);
@@ -2799,6 +2803,19 @@ async function main() {
             slotFull.live("p:my") == null &&
             slotFull.slotCount() === 5 &&
             slotFull.nativeReadyCount() === 5,
+        );
+        const dupPeri = new MeshLinkGuardSim();
+        const dp1 = dupPeri.addLink("p:aa", false);
+        dupPeri.markReady(dp1);
+        dupPeri.onPeripheralConnected("aa");
+        const dupPeriKept = dupPeri.live("p:aa") === dp1 && dupPeri.slotCount() === 1;
+        dupPeri.onOsPeripheralDisconnected("aa");
+        assert(
+          "duplicate live peripheral STATE_CONNECTED keeps L1 until its real disconnect",
+          dupPeriKept &&
+            dupPeri.live("p:aa") == null &&
+            dupPeri.slotCount() === 0 &&
+            dupPeri.nativeReadyCount() === 0,
         );
       }
     }

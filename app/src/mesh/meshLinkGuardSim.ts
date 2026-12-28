@@ -154,6 +154,11 @@ export class MeshLinkGuardSim {
       this.cancelPeripheralConnection(address, Number.POSITIVE_INFINITY);
       return;
     }
+    if (this.links.has(`p:${address}`)) return;
+    if (this.links.has(`c:${address}`)) {
+      this.cancelPeripheralConnection(address);
+      return;
+    }
     this.cancelPeripheralConnection(address);
   }
 

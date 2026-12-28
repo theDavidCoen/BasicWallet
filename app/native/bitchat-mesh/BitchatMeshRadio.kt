@@ -581,7 +581,8 @@ class BitchatMeshRadio(
       return
     }
     val id = "p:${device.address}"
-    if (links.containsKey(id) || links.containsKey("c:${device.address}")) {
+    if (links.containsKey(id)) return
+    if (links.containsKey("c:${device.address}")) {
       cancelPeripheralConnection(device, if (paused) Long.MAX_VALUE else PENDING_OS_DISCONNECT_TTL_MS)
       return
     }
