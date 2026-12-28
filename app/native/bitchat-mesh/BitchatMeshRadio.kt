@@ -37,6 +37,8 @@ class BitchatMeshRadio(
   private val links = ConcurrentHashMap<String, MeshLink>()
   private val peripheralPendingOsDisconnects = ConcurrentHashMap<String, ArrayDeque<Long>>()
   private val PENDING_OS_DISCONNECT_TTL_MS = 2_500L
+  private val PAUSE_PENDING_OS_DISCONNECT_TTL_MS =
+    BitchatMeshUuids.PAUSE_BOUND_MS + PENDING_OS_DISCONNECT_TTL_MS
   private val rssiByPeer = ConcurrentHashMap<String, Int>()
   private val hintByAddress = ConcurrentHashMap<String, String>()
   private val peripheralNotifyOwner = ConcurrentHashMap<String, MeshLink>()
@@ -316,7 +318,7 @@ class BitchatMeshRadio(
       }
       scanner?.stop()
       advertiser?.stop()
-      beginDisconnectAll()
+      beginDisconnectAll(PAUSE_PENDING_OS_DISCONNECT_TTL_MS)
     }
     val forceAt = System.currentTimeMillis() + BitchatMeshUuids.LINK_DISCONNECT_WAIT_MS
     while (System.currentTimeMillis() < forceAt && meshLinksStillUp()) {
@@ -850,12 +852,15 @@ class BitchatMeshRadio(
   }
 
   @SuppressLint("MissingPermission")
-  private fun cancelPeripheralConnection(device: BluetoothDevice) {
+  private fun cancelPeripheralConnection(
+    device: BluetoothDevice,
+    ttlMs: Long = PENDING_OS_DISCONNECT_TTL_MS,
+  ) {
     try {
       gattServer?.cancelConnection(device)
     } catch (_: Exception) {
     }
-    enqueuePendingOsDisconnect(device.address)
+    enqueuePendingOsDisconnect(device.address, ttlMs)
   }
 
   private fun prunePendingOsDisconnects(nowMs: Long = System.currentTimeMillis()) {
@@ -868,10 +873,13 @@ class BitchatMeshRadio(
     }
   }
 
-  private fun enqueuePendingOsDisconnect(address: String) {
+  private fun enqueuePendingOsDisconnect(
+    address: String,
+    ttlMs: Long = PENDING_OS_DISCONNECT_TTL_MS,
+  ) {
     prunePendingOsDisconnects()
     val queue = peripheralPendingOsDisconnects.getOrPut(address) { ArrayDeque() }
-    queue.addLast(System.currentTimeMillis() + PENDING_OS_DISCONNECT_TTL_MS)
+    queue.addLast(System.currentTimeMillis() + ttlMs)
   }
 
   private fun consumePendingOsDisconnect(address: String): Boolean {
@@ -927,7 +935,7 @@ class BitchatMeshRadio(
   }
 
   @SuppressLint("MissingPermission")
-  private fun beginDisconnectAll() {
+  private fun beginDisconnectAll(ttlMs: Long = PENDING_OS_DISCONNECT_TTL_MS) {
     for (link in links.values) {
       link.closing = true
       if (link.central) {
@@ -936,7 +944,7 @@ class BitchatMeshRadio(
         } catch (_: Exception) {
         }
       } else {
-        cancelPeripheralConnection(link.device)
+        cancelPeripheralConnection(link.device, ttlMs)
       }
     }
   }

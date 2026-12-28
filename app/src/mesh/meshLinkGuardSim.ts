@@ -2,6 +2,8 @@
 
 export const PERIPHERAL_SUBSCRIBE_GRACE_MS = 2_000;
 export const PENDING_OS_DISCONNECT_TTL_MS = 2_500;
+export const PAUSE_BOUND_MS = 10_000;
+export const PAUSE_PENDING_OS_DISCONNECT_TTL_MS = PAUSE_BOUND_MS + PENDING_OS_DISCONNECT_TTL_MS;
 
 export type MeshSimLink = {
   id: string;
@@ -62,8 +64,8 @@ export class MeshLinkGuardSim {
     }
   }
 
-  cancelPeripheralConnection(address: string): void {
-    this.enqueuePendingOsDisconnect(address);
+  cancelPeripheralConnection(address: string, ttlMs = PENDING_OS_DISCONNECT_TTL_MS): void {
+    this.enqueuePendingOsDisconnect(address, ttlMs);
   }
 
   onOsPeripheralDisconnected(address: string): void {
@@ -141,10 +143,10 @@ export class MeshLinkGuardSim {
     }
   }
 
-  private enqueuePendingOsDisconnect(address: string): void {
+  private enqueuePendingOsDisconnect(address: string, ttlMs = PENDING_OS_DISCONNECT_TTL_MS): void {
     this.prunePendingOsDisconnects();
     const queue = this.pendingOsDisconnects.get(address) ?? [];
-    queue.push(this.nowMs + PENDING_OS_DISCONNECT_TTL_MS);
+    queue.push(this.nowMs + ttlMs);
     this.pendingOsDisconnects.set(address, queue);
   }
 
