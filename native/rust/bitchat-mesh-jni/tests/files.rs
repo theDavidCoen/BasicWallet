@@ -390,11 +390,23 @@ fn need_consent_cancel_fails_transfer_and_unpins_session() {
         act,
         Action::Transfer { status, .. } if status == "NEED_PLAINTEXT_CONSENT"
     )));
+    a.send_private_text(peer_id_of(&b), "keep-tx", "queued dm", NOW + 3_050)
+        .unwrap();
     let cancelled = a.cancel_legacy_file(&transfer, NOW + 3_100).unwrap();
     assert!(cancelled.iter().any(|act| matches!(
         act,
         Action::Transfer { transfer_id, status, .. } if transfer_id.as_str() == transfer && status == "failed"
     )));
+    assert!(
+        cancelled
+            .iter()
+            .all(|act| matches!(act, Action::Transfer { status, .. } if status == "failed")),
+        "cancel must return only the failed transfer action"
+    );
+    assert!(
+        !a.take_tx_frames().is_empty(),
+        "cancel must leave unrelated pending tx queued for the radio tick"
+    );
     assert!(!a.session_in_flight(peer_id_of(&b)));
 }
 

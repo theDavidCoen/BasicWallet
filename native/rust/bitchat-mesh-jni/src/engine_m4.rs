@@ -101,7 +101,21 @@ impl Engine {
         let peer = file.peer;
         let message_id = file.message_id.clone();
         self.fail_transfer(transfer_id, peer, &message_id);
-        Ok(self.take_pending_tx())
+        let pending = self.take_pending_tx();
+        let mut failed = Vec::new();
+        let mut rest = Vec::new();
+        for action in pending {
+            match &action {
+                Action::Transfer {
+                    transfer_id: id,
+                    status,
+                    ..
+                } if id == transfer_id && status == "failed" => failed.push(action),
+                _ => rest.push(action),
+            }
+        }
+        self.pending_tx = rest;
+        Ok(failed)
     }
 
     fn refresh_in_flight(&mut self, peer: [u8; 8]) {

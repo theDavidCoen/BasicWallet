@@ -1508,6 +1508,15 @@ async function main() {
   );
   const threadSrc = read("app/src/screens/MeshDmThreadScreen.tsx");
   assert("consent cancel fails the native transfer", threadSrc.includes("cancelPlaintextFile"));
+  const cancelJni = read("native/rust/bitchat-mesh-jni/src/lib.rs");
+  const cancelFn = cancelJni.slice(
+    cancelJni.indexOf("nativeCancelLegacyFile"),
+    cancelJni.indexOf("nativeSetCacheInbox"),
+  );
+  assert(
+    "cancel JNI returns top-level actions_json like dropSessions",
+    cancelFn.includes("Ok(actions_json(actions))") && !cancelFn.includes('"actions": actions_json'),
+  );
   const relaySrc = read("native/rust/bitchat-mesh-jni/src/engine.rs");
   assert(
     "relay forbid list does not treat inner TLV decode as frame decode",
