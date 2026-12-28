@@ -1607,6 +1607,28 @@ async function main() {
     "inbound media copy does not overwrite an existing stored file",
     copyInboundFn.includes("getInfoAsync(dest)") && copyInboundFn.includes("destInfo.exists"),
   );
+  const dmRuntimeSrc = read("app/src/mesh/meshDmRuntime.ts");
+  const dmStoreSrc = read("app/src/mesh/meshDmStore.ts");
+  const radioSrc = read("app/native/bitchat-mesh/BitchatMeshRadio.kt");
+  const moduleSrc = read("app/native/bitchat-mesh/BitchatMeshModule.kt");
+  const engineM4 = read("native/rust/bitchat-mesh-jni/src/engine_m4.rs");
+  assert(
+    "native emits dmEncoded part_count when a private text is actually encoded",
+    engineM4.includes("DmEncoded") && engineM4.includes("part_count") && engineM4.includes("locked_dm_encoding"),
+  );
+  assert(
+    "JS applies native dmEncoded part_count onto the outbound row",
+    dmRuntimeSrc.includes("BasicBitchatMesh_onDmEncoded") &&
+      dmRuntimeSrc.includes("split_part_count") &&
+      dmStoreSrc.includes("split_part_count"),
+  );
+  assert(
+    "retry passes the locked split part count back to native",
+    dmRuntimeSrc.includes("sendPrivateText") &&
+      dmRuntimeSrc.includes("split_part_count") &&
+      moduleSrc.includes("expectedPartCount") &&
+      radioSrc.includes("dmEncoded"),
+  );
   const meshPayGate = await import("../src/mesh/meshPayGate");
   const { meshPeerDisplayBadge } = meshPayGate;
   const meshBasicProofSkipKind0Fetch = meshPayGate.meshBasicProofSkipKind0Fetch;

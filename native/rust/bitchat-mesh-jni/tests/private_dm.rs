@@ -1,8 +1,23 @@
 mod common;
 
-use bitchat_mesh_jni::engine::Action;
+use bitchat_mesh_jni::engine::{Action, PEER_EXPIRY_MS};
 use bitchat_protocol::private_message::split_for_legacy;
 use common::*;
+
+fn dm_encoded_part_count(actions: &[Action], message_id: &str) -> Option<usize> {
+    actions.iter().find_map(|act| match act {
+        Action::DmEncoded {
+            message_id: id,
+            part_count,
+            ..
+        } if id == message_id => Some(*part_count),
+        _ => None,
+    })
+}
+
+fn drain_encoded(engine: &mut bitchat_mesh_jni::engine::Engine, now: u64) -> Vec<Action> {
+    engine.tick(now)
+}
 
 fn pair() -> (bitchat_mesh_jni::engine::Engine, bitchat_mesh_jni::engine::Engine) {
     (
@@ -194,4 +209,182 @@ fn sonar_peer_can_receive_long_private_text() {
         act,
         Action::Dm { message_id, text: got, .. } if message_id == "long-1" && got == &text
     )));
+}
+
+#[test]
+fn queued_long_dm_encodes_extended_when_sonar_arrives_before_session() {
+    let mut a = m4_engine([0x31; 32], [0x41; 32], "alice");
+    let mut b = m4_engine([0x32; 32], [0x42; 32], "bob");
+    a.set_npub(Some([0xab; 32]));
+    b.set_npub(Some([0xcd; 32]));
+    announce_pair(&mut a, &mut b, NOW);
+    let text = "q".repeat(400);
+    assert_eq!(
+        a.send_private_text(peer_id_of(&b), "queued-long", &text, NOW)
+            .unwrap(),
+        "pending"
+    );
+    let mut to_b = a.take_tx_frames();
+    let sb = b.build_sonar_announce(NOW).unwrap();
+    let sonar_acts = a.ingest_frame(&sb, NOW, None);
+    to_b.extend(tx_frames(&sonar_acts));
+    to_b.extend(a.take_tx_frames());
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    to_b.extend(a.take_tx_frames());
+    let mut to_a = Vec::new();
+    let mut a_acts = sonar_acts;
+    let mut b_acts = Vec::new();
+    for _ in 0..24 {
+        if to_a.is_empty() && to_b.is_empty() {
+            break;
+        }
+        let b_step = deliver(&mut b, &to_b, NOW);
+        let a_step = deliver(&mut a, &to_a, NOW);
+        to_b = tx_frames(&a_step);
+        to_b.extend(a.take_tx_frames());
+        to_a = tx_frames(&b_step);
+        to_a.extend(b.take_tx_frames());
+        a_acts.extend(a_step);
+        b_acts.extend(b_step);
+    }
+    let mut encoded = a_acts;
+    encoded.extend(drain_encoded(&mut a, NOW));
+    assert_eq!(
+        dm_encoded_part_count(&encoded, "queued-long"),
+        Some(1),
+        "verified 0x53 before session must encode one extended DM"
+    );
+    assert!(b_acts.iter().any(|act| matches!(
+        act,
+        Action::Dm { message_id, text: got, .. } if message_id == "queued-long" && got == &text
+    )));
+}
+
+#[test]
+fn queued_long_dm_encodes_legacy_split_when_peer_expires_before_session() {
+    let mut a = m4_engine([0x31; 32], [0x41; 32], "alice");
+    let mut b = m4_engine([0x32; 32], [0x42; 32], "bob");
+    a.set_npub(Some([0xab; 32]));
+    b.set_npub(Some([0xcd; 32]));
+    announce_pair(&mut a, &mut b, NOW);
+    let sa = a.build_sonar_announce(NOW).unwrap();
+    let sb = b.build_sonar_announce(NOW).unwrap();
+    a.ingest_frame(&sb, NOW, None);
+    b.ingest_frame(&sa, NOW, None);
+    let text = "e".repeat(400);
+    assert_eq!(
+        a.send_private_text(peer_id_of(&b), "expired-long", &text, NOW)
+            .unwrap(),
+        "pending"
+    );
+    let later = NOW + PEER_EXPIRY_MS + 1;
+    let _ = a.tick(later);
+    a.start_handshake(peer_id_of(&b), later).unwrap();
+    let (a_acts, _) = settle(&mut a, &mut b, later);
+    let mut encoded = a_acts;
+    encoded.extend(drain_encoded(&mut a, later));
+    let parts = split_for_legacy(&text, 255).len();
+    assert!(parts > 1);
+    assert_eq!(
+        dm_encoded_part_count(&encoded, "expired-long"),
+        Some(parts),
+        "expired native peer must encode a legacy split and report that part count"
+    );
+}
+
+#[test]
+fn retry_keeps_locked_encoding_after_peer_state_changes() {
+    let mut a = m4_engine([0x31; 32], [0x41; 32], "alice");
+    let mut b = m4_engine([0x32; 32], [0x42; 32], "bob");
+    a.set_npub(Some([0xab; 32]));
+    b.set_npub(Some([0xcd; 32]));
+    announce_pair(&mut a, &mut b, NOW);
+    let sa = a.build_sonar_announce(NOW).unwrap();
+    let sb = b.build_sonar_announce(NOW).unwrap();
+    a.ingest_frame(&sb, NOW, None);
+    b.ingest_frame(&sa, NOW, None);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    settle(&mut a, &mut b, NOW);
+    let text = "r".repeat(400);
+    a.send_private_text(peer_id_of(&b), "locked-1", &text, NOW)
+        .unwrap();
+    let first = drain_encoded(&mut a, NOW);
+    assert_eq!(dm_encoded_part_count(&first, "locked-1"), Some(1));
+    let later = NOW + PEER_EXPIRY_MS + 1;
+    let _ = a.tick(later);
+    a.send_private_text(peer_id_of(&b), "locked-1", &text, later)
+        .unwrap();
+    let retry = drain_encoded(&mut a, later);
+    assert_eq!(
+        dm_encoded_part_count(&retry, "locked-1"),
+        Some(1),
+        "retry must reuse the encoding locked on the first send"
+    );
+}
+
+#[test]
+fn retry_keeps_legacy_split_after_sonar_arrives() {
+    let mut a = m4_engine([0x31; 32], [0x41; 32], "alice");
+    let mut b = m4_engine([0x32; 32], [0x42; 32], "bob");
+    a.set_npub(Some([0xab; 32]));
+    b.set_npub(Some([0xcd; 32]));
+    announce_pair(&mut a, &mut b, NOW);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    settle(&mut a, &mut b, NOW);
+    let text = "l".repeat(400);
+    let parts = split_for_legacy(&text, 255).len();
+    assert!(parts > 1);
+    a.send_private_text(peer_id_of(&b), "locked-legacy", &text, NOW)
+        .unwrap();
+    let first = drain_encoded(&mut a, NOW);
+    assert_eq!(dm_encoded_part_count(&first, "locked-legacy"), Some(parts));
+    let sb = b.build_sonar_announce(NOW).unwrap();
+    a.ingest_frame(&sb, NOW, None);
+    a.send_private_text_with_count(peer_id_of(&b), "locked-legacy", &text, NOW, Some(parts))
+        .unwrap();
+    let retry = drain_encoded(&mut a, NOW);
+    assert_eq!(
+        dm_encoded_part_count(&retry, "locked-legacy"),
+        Some(parts),
+        "retry must keep the legacy split after the peer later verifies as sonar"
+    );
+}
+
+#[test]
+fn retry_expected_part_count_survives_cleared_native_lock() {
+    let mut a = m4_engine([0x31; 32], [0x41; 32], "alice");
+    let mut b = m4_engine([0x32; 32], [0x42; 32], "bob");
+    a.set_npub(Some([0xab; 32]));
+    b.set_npub(Some([0xcd; 32]));
+    announce_pair(&mut a, &mut b, NOW);
+    let sa = a.build_sonar_announce(NOW).unwrap();
+    let sb = b.build_sonar_announce(NOW).unwrap();
+    a.ingest_frame(&sb, NOW, None);
+    b.ingest_frame(&sa, NOW, None);
+    a.start_handshake(peer_id_of(&b), NOW).unwrap();
+    settle(&mut a, &mut b, NOW);
+    let text = "p".repeat(400);
+    a.send_private_text(peer_id_of(&b), "locked-restart", &text, NOW)
+        .unwrap();
+    let first = drain_encoded(&mut a, NOW);
+    assert_eq!(dm_encoded_part_count(&first, "locked-restart"), Some(1));
+    a.drop_sessions();
+    let later = NOW + PEER_EXPIRY_MS + 1;
+    let _ = a.tick(later);
+    a.start_handshake(peer_id_of(&b), later).unwrap();
+    settle(&mut a, &mut b, later);
+    a.send_private_text_with_count(
+        peer_id_of(&b),
+        "locked-restart",
+        &text,
+        later,
+        Some(1),
+    )
+    .unwrap();
+    let retry = drain_encoded(&mut a, later);
+    assert_eq!(
+        dm_encoded_part_count(&retry, "locked-restart"),
+        Some(1),
+        "JS expected part count must restore the extended encoding after native lock loss"
+    );
 }

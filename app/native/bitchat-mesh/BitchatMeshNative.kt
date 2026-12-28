@@ -36,7 +36,12 @@ object BitchatMeshNative {
   @JvmStatic external fun nativeSetBlockedPeers(jsonIds: String): String
   @JvmStatic external fun nativeSetBlockListLoaded(loaded: Boolean): String
   @JvmStatic external fun nativeStartHandshake(peerIdHex: String): String
-  @JvmStatic external fun nativeSendPrivateText(peerIdHex: String, messageId: String, text: String): String
+  @JvmStatic external fun nativeSendPrivateText(
+    peerIdHex: String,
+    messageId: String,
+    text: String,
+    expectedPartCount: Int,
+  ): String
   @JvmStatic external fun nativeSendDelivered(peerIdHex: String, messageId: String): String
   @JvmStatic external fun nativeSendRead(peerIdHex: String, messageId: String): String
   @JvmStatic external fun nativeSendPrivateFile(

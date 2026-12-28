@@ -63,7 +63,7 @@ export async function sendMeshDmText(
     return { ok: false, message: "Mesh native module is unavailable." };
   }
   try {
-    const result = await mod.sendPrivateText(peer, messageId, text);
+    const result = await mod.sendPrivateText(peer, messageId, text, 0);
     await updateMeshDmMessage(`${peer}:${messageId}`, {
       status: result.status === "sent" ? "sent" : "pending",
     });

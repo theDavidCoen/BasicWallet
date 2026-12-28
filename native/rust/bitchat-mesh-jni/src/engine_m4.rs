@@ -41,6 +41,7 @@ impl Engine {
     pub fn drop_sessions(&mut self) -> Vec<Action> {
         self.noise.drop_all();
         self.queued_private_text.clear();
+        self.locked_dm_encoding.clear();
         let ids: Vec<String> = self.transfers.keys().cloned().collect();
         let mut actions = Vec::new();
         for id in ids {
@@ -173,6 +174,17 @@ impl Engine {
         text: &str,
         now_ms: u64,
     ) -> EngineResult<&'static str> {
+        self.send_private_text_with_count(peer, message_id, text, now_ms, None)
+    }
+
+    pub fn send_private_text_with_count(
+        &mut self,
+        peer: [u8; 8],
+        message_id: &str,
+        text: &str,
+        now_ms: u64,
+        expected_part_count: Option<usize>,
+    ) -> EngineResult<&'static str> {
         self.now_hint_ms = now_ms;
         if !self.local_m4_allowed(peer) {
             return Err(EngineError::new("BLOCKED", "peer is blocked or block list unloaded"));
@@ -181,10 +193,10 @@ impl Engine {
             return Err(EngineError::new("NO_PIN", "no TOFU pin for peer"));
         }
         if self.noise.sessions.contains_key(&peer) {
-            self.encrypt_and_queue_texts(peer, message_id, text, now_ms)?;
+            self.encrypt_and_queue_texts(peer, message_id, text, now_ms, expected_part_count)?;
             return Ok("sent");
         }
-        self.queue_private_text(peer, message_id, text)?;
+        self.queue_private_text(peer, message_id, text, expected_part_count)?;
         self.begin_initiator_handshake(peer, now_ms)?;
         Ok("pending")
     }
@@ -194,6 +206,7 @@ impl Engine {
         peer: [u8; 8],
         message_id: &str,
         text: &str,
+        expected_part_count: Option<usize>,
     ) -> EngineResult<()> {
         if self
             .queued_private_text
@@ -209,6 +222,7 @@ impl Engine {
             peer,
             message_id: message_id.to_string(),
             text: text.to_string(),
+            expected_part_count,
         });
         Ok(())
     }
@@ -225,7 +239,13 @@ impl Engine {
                 continue;
             }
             if self
-                .encrypt_and_queue_texts(peer, &row.message_id, &row.text, now_ms)
+                .encrypt_and_queue_texts(
+                    peer,
+                    &row.message_id,
+                    &row.text,
+                    now_ms,
+                    row.expected_part_count,
+                )
                 .is_err()
             {
                 rest.push(row);
@@ -879,21 +899,59 @@ impl Engine {
         }]
     }
 
+    fn live_peer_is_sonar(&self, peer: [u8; 8]) -> bool {
+        self.peers
+            .get(&peer)
+            .map(|p| p.npub.is_some() || p.badge == "sonar")
+            .unwrap_or(false)
+    }
+
+    fn resolve_dm_encoding(
+        &self,
+        peer: [u8; 8],
+        message_id: &str,
+        text: &str,
+        expected_part_count: Option<usize>,
+    ) -> bool {
+        if let Some(count) = expected_part_count {
+            if count > 1 {
+                return false;
+            }
+            if count == 1 && text.len() > 255 {
+                return true;
+            }
+        }
+        if let Some(extended) = self
+            .locked_dm_encoding
+            .get(&(peer, message_id.to_string()))
+            .copied()
+        {
+            return extended;
+        }
+        self.live_peer_is_sonar(peer)
+    }
+
     fn encrypt_and_queue_texts(
         &mut self,
         peer: [u8; 8],
         message_id: &str,
         text: &str,
         now_ms: u64,
+        expected_part_count: Option<usize>,
     ) -> EngineResult<()> {
-        let sonar = self
-            .peers
-            .get(&peer)
-            .map(|p| p.npub.is_some() || p.badge == "sonar")
-            .unwrap_or(false);
-        for (_id, plain) in encode_outbound_texts(message_id, text, sonar)? {
+        let sonar = self.resolve_dm_encoding(peer, message_id, text, expected_part_count);
+        let pieces = encode_outbound_texts(message_id, text, sonar)?;
+        let part_count = pieces.len();
+        self.locked_dm_encoding
+            .insert((peer, message_id.to_string()), sonar);
+        for (_id, plain) in pieces {
             self.encrypt_and_queue(peer, &plain, now_ms, None)?;
         }
+        self.pending_tx.push(Action::DmEncoded {
+            peer_id_hex: hex::encode(peer),
+            message_id: message_id.to_string(),
+            part_count,
+        });
         Ok(())
     }
 

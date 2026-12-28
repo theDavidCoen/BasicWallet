@@ -830,7 +830,7 @@ class BitchatMeshRadio(
           }
         }
         "announceHint" -> announceNow()
-        "dm", "receipt", "file", "session", "handshakeDrop", "transfer" -> {
+        "dm", "dmEncoded", "receipt", "file", "session", "handshakeDrop", "transfer" -> {
           if (a.optString("type") == "session") {
             Log.d("BitchatMesh", "noise session up=${a.optBoolean("up")}")
           } else if (a.optString("type") == "handshakeDrop") {

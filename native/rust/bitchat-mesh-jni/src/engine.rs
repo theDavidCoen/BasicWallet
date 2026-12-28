@@ -171,6 +171,11 @@ pub enum Action {
         status: String,
         message_id: String,
     },
+    DmEncoded {
+        peer_id_hex: String,
+        message_id: String,
+        part_count: usize,
+    },
 }
 
 #[derive(Clone)]
@@ -258,6 +263,7 @@ pub struct Engine {
     pub(crate) plaintext_consent: HashSet<[u8; 8]>,
     pub(crate) now_hint_ms: u64,
     pub(crate) queued_private_text: Vec<QueuedPrivateText>,
+    pub(crate) locked_dm_encoding: HashMap<([u8; 8], String), bool>,
 }
 
 #[derive(Clone)]
@@ -265,6 +271,7 @@ pub(crate) struct QueuedPrivateText {
     pub(crate) peer: [u8; 8],
     pub(crate) message_id: String,
     pub(crate) text: String,
+    pub(crate) expected_part_count: Option<usize>,
 }
 
 impl Engine {
@@ -300,6 +307,7 @@ impl Engine {
             plaintext_consent: HashSet::new(),
             now_hint_ms: 0,
             queued_private_text: Vec::new(),
+            locked_dm_encoding: HashMap::new(),
         })
     }
 

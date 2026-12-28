@@ -494,6 +494,7 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   private fun emitNativeAction(action: JSONObject) {
     when (action.optString("type")) {
       "dm" -> emit("BasicBitchatMesh_onDm", jsonToMap(action))
+      "dmEncoded" -> emit("BasicBitchatMesh_onDmEncoded", jsonToMap(action))
       "receipt" -> emit("BasicBitchatMesh_onReceipt", jsonToMap(action))
       "file" -> emit("BasicBitchatMesh_onFile", jsonToMap(action))
       "transfer" -> emit("BasicBitchatMesh_onTransfer", jsonToMap(action))
@@ -531,12 +532,26 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun sendPrivateText(peerIdHex: String, messageId: String, text: String, promise: Promise) {
+  fun sendPrivateText(
+    peerIdHex: String,
+    messageId: String,
+    text: String,
+    expectedPartCount: Int,
+    promise: Promise,
+  ) {
     executor.execute {
       try {
-        val obj = parseOrReject(BitchatMeshNative.nativeSendPrivateText(peerIdHex, messageId, text), promise)
-          ?: return@execute
+        val obj = parseOrReject(
+          BitchatMeshNative.nativeSendPrivateText(peerIdHex, messageId, text, expectedPartCount),
+          promise,
+        ) ?: return@execute
         txReturnedFrames(obj)
+        val actions = obj.optJSONArray("actions")
+        if (actions != null) {
+          for (i in 0 until actions.length()) {
+            emitNativeAction(actions.getJSONObject(i))
+          }
+        }
         val map = Arguments.createMap()
         map.putString("status", if (obj.optString("status") == "sent") "sent" else "pending")
         promise.resolve(map)

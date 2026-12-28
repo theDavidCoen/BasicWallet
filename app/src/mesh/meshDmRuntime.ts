@@ -363,7 +363,16 @@ export async function flushPendingMeshDm(livePeerIds: readonly string[]): Promis
       });
     }
     try {
-      const result = await mod.sendPrivateText(row.peer_id_hex, row.wire_id, row.body ?? "");
+      const expectedPartCount =
+        row.status === "sent" && row.split_part_count && row.split_part_count > 0
+          ? row.split_part_count
+          : 0;
+      const result = await mod.sendPrivateText(
+        row.peer_id_hex,
+        row.wire_id,
+        row.body ?? "",
+        expectedPartCount,
+      );
       await updateMeshDmMessage(row.id, { status: result.status === "sent" ? "sent" : "pending" });
     } catch {
       await updateMeshDmMessage(row.id, { status: "pending" });
@@ -389,6 +398,30 @@ export function startMeshDmRuntime(): void {
     timestampMs?: number;
   }) => {
     void handleInboundDm(ev);
+  });
+  emitter.addListener("BasicBitchatMesh_onDmEncoded", (ev: {
+    peerIdHex?: string;
+    messageId?: string;
+    partCount?: number;
+  }) => {
+    const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
+    const messageId = ev.messageId ?? "";
+    const partCount = typeof ev.partCount === "number" ? ev.partCount : 0;
+    if (!meshPeerIdOk(peer) || !meshMessageIdOk(messageId) || partCount < 1) return;
+    void (async () => {
+      try {
+        const rows = await listMeshDmMessages(peer);
+        const row = rows.find((item) => item.wire_id === messageId && item.direction === "out");
+        if (!row) return;
+        await updateMeshDmMessage(row.id, {
+          split_part_count: partCount,
+          status: row.status === "pending" ? "sent" : row.status,
+        });
+        notify();
+      } catch {
+        /* encoding lock is best effort after native send */
+      }
+    })();
   });
   emitter.addListener("BasicBitchatMesh_onFile", (ev: {
     peerIdHex?: string;

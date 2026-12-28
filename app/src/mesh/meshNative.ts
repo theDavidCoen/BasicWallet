@@ -28,6 +28,7 @@ type NativeMesh = {
     peerIdHex: string,
     messageId: string,
     text: string,
+    expectedPartCount?: number,
   ) => Promise<{ status: "sent" | "pending" }>;
   sendDelivered?: (peerIdHex: string, messageId: string) => Promise<boolean>;
   sendRead?: (peerIdHex: string, messageId: string) => Promise<boolean>;

@@ -226,6 +226,16 @@ fn action_json(action: Action) -> Value {
             "status": status,
             "messageId": message_id,
         }),
+        Action::DmEncoded {
+            peer_id_hex,
+            message_id,
+            part_count,
+        } => json!({
+            "type": "dmEncoded",
+            "peerIdHex": peer_id_hex,
+            "messageId": message_id,
+            "partCount": part_count,
+        }),
     }
 }
 
@@ -712,13 +722,21 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSendPrivate
     peer_id_hex: JString,
     message_id: JString,
     text: JString,
+    expected_part_count: jint,
 ) -> jstring {
     let out = with_engine(|engine| {
         let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
         let id = jstring_to_rust(&mut env, message_id)?;
         let body = jstring_to_rust(&mut env, text)?;
-        let status = engine.send_private_text(peer, &id, &body, now_ms())?;
-        Ok(json!({"ok": true, "status": status, "framesB64": frames_from_engine(engine)}))
+        let expected = if expected_part_count > 0 {
+            Some(expected_part_count as usize)
+        } else {
+            None
+        };
+        let status = engine.send_private_text_with_count(peer, &id, &body, now_ms(), expected)?;
+        let frames = frames_from_engine(engine);
+        let actions: Vec<Value> = engine.take_pending_tx().into_iter().map(action_json).collect();
+        Ok(json!({"ok": true, "status": status, "framesB64": frames, "actions": actions}))
     });
     to_jstring(&mut env, out)
 }

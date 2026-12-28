@@ -129,14 +129,28 @@ export async function insertMeshDmMessage(row: MeshDmMessage): Promise<boolean> 
 
 export async function updateMeshDmMessage(
   id: string,
-  patch: Partial<Pick<MeshDmMessage, "kind" | "body" | "status" | "request_id" | "payment_id" | "amount_sats" | "asset" | "pay_to_json" | "rail">>,
+  patch: Partial<
+    Pick<
+      MeshDmMessage,
+      | "kind"
+      | "body"
+      | "status"
+      | "request_id"
+      | "payment_id"
+      | "amount_sats"
+      | "asset"
+      | "pay_to_json"
+      | "rail"
+      | "split_part_count"
+    >
+  >,
 ): Promise<void> {
   const db = await openMeshDatabase();
   const row = db.getFirstSync<MeshDmMessage>("SELECT * FROM mesh_dm_message WHERE id = ?", [id]);
   if (!row) return;
   db.runSync(
     `UPDATE mesh_dm_message SET kind = ?, body = ?, status = ?, request_id = ?, payment_id = ?,
-      amount_sats = ?, asset = ?, pay_to_json = ?, rail = ? WHERE id = ?`,
+      amount_sats = ?, asset = ?, pay_to_json = ?, rail = ?, split_part_count = ? WHERE id = ?`,
     [
       patch.kind ?? row.kind,
       patch.body === undefined ? row.body : patch.body,
@@ -147,6 +161,11 @@ export async function updateMeshDmMessage(
       patch.asset === undefined ? row.asset : patch.asset,
       patch.pay_to_json === undefined ? row.pay_to_json : patch.pay_to_json,
       patch.rail === undefined ? row.rail : patch.rail,
+      patch.split_part_count && patch.split_part_count > 0
+        ? patch.split_part_count
+        : row.split_part_count && row.split_part_count > 0
+          ? row.split_part_count
+          : 1,
       id,
     ],
   );
