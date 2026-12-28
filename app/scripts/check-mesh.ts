@@ -26,6 +26,7 @@ import {
 } from "../src/mesh/meshDbKeyFence";
 import {
   MESH_DISABLED_OVERRIDE_SLOT,
+  meshDisablePersistOutcome,
   meshDisabledLatchAfterDisable,
   meshDisabledOverridePresent,
   meshRadioMayStart,
@@ -1047,7 +1048,45 @@ async function main() {
   );
   assert(
     "disable stops the radio before persisting the mesh setting",
-    setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await writeMeshEnabled(false)"),
+    setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await writeMeshEnabled(false)") &&
+      setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await persistMeshDisabledOverride()"),
+  );
+  assert(
+    "disable persists the SecureStore override and SQLite enabled=0 independently",
+    setEnabledFn.includes("overrideOk") &&
+      setEnabledFn.includes("sqliteOk") &&
+      setEnabledFn.indexOf("await persistMeshDisabledOverride()") < setEnabledFn.indexOf("await writeMeshEnabled(false)") &&
+      setEnabledFn.indexOf("await persistMeshDisabledOverride()") <
+        setEnabledFn.indexOf("} catch {\n      overrideOk = false;") &&
+      setEnabledFn.indexOf("} catch {\n      overrideOk = false;") <
+        setEnabledFn.indexOf("await writeMeshEnabled(false)"),
+  );
+  const overrideThrow = meshDisablePersistOutcome({ overrideOk: false, sqliteOk: true });
+  assert(
+    "persistMeshDisabledOverride throw still stops the radio, writes enabled=0, keeps the latch, and throws",
+    setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await persistMeshDisabledOverride()") &&
+      setEnabledFn.includes("disabledLatch = true") &&
+      setEnabledFn.includes("disabledLatch = outcome.latch") &&
+      setEnabledFn.includes('throw new Error("Could not save the mesh setting.")') &&
+      overrideThrow.coldStartOff &&
+      overrideThrow.latch &&
+      overrideThrow.throwError &&
+      overrideThrow.clearOverride,
+  );
+  const sqliteThrow = meshDisablePersistOutcome({ overrideOk: true, sqliteOk: false });
+  assert(
+    "writeMeshEnabled(false) throw still stops the radio and keeps the durable override so cold start stays off",
+    setEnabledFn.indexOf("await stopMeshRuntime()") < setEnabledFn.indexOf("await writeMeshEnabled(false)") &&
+      sqliteThrow.coldStartOff &&
+      sqliteThrow.latch &&
+      sqliteThrow.throwError &&
+      !sqliteThrow.clearOverride &&
+      !meshRadioMayStart({ disabledLatch: false, storedEnabled: true, overridePresent: true }),
+  );
+  assert(
+    "successful disable persist clears the temporary override",
+    meshDisablePersistOutcome({ overrideOk: true, sqliteOk: true }).clearOverride &&
+      !meshDisablePersistOutcome({ overrideOk: true, sqliteOk: true }).latch,
   );
   const meshStoreSrc = read("app/src/mesh/meshStore.ts");
   const insertFn = meshStoreSrc.slice(
@@ -1064,7 +1103,7 @@ async function main() {
     "disabled latch keeps the radio off after a failed disable persist",
     runtime.includes("disabledLatch") &&
       runtime.includes("meshRadioMayStart") &&
-      runtime.includes("meshDisabledLatchAfterDisable(false)"),
+      runtime.includes("meshDisablePersistOutcome"),
   );
   assert("disabled latch blocks start while stored enabled is still true", !meshRadioMayStart({ disabledLatch: true, storedEnabled: true }));
   assert("failed disable persist keeps the latch", meshDisabledLatchAfterDisable(false) === true);

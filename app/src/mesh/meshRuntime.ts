@@ -8,7 +8,7 @@ import { readNostrProfile, readPublicIdentity } from "../nostr/identityStore";
 import { ensureBlePermissions } from "../pair/pairBleTransport";
 import { subscribeAppUnlocked } from "../security/appLockEvents";
 import { keepMeshMessagesAfterInboundPersistFailure } from "./meshChatFailClosed";
-import { meshDisabledLatchAfterDisable, meshRadioMayStart } from "./meshDisabledLatch";
+import { meshDisablePersistOutcome, meshRadioMayStart } from "./meshDisabledLatch";
 import {
   clearMeshDisabledOverride,
   persistMeshDisabledOverride,
@@ -589,14 +589,33 @@ export async function setMeshEnabled(next: boolean): Promise<void> {
     enabled = false;
     disabledLatch = true;
     setMeshEnabledFlag(false);
-    await persistMeshDisabledOverride();
     await stopMeshRuntime();
+    let overrideOk = false;
+    let sqliteOk = false;
+    try {
+      await persistMeshDisabledOverride();
+      overrideOk = true;
+    } catch {
+      overrideOk = false;
+    }
     try {
       await writeMeshEnabled(false);
-      await clearMeshDisabledOverride();
-      disabledLatch = meshDisabledLatchAfterDisable(true);
+      sqliteOk = true;
     } catch {
-      disabledLatch = meshDisabledLatchAfterDisable(false);
+      sqliteOk = false;
+    }
+    const outcome = meshDisablePersistOutcome({ overrideOk, sqliteOk });
+    if (outcome.clearOverride) {
+      try {
+        await clearMeshDisabledOverride();
+      } catch {
+        disabledLatch = true;
+        console.warn("[basic] mesh disable persist failed");
+        throw new Error("Could not save the mesh setting.");
+      }
+    }
+    disabledLatch = outcome.latch;
+    if (outcome.throwError) {
       console.warn("[basic] mesh disable persist failed");
       throw new Error("Could not save the mesh setting.");
     }

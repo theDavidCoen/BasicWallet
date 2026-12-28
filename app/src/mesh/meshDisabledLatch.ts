@@ -24,3 +24,21 @@ export function meshRadioMayStart(opts: {
 export function meshDisabledLatchAfterDisable(persistOk: boolean): boolean {
   return !persistOk;
 }
+
+export function meshDisablePersistOutcome(opts: {
+  overrideOk: boolean;
+  sqliteOk: boolean;
+}): {
+  clearOverride: boolean;
+  latch: boolean;
+  throwError: boolean;
+  coldStartOff: boolean;
+} {
+  const persistOk = opts.overrideOk && opts.sqliteOk;
+  return {
+    clearOverride: opts.sqliteOk,
+    latch: !persistOk,
+    throwError: !persistOk,
+    coldStartOff: opts.overrideOk || opts.sqliteOk,
+  };
+}
