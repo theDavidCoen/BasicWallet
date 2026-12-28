@@ -34,7 +34,11 @@ import {
 } from "../chat/chatBlock";
 import { deleteChatContentLocal } from "../chat/chatDelete";
 import { chatTransportBadge } from "../chat/chatTransportBadge";
-import { filterUnifiedChats, sortUnifiedChats } from "../chat/unifiedChatsList";
+import {
+  filterUnifiedChats,
+  sortUnifiedChats,
+  visibleMeshInboxRows,
+} from "../chat/unifiedChatsList";
 import { pulseConfirmSuccess, pulseLongPressSurface } from "../ui/haptics";
 import { listBlockedMeshPeers, listTofuPins } from "../mesh/meshStore";
 import { meshDmPreviewText } from "../mesh/meshDmPreview";
@@ -653,7 +657,11 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
           row,
         }))
       : [];
-  const meshUnified: UnifiedHubRow[] = meshInbox.map((row) => ({
+  const meshUnified: UnifiedHubRow[] = visibleMeshInboxRows(
+    meshInbox,
+    blockedMeshIds,
+    blockedLoad,
+  ).map((row) => ({
     id: `mesh:${row.peer_id_hex}`,
     transport: "mesh" as const,
     activityAt: row.timestamp_ms,

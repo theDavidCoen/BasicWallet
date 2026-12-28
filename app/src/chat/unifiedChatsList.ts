@@ -20,3 +20,12 @@ export function filterUnifiedChats<T extends { transport: UnifiedChatTransport }
   if (filter === "mesh") return rows.filter((row) => row.transport === "mesh");
   return [...rows];
 }
+
+export function visibleMeshInboxRows<T extends { peer_id_hex: string }>(
+  rows: readonly T[],
+  blockedIds: ReadonlySet<string>,
+  loadState: "loading" | "ready" | "error",
+): T[] {
+  if (loadState !== "ready") return [];
+  return rows.filter((row) => !blockedIds.has(row.peer_id_hex.trim().toLowerCase()));
+}

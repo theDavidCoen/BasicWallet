@@ -2001,7 +2001,10 @@ async function main() {
       payHub.includes("meshDmPreviewText") &&
       payHub.includes("meshPeerLabel") &&
       payHub.includes("sortUnifiedChats") &&
-      payHub.includes("filterUnifiedChats"),
+      payHub.includes("filterUnifiedChats") &&
+      payHub.includes("visibleMeshInboxRows") &&
+      payHub.includes("blockedMeshIds") &&
+      payHub.includes("blockedLoad"),
   );
   assert(
     "mesh DM inbox preview helper keeps short text and hides pay JSON",
@@ -2932,6 +2935,32 @@ async function main() {
         "mesh",
       ).length === 0,
     );
+    assert(
+      "visibleMeshInboxRows helper exists",
+      typeof unified.visibleMeshInboxRows === "function",
+    );
+    if (typeof unified.visibleMeshInboxRows === "function") {
+      const inbox = [
+        { peer_id_hex: "AABBCCDD", preview: "blocked" },
+        { peer_id_hex: "11223344", preview: "open" },
+      ];
+      const blocked = new Set(["aabbccdd"]);
+      assert(
+        "blocked mesh peer IDs are hidden from the unified inbox when block load is ready",
+        unified
+          .visibleMeshInboxRows(inbox, blocked, "ready")
+          .map((row: { peer_id_hex: string }) => row.peer_id_hex)
+          .join(",") === "11223344",
+      );
+      assert(
+        "mesh inbox fails closed while blocked peers are loading",
+        unified.visibleMeshInboxRows(inbox, blocked, "loading").length === 0,
+      );
+      assert(
+        "mesh inbox fails closed when blocked-peer load errors",
+        unified.visibleMeshInboxRows(inbox, blocked, "error").length === 0,
+      );
+    }
   }
 
   if (failed > 0) {
