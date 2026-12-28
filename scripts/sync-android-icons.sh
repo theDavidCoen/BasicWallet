@@ -58,7 +58,7 @@ sync_notif() {
   local dens="$1" px="$2"
   local dir="$RES/drawable-$dens"
   mkdir -p "$dir"
-  magick "$NOTIF" -resize "${px}x${px}" "$dir/notification_icon.png"
+  magick "$NOTIF" -resize "${px}x${px}" "PNG32:$dir/notification_icon.png"
 }
 
 sync_notif mdpi 24
