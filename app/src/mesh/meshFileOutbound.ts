@@ -224,21 +224,17 @@ async function prepareOutboundMedia(
 ): Promise<{ ok: true; media: MeshFileMedia; compressed: boolean } | { ok: false; reason: string; terminal: boolean }> {
   const media = await ports.readMedia(peer, wireId);
   if (!media) return { ok: false, reason: "MISSING_MEDIA", terminal: true };
-  if (!basicPeer && isPdfOrText(media.mime) && media.size > 1_048_576) {
+  if (!basicPeer && !isImage(media.mime) && media.size > 1_048_576) {
     return { ok: false, reason: "FILE_CAP", terminal: true };
   }
   if (basicPeer) return { ok: true, media, compressed: false };
   let current = media;
   let compressed = false;
-  const plan = await ports.plan({
-    peerIdHex: peer,
-    messageId: wireId,
-    fileName: current.file_name,
-    mime: current.mime,
-    contentLen: current.size,
-    basicPeer: false,
-  });
-  if (plan.fragments <= 248) return { ok: true, media: current, compressed: false };
+  const plan = await planOutbound(ports, peer, wireId, current);
+  if (!plan.ok) return plan;
+  if (plan.fragments <= 248 && current.size <= 1_048_576) {
+    return { ok: true, media: current, compressed: false };
+  }
   if (!isImage(current.mime)) return { ok: false, reason: "FRAGMENT_BUDGET", terminal: true };
   try {
     const out = await ports.compress(current.path, Math.max(1, plan.maxContentBytes));
@@ -264,16 +260,66 @@ async function prepareOutboundMedia(
   } catch {
     return { ok: false, reason: "COMPRESS", terminal: false };
   }
-  const again = await ports.plan({
-    peerIdHex: peer,
-    messageId: wireId,
-    fileName: current.file_name,
-    mime: "image/jpeg",
-    contentLen: current.size,
-    basicPeer: false,
-  });
-  if (again.fragments > 248) return { ok: false, reason: "FRAGMENT_BUDGET", terminal: true };
+  const again = await planOutbound(ports, peer, wireId, current);
+  if (!again.ok) return again;
+  if (again.fragments > 248 || current.size > 1_048_576) {
+    return { ok: false, reason: "FRAGMENT_BUDGET", terminal: true };
+  }
   return { ok: true, media: current, compressed };
+}
+
+function planFailCode(error: unknown): string {
+  if (error && typeof error === "object" && "code" in error) {
+    return String((error as { code?: unknown }).code ?? "");
+  }
+  return "";
+}
+
+async function planOutbound(
+  ports: MeshFileOutboundPorts,
+  peer: string,
+  wireId: string,
+  media: MeshFileMedia,
+): Promise<
+  | { ok: true; fragments: number; maxContentBytes: number }
+  | { ok: false; reason: string; terminal: boolean }
+> {
+  const image = isImage(media.mime);
+  if (image && media.size > 1_048_576) {
+    try {
+      const budget = await ports.plan({
+        peerIdHex: peer,
+        messageId: wireId,
+        fileName: media.file_name,
+        mime: media.mime,
+        contentLen: 1_048_576,
+        basicPeer: false,
+      });
+      return { ok: true, fragments: Math.max(budget.fragments, 249), maxContentBytes: budget.maxContentBytes };
+    } catch (error) {
+      if (planFailCode(error) === "FILE_CAP") {
+        return { ok: true, fragments: 249, maxContentBytes: 1_048_576 };
+      }
+      throw error;
+    }
+  }
+  try {
+    const plan = await ports.plan({
+      peerIdHex: peer,
+      messageId: wireId,
+      fileName: media.file_name,
+      mime: media.mime,
+      contentLen: media.size,
+      basicPeer: false,
+    });
+    return { ok: true, fragments: plan.fragments, maxContentBytes: plan.maxContentBytes };
+  } catch (error) {
+    const code = planFailCode(error);
+    if (code === "FILE_CAP" || media.size > 1_048_576) {
+      return { ok: false, reason: "FILE_CAP", terminal: true };
+    }
+    throw error;
+  }
 }
 
 async function persistAwaiting(

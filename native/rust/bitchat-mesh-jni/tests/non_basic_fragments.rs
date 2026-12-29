@@ -156,6 +156,24 @@ fn file_over_one_mib_still_file_cap() {
 }
 
 #[test]
+fn plan_image_over_one_mib_is_file_cap() {
+    let (mut a, mut b) = pair();
+    establish_session(&mut a, &mut b, NOW);
+    let err = a
+        .plan_noise_file_fragments(
+            peer_id_of(&b),
+            "gallery.jpg",
+            "image/jpeg",
+            2_000_000,
+            "file-2m",
+            false,
+            NOW,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "FILE_CAP");
+}
+
+#[test]
 fn mtu_185_lowers_budget_versus_512() {
     let (mut a, mut b) = pair();
     establish_session(&mut a, &mut b, NOW);

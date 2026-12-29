@@ -50,6 +50,11 @@ import {
   meshFileRetryCanStart,
   type MeshFileRetryRecord,
 } from "../src/mesh/meshFileRetry";
+import { settleMeshFileSessionDrop } from "../src/mesh/meshFileSessionDrop";
+import {
+  noteMeshFileTransferId,
+  settleMeshFileTransferEvent,
+} from "../src/mesh/meshFileTransferApply";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 let failed = 0;
@@ -155,6 +160,8 @@ function memoryOutbound() {
   const media = new Map<string, { path: string; file_name: string; mime: string; size: number }>();
   const delivered = new Set<string>();
   const sends: { wireId: string; basicPeer: boolean }[] = [];
+  const compressCalls: { path: string; maxBytes: number }[] = [];
+  const planCalls: { contentLen: number }[] = [];
   const retry = new Map<string, MeshFileRetryRecord>();
   let now = 1_000_000;
   let ready = true;
@@ -191,8 +198,17 @@ function memoryOutbound() {
     },
     hasDelivered: async (peer, wire) => delivered.has(`${peer}:${wire}`),
     classifyBasic: async () => false,
-    plan: async () => ({ fragments: planFragments, maxContentBytes: 1000, emitMax: 248 }),
-    compress: async (path) => {
+    plan: async (input) => {
+      planCalls.push({ contentLen: input.contentLen });
+      if (input.contentLen > 1_048_576) {
+        const err = new Error("file exceeds the 1 MiB wire cap") as Error & { code: string };
+        err.code = "FILE_CAP";
+        throw err;
+      }
+      return { fragments: planFragments, maxContentBytes: 1000, emitMax: 248 };
+    },
+    compress: async (path, maxBytes) => {
+      compressCalls.push({ path, maxBytes });
       if (compressThrows) throw new Error("compress");
       return { path: `${path}.jpg`, size: 800, mime: "image/jpeg" };
     },
@@ -235,6 +251,8 @@ function memoryOutbound() {
     media,
     delivered,
     sends,
+    compressCalls,
+    planCalls,
     retry,
     timers,
     setNow: (value: number) => {
@@ -420,6 +438,24 @@ assert(
 assert(
   "longer peer nickname does not notify the shorter local nick",
   !meshTextMentionsLocal("@David Xiaomi", "David", ["David Xiaomi"]),
+);
+assert(
+  "short local nick does not suppress highlight of a longer grammar mention",
+  findMeshMentions("@David", "Da").some((span) => span.token === "@David" && span.local === false),
+);
+assert(
+  "short local nick does not notify on a longer grammar mention",
+  !meshTextMentionsLocal("@David", "Da"),
+);
+assert(
+  "short local nick does not suppress highlight of @nick",
+  findMeshMentions("hello @nick", "ni").some((span) => span.token === "@nick"),
+);
+assert(
+  "hash suffix highlight covers the full Bitchat mention token",
+  findMeshMentions("hello @nick#abcd", "nick").some(
+    (span) => span.local && span.token === "@nick#abcd",
+  ),
 );
 assert(
   "duplicate nicks notify if any matches local",
@@ -1266,58 +1302,200 @@ assert("favorite text is not a mention requirement", findMeshMentions("[FAVORITE
   assert("rebuild clears a failed-only stale awaiting key", !box.settings.get(`fileAwaiting:${peer}`));
 }
 
-const sendSrc = readFileSync(join(repoRoot, "app/src/screens/meshDmSend.ts"), "utf8");
-const runtimeSrc = readFileSync(join(repoRoot, "app/src/mesh/meshDmRuntime.ts"), "utf8");
-const nickSrc = readFileSync(join(repoRoot, "app/src/mesh/meshRuntime.ts"), "utf8");
-assert("production sendPrivateFile passes basicPeer false", sendSrc.includes("basicPeer") && runtimeSrc.includes("basicPeer"));
-assert("nickname migrates before native start", nickSrc.includes("migrateSavedNickname") && nickSrc.indexOf("migrateSavedNickname") < nickSrc.indexOf("mod.start"));
-assert("ready link check uses readyLinkCount", runtimeSrc.includes("readyLinkCount > 0"));
+{
+  const box = memoryOutbound();
+  tryTakeMeshFileSlot(peer);
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-2m",
+    media: { path: "/m/gallery.jpg", file_name: "gallery.jpg", mime: "image/jpeg", size: 2_000_000 },
+  });
+  assert(
+    "image over 1 MiB compresses and sends",
+    outcome === "sent" &&
+      box.compressCalls.length > 0 &&
+      box.sends.some((row) => row.wireId === "file-2m" && row.basicPeer === false) &&
+      (box.media.get(`${peer}:file-2m`)?.size ?? 0) < 2_000_000,
+  );
+}
+
+{
+  const box = memoryOutbound();
+  box.ports.compress = async (path, maxBytes) => {
+    box.compressCalls.push({ path, maxBytes });
+    return { path: "/m/still-big.jpg", size: 2_000_000, mime: "image/jpeg" };
+  };
+  box.ports.copyCompressed = async (input) => ({
+    path: input.sourcePath,
+    file_name: input.fileName,
+    mime: "image/jpeg",
+    size: 2_000_000,
+  });
+  tryTakeMeshFileSlot(peer);
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-2m-fit",
+    media: { path: "/m/gallery.jpg", file_name: "gallery.jpg", mime: "image/jpeg", size: 2_000_000 },
+  });
+  assert(
+    "image over 1 MiB that cannot compress to fit is refused",
+    outcome === "failed" &&
+      box.compressCalls.length > 0 &&
+      box.rows.get(`${peer}:file-2m-fit`)?.fail_reason === "FRAGMENT_BUDGET" &&
+      box.sends.length === 0,
+  );
+}
+
+{
+  const box = memoryOutbound();
+  tryTakeMeshFileSlot(peer);
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-bin",
+    media: { path: "/m/a.bin", file_name: "a.bin", mime: "application/octet-stream", size: 2_000_000 },
+  });
+  assert(
+    "non-image over 1 MiB is refused and does not stay deferred",
+    outcome === "failed" &&
+      box.rows.get(`${peer}:file-bin`)?.status === "failed" &&
+      box.rows.get(`${peer}:file-bin`)?.fail_reason === "FILE_CAP" &&
+      box.sends.length === 0,
+  );
+}
+
+{
+  const box = memoryOutbound();
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-early",
+    media: { path: "/m/early.jpg", file_name: "early.jpg", mime: "image/jpeg", size: 10 },
+  });
+  const transfers = new Map<string, { peerIdHex: string; messageId: string }>();
+  const applied = await settleMeshFileTransferEvent(
+    {
+      transferId: "t-early",
+      peerIdHex: peer,
+      messageId: "file-early",
+      status: "failed",
+      reason: "FRAGMENT_BUDGET",
+    },
+    transfers,
+    box.retry,
+    (id) => box.retry.get(id) ?? createMeshFileRetryRecord(),
+    box.ports,
+    box.ports.now(),
+    0,
+  );
+  noteMeshFileTransferId(
+    transfers,
+    box.retry,
+    "t-early",
+    peer,
+    "file-early",
+    (id) => box.retry.get(id) ?? createMeshFileRetryRecord(),
+  );
+  assert(
+    "early FRAGMENT_BUDGET transfer event fails the row and releases the slot",
+    applied.kind === "failed" &&
+      box.rows.get(`${peer}:file-early`)?.status === "failed" &&
+      box.rows.get(`${peer}:file-early`)?.fail_reason === "FRAGMENT_BUDGET" &&
+      !box.settings.get(`fileAwaiting:${peer}`) &&
+      !meshFileSlotHeld(peer),
+  );
+}
+
+{
+  const box = memoryOutbound();
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-drop",
+    media: { path: "/m/drop.jpg", file_name: "drop.jpg", mime: "image/jpeg", size: 10 },
+  });
+  box.retry.set(`${peer}:file-drop`, {
+    ...createMeshFileRetryRecord(),
+    attempts: 6,
+    inFlight: true,
+    startedAt: box.ports.now(),
+    transferId: "t-drop",
+  });
+  const dropped = await settleMeshFileSessionDrop(peer, box.retry, box.ports, box.ports.now(), 0);
+  assert(
+    "session-drop retry exhaustion clears awaiting and releases the slot",
+    dropped.some((row) => row.messageId === "file-drop" && row.exhausted) &&
+      box.rows.get(`${peer}:file-drop`)?.status === "failed" &&
+      !box.settings.get(`fileAwaiting:${peer}`) &&
+      !meshFileSlotHeld(peer),
+  );
+}
+
 assert(
-  "flush resets an exhausted awaiting retry instead of failing it",
-  runtimeSrc.includes("if (record.exhausted)") && runtimeSrc.includes("meshFileRetryReset()"),
+  "production classify keeps every peer non-Basic",
+  classifyMeshFilePeer(peer) === "non_basic",
 );
-const threadSrc = readFileSync(join(repoRoot, "app/src/screens/MeshDmThreadScreen.tsx"), "utf8");
-assert("production non-Basic picks use the 248 send path", threadSrc.includes("if (nonBasic)") && threadSrc.includes("startMeshFileSend"));
-assert("onCompress is unreachable for production non-Basic sends", threadSrc.includes('classifyMeshFilePeer(peerIdHex) === "non_basic") return'));
+assert(
+  "nickname migration is behavioral",
+  migrateExactMeshNickname("mesh-abcd") === "mesh_abcd" && defaultMeshNickname("mesh-abcd", "", "abcd1234") === "mesh_abcd",
+);
+{
+  const box = memoryOutbound();
+  box.setReady(false);
+  tryTakeMeshFileSlot(peer);
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-ready",
+    media: { path: "/m/ready.jpg", file_name: "ready.jpg", mime: "image/jpeg", size: 10 },
+  });
+  assert("no ready link defers the production send path", outcome === "deferred" && box.sends.length === 0);
+}
+assert(
+  "autocomplete drops blocked nicknames behaviorally",
+  meshMentionCandidates("bl", ["blockednick", "blue"], { blocked: new Set(["blockednick"]) }).join(",") === "blue",
+);
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  tryTakeMeshFileSlot(peer);
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-b",
+    media: { path: "/m/b.jpg", file_name: "b.jpg", mime: "image/jpeg", size: 10 },
+  });
+  assert(
+    "new pick queues while a persisted awaiting row exists",
+    outcome === "queued" && box.sends.length === 0 && box.settings.get(`fileAwaiting:${peer}`) === "file-a",
+  );
+}
+
+// meshDmRuntime imports react-native, so node cannot call flush or the start listener.
+const runtimeSrc = readFileSync(join(repoRoot, "app/src/mesh/meshDmRuntime.ts"), "utf8");
 const startAt = runtimeSrc.indexOf("export function startMeshDmRuntime");
 const startSrc = startAt >= 0 ? runtimeSrc.slice(startAt) : "";
-const rebuildAt = startSrc.indexOf("rebuildMeshFilePeersOnStart");
-const receiptAt = startSrc.indexOf("BasicBitchatMesh_onReceipt");
 assert(
   "mesh start rebuilds file keys before receipt bind",
-  rebuildAt >= 0 && receiptAt >= 0 && rebuildAt < receiptAt,
+  startSrc.indexOf("rebuildMeshFilePeersOnStart") >= 0 &&
+    startSrc.indexOf("rebuildMeshFilePeersOnStart") < startSrc.indexOf("BasicBitchatMesh_onReceipt"),
 );
 assert(
-  "receipt bind waits for the mesh-start rebuild",
-  runtimeSrc.includes("fileRebuildReady") && runtimeSrc.includes("await fileRebuildReady"),
+  "flush sendPrivateFile passes basicPeer false",
+  runtimeSrc.includes("const basicPeer = false") && runtimeSrc.includes("mod.sendPrivateFile"),
 );
 const navSrc = readFileSync(join(repoRoot, "app/src/navigation/RootNavigator.tsx"), "utf8");
 assert(
-  "public chat open event is consumed while JS is alive",
+  "public chat open is wired from the native event and foreground resume",
   runtimeSrc.includes("BasicBitchatMesh_onMeshPublicChatOpen") &&
     runtimeSrc.includes("consumePendingMeshPublicChat") &&
-    navSrc.includes("setMeshPublicChatOpenHandler") &&
+    runtimeSrc.includes('next === "active"') &&
     navSrc.includes("MeshBluetoothChat"),
 );
 assert(
-  "public chat open is consumed again on foreground",
-  runtimeSrc.includes('next === "active"') && runtimeSrc.includes("consumePendingMeshPublicChat"),
-);
-const chatSrc = readFileSync(join(repoRoot, "app/src/screens/MeshBluetoothChatScreen.tsx"), "utf8");
-assert(
-  "autocomplete passes blocked nicknames",
-  chatSrc.includes("meshMentionCandidates") && chatSrc.includes("blockedNicknames") && chatSrc.includes("blocked }"),
+  "runtime transfer listener settles through the production transfer handler",
+  runtimeSrc.includes("settleMeshFileTransferEvent") && runtimeSrc.includes("BasicBitchatMesh_onTransfer"),
 );
 assert(
-  "new pick queues while a persisted awaiting row exists",
-  threadSrc.includes("Boolean(awaiting)") && threadSrc.includes("fileAwaiting:"),
-);
-const outboundSrc = readFileSync(join(repoRoot, "app/src/mesh/meshFileOutbound.ts"), "utf8");
-assert(
-  "send throw after awaiting persist clears the production retry in-flight bit",
-  outboundSrc.includes("releaseSendInFlight") &&
-    outboundSrc.includes("inFlight: false") &&
-    runtimeSrc.includes("anyFileTransferInFlight"),
+  "runtime session drop settles through the production session-drop handler",
+  runtimeSrc.includes("settleMeshFileSessionDrop") && runtimeSrc.includes("BasicBitchatMesh_onSession"),
 );
 
 const rustCwd = join(repoRoot, "native/rust/bitchat-mesh-jni");

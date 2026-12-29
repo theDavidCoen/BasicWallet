@@ -117,9 +117,24 @@ export function findMeshMentions(
       break;
     }
     if (!longest) continue;
+    const suffix = /^#[a-fA-F0-9]{4}/.exec(text.slice(longest.end));
+    const end = suffix ? longest.end + suffix[0].length : longest.end;
+    if (isMentionWordChar(charAtCodeUnit(text, end))) {
+      const grammar = /^@([\p{L}0-9_]+(?:#[a-fA-F0-9]{4})?)/u.exec(text.slice(at));
+      const grammarBare = (grammar?.[1] ?? "").replace(/#[a-fA-F0-9]{4}$/, "");
+      const properPrefix =
+        grammarBare.length > longest.name.length &&
+        grammarBare.toLowerCase().startsWith(longest.name.toLowerCase());
+      const longerKnown = needles.some((name) => {
+        if (name.length <= longest.name.length) return false;
+        const needle = `@${name}`;
+        return new RegExp(`^${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "iu").test(text.slice(at));
+      });
+      if (!properPrefix || longerKnown) decidedAt.add(at);
+      continue;
+    }
     decidedAt.add(at);
-    if (isMentionWordChar(charAtCodeUnit(text, longest.end))) continue;
-    mark(at, longest.end, text.slice(at, longest.end), nicknameEquals(longest.name, localNickname));
+    mark(at, end, text.slice(at, end), nicknameEquals(longest.name, localNickname));
   }
 
   GRAMMAR.lastIndex = 0;

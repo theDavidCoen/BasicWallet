@@ -34,13 +34,17 @@ import {
   meshFileRetryCanStart,
   meshFileRetryDelayMs,
   meshFileRetryHoldExpired,
-  meshFileRetryNoteTransfer,
   meshFileRetryOnFailure,
   meshFileRetryReset,
   type MeshFileRetryRecord,
 } from "./meshFileRetry";
 import { applyInboundMeshDm, applyMeshDmReceipt, type MeshInboundStore } from "./meshDmInbound";
 import { meshFileFailReasonTerminal } from "./meshFileReceiptBind";
+import { settleMeshFileSessionDrop } from "./meshFileSessionDrop";
+import {
+  noteMeshFileTransferId,
+  settleMeshFileTransferEvent,
+} from "./meshFileTransferApply";
 import {
   holdMeshFileSlot,
   meshFileSlotHeld,
@@ -102,9 +106,7 @@ export function noteMeshFileTransfer(transferId: string, peerIdHex: string, mess
   const id = transferId.trim();
   const peer = peerIdHex.trim().toLowerCase();
   if (!id || !meshPeerIdOk(peer) || !meshMessageIdOk(messageId)) return;
-  fileTransfers.set(id, { peerIdHex: peer, messageId });
-  const rowId = `${peer}:${messageId}`;
-  fileRetry.set(rowId, meshFileRetryNoteTransfer(fileRetryRecord(rowId), id));
+  noteMeshFileTransferId(fileTransfers, fileRetry, id, peer, messageId, fileRetryRecord);
 }
 
 export function noteMeshFileSendFailed(peerIdHex: string, messageId: string): boolean {
@@ -118,24 +120,6 @@ export function noteMeshFileSendFailed(peerIdHex: string, messageId: string): bo
   fileRetry.set(rowId, result.record);
   applyMeshFileProgress(peer, messageId, { type: result.record.exhausted ? "failed" : "waiting" });
   return result.record.exhausted;
-}
-
-function acceptMeshFileTransferFailure(transferId: string): {
-  peerIdHex: string;
-  messageId: string;
-  exhausted: boolean;
-} | null {
-  const known = fileTransfers.get(transferId);
-  if (!known) return null;
-  const rowId = `${known.peerIdHex}:${known.messageId}`;
-  const result = meshFileRetryOnFailure(fileRetryRecord(rowId), transferId, Date.now(), Math.random());
-  if (!result.accepted) return null;
-  fileRetry.set(rowId, result.record);
-  applyMeshFileProgress(known.peerIdHex, known.messageId, {
-    type: result.record.exhausted ? "failed" : "waiting",
-  });
-  if (result.log) logMeshFileFail("transfer");
-  return { ...known, exhausted: result.record.exhausted };
 }
 
 export function meshDmFilePorts() {
@@ -766,22 +750,13 @@ export function startMeshDmRuntime(): void {
     if (ev.type === "handshakeDrop" || ev.up !== true) {
       sessionUp.set(peer, false);
       const now = Date.now();
-      for (const [rowId, record] of fileRetry) {
-        if (!rowId.startsWith(`${peer}:`) || !record.inFlight) continue;
-        const holdId = record.transferId ?? `hold:${rowId}:${record.startedAt}`;
-        const failed = meshFileRetryOnFailure(record, holdId, now, Math.random());
-        if (!failed.accepted) continue;
-        fileRetry.set(rowId, failed.record);
-        const splitAt = rowId.indexOf(":");
-        if (splitAt > 0) {
-          applyMeshFileProgress(rowId.slice(0, splitAt), rowId.slice(splitAt + 1), {
-            type: failed.record.exhausted ? "failed" : "waiting",
+      void settleMeshFileSessionDrop(peer, fileRetry, outboundPorts(), now, Math.random()).then((dropped) => {
+        for (const failed of dropped) {
+          applyMeshFileProgress(failed.peerIdHex, failed.messageId, {
+            type: failed.exhausted ? "failed" : "waiting",
           });
         }
-        void updateMeshDmMessage(rowId, { status: failed.record.exhausted ? "failed" : "pending" }).catch(
-          () => undefined,
-        );
-      }
+      });
     } else {
       sessionUp.set(peer, true);
       void flushPendingMeshDm([peer]);
@@ -813,51 +788,37 @@ export function startMeshDmRuntime(): void {
     messageId?: string;
     reason?: string;
   }) => {
-    if (ev.status === "failed") {
-      const transferId = ev.transferId?.trim() ?? "";
-      const known = transferId ? fileTransfers.get(transferId) : undefined;
-      const reason = ev.reason ?? "";
-      if (known && (reason === "FRAGMENT_BUDGET" || reason === "FILE_CAP")) {
-        const rowId = `${known.peerIdHex}:${known.messageId}`;
-        fileRetry.set(rowId, { ...meshFileRetryReset(), attempts: 6, exhausted: true, inFlight: false });
-        logMeshFileFail(reason === "FILE_CAP" ? "cap" : "fragment_budget");
-        void updateMeshDmMessage(rowId, { status: "failed", fail_reason: reason })
-          .catch(() => undefined)
-          .then(() => onMeshFileTerminalUnbound(outboundPorts(), known.peerIdHex, known.messageId))
-          .then(() => notify());
-        return;
-      }
-      const failed = transferId ? acceptMeshFileTransferFailure(transferId) : null;
-      if (!failed) return;
-      void updateMeshDmMessage(`${failed.peerIdHex}:${failed.messageId}`, {
-        status: failed.exhausted ? "failed" : "pending",
-      })
-        .catch(() => undefined)
-        .then(async () => {
-          if (failed.exhausted) {
-            await onMeshFileTerminalUnbound(outboundPorts(), failed.peerIdHex, failed.messageId);
+    void settleMeshFileTransferEvent(
+      ev,
+      fileTransfers,
+      fileRetry,
+      fileRetryRecord,
+      outboundPorts(),
+      Date.now(),
+      Math.random(),
+    )
+      .then(async (applied) => {
+        if (applied.kind === "failed") {
+          if (applied.reason === "FRAGMENT_BUDGET" || applied.reason === "FILE_CAP") {
+            logMeshFileFail(applied.reason === "FILE_CAP" ? "cap" : "fragment_budget");
           }
           notify();
-        });
-      return;
-    }
-    void (async () => {
-      if (ev.status === "NEED_PLAINTEXT_CONSENT" && ev.transferId) {
-        const { noteMeshPlaintextConsent } = await import("../screens/meshDmConsent");
-        noteMeshPlaintextConsent(ev.transferId, ev.peerIdHex ?? "", ev.messageId ?? "");
-      }
-      const known = ev.transferId ? fileTransfers.get(ev.transferId) : undefined;
-      const peerIdHex = (ev.peerIdHex ?? known?.peerIdHex ?? "").trim().toLowerCase();
-      const messageId = ev.messageId ?? known?.messageId ?? "";
-      if (messageId && peerIdHex && ev.status === "sent") {
-        try {
-          await updateMeshDmMessage(`${peerIdHex}:${messageId}`, { status: "sent" });
-        } catch {
-          /* row may use a different id */
+          return;
         }
-      }
-      notify();
-    })();
+        if (applied.kind === "consent") {
+          const { noteMeshPlaintextConsent } = await import("../screens/meshDmConsent");
+          noteMeshPlaintextConsent(applied.transferId, applied.peerIdHex, applied.messageId);
+        }
+        if (applied.kind === "sent") {
+          try {
+            await updateMeshDmMessage(`${applied.peerIdHex}:${applied.messageId}`, { status: "sent" });
+          } catch {
+            /* row may use a different id */
+          }
+        }
+        notify();
+      })
+      .catch(() => undefined);
   });
   AppState.addEventListener("change", (next) => {
     if (next === "active") {
