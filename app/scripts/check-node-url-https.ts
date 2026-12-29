@@ -138,21 +138,28 @@ async function main() {
     resolveHomeBackupFileUrl("https://alice:nextcloudapppw@nextcloud.example"),
   );
 
-  const HOME_USERINFO_SECRET = "nextcloudapppw";
-  const homeUserinfoSamples = [
-    "https://alice:nextcloudapppw@nextcloud.example",
-    "alice:nextcloudapppw@nextcloud.example",
-    "https://alice:nextcloudapppw @",
-    "not-a-url alice:nextcloudapppw@host",
+  const homeUserinfoSamples: { raw: string; secret: string }[] = [
+    { raw: "https://alice:nextcloudapppw@nextcloud.example", secret: "nextcloudapppw" },
+    { raw: "alice:nextcloudapppw@nextcloud.example", secret: "nextcloudapppw" },
+    { raw: "https://alice:nextcloudapppw @", secret: "nextcloudapppw" },
+    { raw: "not-a-url alice:nextcloudapppw@host", secret: "nextcloudapppw" },
+    { raw: "https://alice:nextcloudapppw%40nextcloud.example", secret: "nextcloudapppw" },
+    { raw: "https://alice:nextcloudapppw%2540nextcloud.example", secret: "nextcloudapppw" },
+    { raw: "https://alice:nextcloudapppw＠nextcloud.example", secret: "nextcloudapppw" },
+    { raw: "alice:nextcloudapppw＠nextcloud.example", secret: "nextcloudapppw" },
+    { raw: "https://alice:nextcloudapppw", secret: "nextcloudapppw" },
+    { raw: "alice:nextcloudapppw", secret: "nextcloudapppw" },
+    { raw: "https://:nextcloudapppw", secret: "nextcloudapppw" },
+    { raw: "https://alice:sec/nextcloudapppw@nextcloud.example", secret: "nextcloudapppw" },
   ];
   if (typeof homeUrlWithoutUserinfo !== "function" || typeof homeUrlLogLabel !== "function") {
     for (const sample of homeUserinfoSamples) {
       fail(
-        `homeUrlWithoutUserinfo hides password: ${sample}`,
+        `homeUrlWithoutUserinfo hides password: ${sample.raw}`,
         "helper absent, raw saved home URL would be shown",
       );
       fail(
-        `homeUrlLogLabel hides password: ${sample}`,
+        `homeUrlLogLabel hides password: ${sample.raw}`,
         "helper absent, raw saved home URL would be logged",
       );
     }
@@ -166,30 +173,53 @@ async function main() {
       needsUpdate = null;
     }
     for (const sample of homeUserinfoSamples) {
-      const shown = homeUrlWithoutUserinfo(sample);
-      const logged = homeUrlLogLabel(sample);
+      const shown = homeUrlWithoutUserinfo(sample.raw);
+      const logged = homeUrlLogLabel(sample.raw);
       assert(
-        `homeUrlWithoutUserinfo hides password: ${sample}`,
-        !shown.includes(HOME_USERINFO_SECRET) && shown !== sample,
+        `homeUrlWithoutUserinfo hides password: ${sample.raw}`,
+        shown === "home-server" && !shown.includes(sample.secret) && shown !== sample.raw,
         shown,
       );
       assert(
-        `homeUrlLogLabel hides password: ${sample}`,
-        !logged.includes(HOME_USERINFO_SECRET) && logged !== sample,
+        `homeUrlLogLabel hides password: ${sample.raw}`,
+        logged === "home-server" && !logged.includes(sample.secret) && logged !== sample.raw,
         logged,
       );
+      if (sample.raw.includes("alice:sec")) {
+        assert(
+          `homeUrlWithoutUserinfo hides password prefix: ${sample.raw}`,
+          !shown.includes("alice:sec"),
+          shown,
+        );
+        assert(
+          `homeUrlLogLabel hides password prefix: ${sample.raw}`,
+          !logged.includes("alice:sec"),
+          logged,
+        );
+      }
       if (typeof needsUpdate === "function") {
         assert(
-          `credentialUrlNeedsHttpsUpdate is true for saved userinfo: ${sample}`,
-          needsUpdate(sample) === true,
+          `credentialUrlNeedsHttpsUpdate is true for saved userinfo: ${sample.raw}`,
+          needsUpdate(sample.raw) === true,
         );
       } else {
         fail(
-          `credentialUrlNeedsHttpsUpdate is true for saved userinfo: ${sample}`,
+          `credentialUrlNeedsHttpsUpdate is true for saved userinfo: ${sample.raw}`,
           "needs-update helper absent",
         );
       }
     }
+    const safeHome = "https://nextcloud.example/remote.php/dav/";
+    assert(
+      "homeUrlWithoutUserinfo keeps accepted https host and path",
+      homeUrlWithoutUserinfo(safeHome).startsWith("https://nextcloud.example"),
+      homeUrlWithoutUserinfo(safeHome),
+    );
+    assert(
+      "homeUrlLogLabel keeps accepted https host",
+      homeUrlLogLabel(safeHome) === "nextcloud.example",
+      homeUrlLogLabel(safeHome),
+    );
   }
 
   try {
