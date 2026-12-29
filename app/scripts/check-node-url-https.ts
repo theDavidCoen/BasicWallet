@@ -71,6 +71,9 @@ async function main() {
   const resolveHomeBackupFileUrl = (
     webdav as { resolveHomeBackupFileUrl: (base: string, username?: string | null) => string }
   ).resolveHomeBackupFileUrl;
+  const homeUrlWithoutUserinfo = (webdav as { homeUrlWithoutUserinfo?: (raw: string) => string })
+    .homeUrlWithoutUserinfo;
+  const homeUrlLogLabel = (webdav as { homeUrlLogLabel?: (raw: string) => string }).homeUrlLogLabel;
 
   const httpLndHub = "lndhub://admin:supersecretkey@http://node.example/lndhub/ext/";
   await expectThrow("parseLndHubUri throws on http://", () => parseLndHubUri(httpLndHub));
@@ -134,6 +137,60 @@ async function main() {
   await expectThrow("resolveHomeBackupFileUrl throws on URL userinfo", () =>
     resolveHomeBackupFileUrl("https://alice:nextcloudapppw@nextcloud.example"),
   );
+
+  const HOME_USERINFO_SECRET = "nextcloudapppw";
+  const homeUserinfoSamples = [
+    "https://alice:nextcloudapppw@nextcloud.example",
+    "alice:nextcloudapppw@nextcloud.example",
+    "https://alice:nextcloudapppw @",
+    "not-a-url alice:nextcloudapppw@host",
+  ];
+  if (typeof homeUrlWithoutUserinfo !== "function" || typeof homeUrlLogLabel !== "function") {
+    for (const sample of homeUserinfoSamples) {
+      fail(
+        `homeUrlWithoutUserinfo hides password: ${sample}`,
+        "helper absent, raw saved home URL would be shown",
+      );
+      fail(
+        `homeUrlLogLabel hides password: ${sample}`,
+        "helper absent, raw saved home URL would be logged",
+      );
+    }
+  } else {
+    let needsUpdate: ((raw: string) => boolean) | null = null;
+    try {
+      const core = await import("../src/net/credentialedFetchCore");
+      needsUpdate = (core as { credentialUrlNeedsHttpsUpdate: (raw: string) => boolean })
+        .credentialUrlNeedsHttpsUpdate;
+    } catch {
+      needsUpdate = null;
+    }
+    for (const sample of homeUserinfoSamples) {
+      const shown = homeUrlWithoutUserinfo(sample);
+      const logged = homeUrlLogLabel(sample);
+      assert(
+        `homeUrlWithoutUserinfo hides password: ${sample}`,
+        !shown.includes(HOME_USERINFO_SECRET) && shown !== sample,
+        shown,
+      );
+      assert(
+        `homeUrlLogLabel hides password: ${sample}`,
+        !logged.includes(HOME_USERINFO_SECRET) && logged !== sample,
+        logged,
+      );
+      if (typeof needsUpdate === "function") {
+        assert(
+          `credentialUrlNeedsHttpsUpdate is true for saved userinfo: ${sample}`,
+          needsUpdate(sample) === true,
+        );
+      } else {
+        fail(
+          `credentialUrlNeedsHttpsUpdate is true for saved userinfo: ${sample}`,
+          "needs-update helper absent",
+        );
+      }
+    }
+  }
 
   try {
     const httpsHub = parseLndHubUri(
