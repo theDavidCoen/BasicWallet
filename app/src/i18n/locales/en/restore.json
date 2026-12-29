@@ -54,6 +54,7 @@
   "prefsLine": "\n%{count} Fiat/Maxi pref(s)",
   "wrongPassphrase": "Wrong passphrase or corrupt package",
   "serverUrlRequired": "Enter the home server / Nextcloud URL.",
+  "httpsRequired": "Home server URL must start with https://.",
   "credentialsRequiredTitle": "Credentials required",
   "credentialsRequiredBody": "Enter username + application password, or a Bearer access token.",
   "nsecRequiredUnwrap": "nsec is required to unwrap the package.",

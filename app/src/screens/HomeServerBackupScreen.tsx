@@ -14,6 +14,8 @@ import {
   type BackupPackageMeta,
 } from "../nostr/backupPackage";
 import { homeCredsHaveAuth } from "../nostr/homeServerCreds";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetch";
+import { homeUrlWithoutUserinfo } from "../nostr/homeServerWebdav";
 import { ensureNostrIdentity, hasNostrIdentity } from "../nostr/identityStore";
 import {
   hasSessionBackupPassphrase,
@@ -53,7 +55,7 @@ export function HomeServerBackupScreen() {
         setBackupMeta(meta);
         const on = !!(meta?.enabled && meta.channel === "home");
         setHomeEnabled(on);
-        if (on && meta?.homeUrl) setUrl(meta.homeUrl);
+        if (on && meta?.homeUrl) setUrl(homeUrlWithoutUserinfo(meta.homeUrl));
         if (on) {
           if (!hasSessionBackupPassphrase()) {
             await unlockBackupPassphraseSession();
@@ -69,6 +71,10 @@ export function HomeServerBackupScreen() {
   async function onNext() {
     if (!url.trim()) {
       Alert.alert(t("backup.serverUrlRequiredTitle"), t("backup.serverUrlRequiredBody"));
+      return;
+    }
+    if (credentialUrlNeedsHttpsUpdate(url.trim())) {
+      Alert.alert(t("backup.httpsRequiredTitle"), t("backup.httpsRequiredBody"));
       return;
     }
     const creds = {
@@ -126,6 +132,10 @@ export function HomeServerBackupScreen() {
   }
 
   async function onUpdateAndUpload() {
+    if (credentialUrlNeedsHttpsUpdate(backupMeta?.homeUrl)) {
+      Alert.alert(t("backup.httpsRequiredTitle"), t("backup.needsUpdateBody"));
+      return;
+    }
     setBusy(true);
     try {
       const auth = await requireUserPresence(t("backup.confirmUpdateHome"));
@@ -208,9 +218,13 @@ export function HomeServerBackupScreen() {
 
         {homeEnabled ? (
           <>
+            {credentialUrlNeedsHttpsUpdate(backupMeta?.homeUrl) ? (
+              <Text style={[ui.hint, { marginTop: 20 }]}>{t("backup.needsUpdateBody")}</Text>
+            ) : null}
+
             <Text style={[ui.hint, { marginTop: 20 }]}>
               {t("backup.homeActiveHint", {
-                urlLine: backupMeta?.homeUrl ? `\n${backupMeta.homeUrl}` : "",
+                urlLine: backupMeta?.homeUrl ? `\n${homeUrlWithoutUserinfo(backupMeta.homeUrl)}` : "",
                 uploadLine: backupMeta?.lastPublishedAt
                   ? t("backup.lastUpload", {
                       when: new Date(backupMeta.lastPublishedAt).toLocaleString(),
@@ -234,7 +248,12 @@ export function HomeServerBackupScreen() {
               </>
             )}
 
-            <Button style={{ marginTop: 16 }} busy={busy} disabled={busy} onPress={() => void onUpdateAndUpload()}>
+            <Button
+              style={{ marginTop: 16 }}
+              busy={busy}
+              disabled={busy || credentialUrlNeedsHttpsUpdate(backupMeta?.homeUrl)}
+              onPress={() => void onUpdateAndUpload()}
+            >
               {t("backup.updateAndUpload")}
             </Button>
 

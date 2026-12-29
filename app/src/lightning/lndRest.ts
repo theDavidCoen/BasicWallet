@@ -14,6 +14,7 @@ import {
   type LightningPaymentInput,
 } from "./lndhub";
 import { bolt11DescriptionMemo } from "./arkadeLnInvoice";
+import { credentialedFetch } from "../net/credentialedFetch";
 
 /** Matches SendPaymentV2 `timeout_seconds` in the request body. */
 export const LND_SEND_TIMEOUT_SECONDS = 60;
@@ -65,7 +66,7 @@ async function lndFetch<T>(
   init?: RequestInit,
 ): Promise<T> {
   const url = joinUrl(cfg.restUrl, path);
-  const res = await fetch(url, {
+  const res = await credentialedFetch(url, {
     ...init,
     headers: {
       Accept: "application/json",
@@ -467,7 +468,7 @@ export async function lndPayInvoice(
   const timer = setTimeout(() => controller.abort(), LND_SEND_CLIENT_TIMEOUT_MS);
 
   try {
-    const res = await fetch(url, {
+    const res = await credentialedFetch(url, {
       method: "POST",
       signal: controller.signal,
       headers: {
