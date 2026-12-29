@@ -295,5 +295,17 @@
   "meshPayDeclinedLine": "Pagamento rifiutato",
   "meshPaySentLine": "Pagamento inviato",
   "meshPayCorruptDest": "Destinazione di pagamento non leggibile.",
-  "meshPayWalletNotReady": "Il wallet Arkade selezionato non e ancora pronto."
+  "meshPayWalletNotReady": "Il wallet Arkade selezionato non e ancora pronto.",
+  "imageSave": "Salva",
+  "imageSaving": "Salvataggio",
+  "imageSaved": "Salvata nella galleria.",
+  "imageSaveFailed": "Impossibile salvare questa immagine.",
+  "meshFileOpenFailed": "Impossibile aprire questo file.",
+  "meshFileRetry": "Invio non riuscito. Tocca per riprovare.",
+  "meshFileProgressA11y": "Invio, %{percent} percento",
+  "meshFileProgressWaitingA11y": "Nuovo tentativo, %{percent} percento",
+  "meshFileProgressFailedA11y": "Invio non riuscito, %{percent} percento. Tocca per riprovare.",
+  "galleryPermissionDenied": "Accesso alla galleria negato. Consentilo in Impostazioni per scegliere una foto o un file.",
+  "gallerySavePermissionDenied": "Accesso alla memoria negato. Consentilo in Impostazioni per salvare questa immagine.",
+  "galleryPermissionSettings": "Apri impostazioni"
 }

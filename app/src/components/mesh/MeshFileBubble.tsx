@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { meshPreviewMimeAllowed, sanitizeChatMime } from "../../mesh/meshFileSanitize";
 import { fonts } from "../../theme/typography";
@@ -8,12 +9,14 @@ export function MeshFileBubble({
   uri,
   onPress,
   onLongPress,
+  overlay,
 }: {
   fileName: string;
   mime: string;
   uri: string | null;
   onPress?: () => void;
   onLongPress?: () => void;
+  overlay?: ReactNode;
 }) {
   const safeMime = sanitizeChatMime(mime);
   const preview = meshPreviewMimeAllowed(safeMime) && !!uri;
@@ -25,7 +28,10 @@ export function MeshFileBubble({
       style={styles.card}
       accessibilityRole="button"
     >
-      {preview ? <Image source={{ uri: uri ?? undefined }} style={styles.image} /> : null}
+      <View style={styles.previewWrap}>
+        {preview ? <Image source={{ uri: uri ?? undefined }} style={styles.image} /> : null}
+        {overlay ? <View style={styles.overlay}>{overlay}</View> : null}
+      </View>
       <View>
         <Text style={styles.name}>{fileName}</Text>
         <Text style={styles.mime}>{safeMime}</Text>
@@ -42,6 +48,14 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 12,
     marginTop: 8,
+  },
+  previewWrap: {
+    position: "relative",
+  },
+  overlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    justifyContent: "center",
   },
   image: {
     width: "100%",

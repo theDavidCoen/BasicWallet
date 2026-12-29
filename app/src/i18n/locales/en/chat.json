@@ -295,5 +295,17 @@
   "meshPayDeclinedLine": "Payment declined",
   "meshPaySentLine": "Payment sent",
   "meshPayCorruptDest": "This payment destination could not be read.",
-  "meshPayWalletNotReady": "The selected Arkade wallet is not ready yet."
+  "meshPayWalletNotReady": "The selected Arkade wallet is not ready yet.",
+  "imageSave": "Save",
+  "imageSaving": "Saving",
+  "imageSaved": "Saved to the gallery.",
+  "imageSaveFailed": "Could not save this image.",
+  "meshFileOpenFailed": "Could not open this file.",
+  "meshFileRetry": "Failed. Tap to retry.",
+  "meshFileProgressA11y": "Sending, %{percent} percent",
+  "meshFileProgressWaitingA11y": "Retrying, %{percent} percent",
+  "meshFileProgressFailedA11y": "Send failed, %{percent} percent. Tap to retry.",
+  "galleryPermissionDenied": "Gallery access was denied. Allow it in Settings to choose a photo or file.",
+  "gallerySavePermissionDenied": "Storage access was denied. Allow it in Settings to save this image.",
+  "galleryPermissionSettings": "Open settings"
 }

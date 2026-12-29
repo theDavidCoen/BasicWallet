@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Copy app/assets launcher + splash art into android/app/src/main/res.
-# Needed because `android/` is gitignored and expo prebuild / `expo run:android`
-# may leave the default Android Studio grid splash + white background until this runs.
+# Copy app/assets launcher and notification art into android/app/src/main/res.
+# Needed because `android/` is gitignored. Splash logos stay the square files
+# that expo prebuild writes from app.json.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ASSETS="$ROOT/app/assets"
 RES="$ROOT/app/android/app/src/main/res"
-SPLASH_SRC="$ASSETS/android-splash"
-
 ICON="$ASSETS/icon.png"
 FG="$ASSETS/android-icon-foreground.png"
 BG="$ASSETS/android-icon-background.png"
@@ -43,15 +41,14 @@ sync_dens xxxhdpi 192 432
 echo "synced launcher icons from app/assets → mipmap-*"
 
 # ---- Splash (cold start Theme.App.SplashScreen) ----
-# Committed density PNGs match α24 Basic wordmark on black. Do not leave Expo's
-# white adaptive-icon grid as splashscreen_logo.
+# expo prebuild writes the Android 12 splash icon from app.json splash.png.
+# app/assets/android-splash holds full-screen portrait masters. Copying those
+# over the prebuild logos replaces the square icon with a 320x480-class bitmap.
 for dens in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-  src="$SPLASH_SRC/splashscreen_logo-$dens.png"
-  [[ -f "$src" ]] || { echo "missing $src" >&2; exit 1; }
-  mkdir -p "$RES/drawable-$dens"
-  cp -a "$src" "$RES/drawable-$dens/splashscreen_logo.png"
+  logo="$RES/drawable-$dens/splashscreen_logo.png"
+  [[ -f "$logo" ]] || { echo "missing $logo — run expo prebuild first" >&2; exit 1; }
 done
-echo "synced splash logos from app/assets/android-splash → drawable-*/splashscreen_logo.png"
+echo "kept prebuild splash logos in drawable-*/splashscreen_logo.png"
 
 # ---- Notification small icon (status bar) ----
 sync_notif() {

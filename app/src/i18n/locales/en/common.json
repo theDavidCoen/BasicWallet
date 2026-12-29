@@ -15,5 +15,6 @@
   "personal": "Personal",
   "update": "Update",
   "dialogClose": "Close",
-  "dialogDragCancel": "Drag down to cancel"
+  "dialogDragCancel": "Drag down to cancel",
+  "startupTimedOut": "Startup timed out."
 }

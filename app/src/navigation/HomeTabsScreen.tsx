@@ -9,6 +9,7 @@ import { ChatsHomeScreen } from "../screens/ChatsHomeScreen";
 import { HomeScreen } from "../screens/HomeScreen";
 import { ChannelsMeshScreen } from "../screens/ChannelsMeshScreen";
 import type { RootNav } from "./types";
+import { releaseSplash } from "../boot/splashHold";
 import { MainTabBar } from "./MainTabBar";
 import {
   consumePendingMainTab,
@@ -106,7 +107,7 @@ export function HomeTabsScreen() {
   );
 
   return (
-    <View style={styles.root}>
+    <View style={styles.root} onLayout={() => releaseSplash()}>
       <View style={styles.content}>
         <TabPane active={activeTab === "chat"}>
           <ChatsHomeScreen chatTabActive={activeTab === "chat"} />

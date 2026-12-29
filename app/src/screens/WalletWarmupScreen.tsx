@@ -9,6 +9,7 @@ import { BasicLogo } from "../components/BasicLogo";
 import { useWallet } from "../wallet/WalletProvider";
 import { markWarmupSeen, readWarmupSeen } from "../wallet/warmupSeen";
 import { colors } from "../theme/colors";
+import { releaseSplash } from "../boot/splashHold";
 
 const WARMUP_TIMEOUT_MS = 10_000;
 
@@ -71,7 +72,7 @@ export function WalletWarmupScreen() {
   // Wait for flag before painting title — prevents SETTING UP flash on return.
   if (returning === null) {
     return (
-      <View style={styles.root}>
+      <View style={styles.root} onLayout={() => releaseSplash()}>
         <BasicLogo scale={1.2} />
         <ActivityIndicator color={colors.fg} style={styles.spin} />
       </View>
@@ -84,7 +85,7 @@ export function WalletWarmupScreen() {
     : "Configuring your wallet.\nThis may take a moment.";
 
   return (
-    <View style={styles.root}>
+    <View style={styles.root} onLayout={() => releaseSplash()}>
       <BasicLogo scale={1.2} />
       <Text style={styles.title}>{title}</Text>
       <Text style={styles.caption}>{caption}</Text>

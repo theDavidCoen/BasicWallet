@@ -15,5 +15,6 @@
   "personal": "Personale",
   "update": "Aggiornamento",
   "dialogClose": "Chiudi",
-  "dialogDragCancel": "Trascina verso il basso per annullare"
+  "dialogDragCancel": "Trascina verso il basso per annullare",
+  "startupTimedOut": "Avvio scaduto."
 }

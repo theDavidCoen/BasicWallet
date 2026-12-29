@@ -62,6 +62,7 @@ class BitchatMeshRadio(
   private val txQueue = BitchatMeshTxQueue(
     startWrite = { linkId, frame, fragment -> startLinkWrite(linkId, frame, fragment) },
     onFail = { transferId -> failPendingTransfer(transferId) },
+    onSent = { transferId, fragmentIndex -> noteTransferFragmentSent(transferId, fragmentIndex) },
     onLinkTimeout = { _, token ->
       val captured = token as? MeshLink
       captured?.let { link ->
@@ -94,7 +95,15 @@ class BitchatMeshRadio(
     val createdAtMs: Long = System.currentTimeMillis(),
   )
 
-  private data class PendingTx(val frame: ByteArray, val transferId: String?)
+  private data class PendingTx(val frame: ByteArray, val transferId: String?, val fragmentIndex: Int)
+  private data class TransferProgress(
+    val total: Int,
+    val written: BooleanArray,
+    var sent: Int = 0,
+    var lastEmitMs: Long = 0,
+    var emitPosted: Boolean = false,
+  )
+  private val transferProgress = HashMap<String, TransferProgress>()
 
   private data class PeripheralNotifyDrain(
     val owner: MeshLink,
@@ -470,10 +479,13 @@ class BitchatMeshRadio(
 
   fun enqueueFrames(frames: JSONArray, transferId: String?) {
     post {
+      if (!transferId.isNullOrEmpty() && frames.length() > 0) {
+        transferProgress[transferId] = TransferProgress(frames.length(), BooleanArray(frames.length()))
+      }
       for (i in 0 until frames.length()) {
         try {
           val frame = Base64.decode(frames.getString(i), Base64.DEFAULT)
-          sendFrameQueued(frame, transferId)
+          sendFrameQueued(frame, transferId, i)
         } catch (_: Exception) {
         }
       }
@@ -1092,7 +1104,7 @@ class BitchatMeshRadio(
     }
   }
 
-  private fun sendFrameQueued(frame: ByteArray, transferId: String?) {
+  private fun sendFrameQueued(frame: ByteArray, transferId: String?, fragmentIndex: Int = -1) {
     val fragment = frame.size > 1 && frame[1] == 0x20.toByte()
     var sent = 0
     for (link in links.values) {
@@ -1100,19 +1112,19 @@ class BitchatMeshRadio(
       val fit = parseNative(BitchatMeshNative.nativeAssertTxFits(frame, link.id)) ?: continue
       if (!fit.optBoolean("ok")) continue
       logPacket("tx", frame)
-      txQueue.enqueue(link.id, frame, transferId, fragment)
+      txQueue.enqueue(link.id, frame, transferId, fragment, fragmentIndex)
       sent += 1
     }
-    if (sent == 0) bufferUntilReady(frame, transferId)
+    if (sent == 0) bufferUntilReady(frame, transferId, fragmentIndex)
   }
 
-  private fun bufferUntilReady(frame: ByteArray, transferId: String?) {
+  private fun bufferUntilReady(frame: ByteArray, transferId: String?, fragmentIndex: Int = -1) {
     if (pendingUntilReady.size >= 256) {
       failPendingTransfer(transferId)
       Log.d("BitchatMesh", "tx buffer overflow")
       return
     }
-    pendingUntilReady.addLast(PendingTx(frame, transferId))
+    pendingUntilReady.addLast(PendingTx(frame, transferId, fragmentIndex))
     Log.d("BitchatMesh", "tx buffered until link ready")
   }
 
@@ -1120,17 +1132,53 @@ class BitchatMeshRadio(
     if (links.values.none { it.ready }) return
     val held = pendingUntilReady.toList()
     pendingUntilReady.clear()
-    for (item in held) sendFrameQueued(item.frame, item.transferId)
+    for (item in held) sendFrameQueued(item.frame, item.transferId, item.fragmentIndex)
+  }
+
+  private fun noteTransferFragmentSent(transferId: String?, fragmentIndex: Int) {
+    if (transferId.isNullOrEmpty() || fragmentIndex < 0) return
+    val progress = transferProgress[transferId] ?: return
+    if (fragmentIndex >= progress.total || progress.written[fragmentIndex]) return
+    progress.written[fragmentIndex] = true
+    progress.sent += 1
+    emitTransferProgress(transferId, progress, force = progress.sent >= progress.total)
+  }
+
+  private fun emitTransferProgress(transferId: String, progress: TransferProgress, force: Boolean) {
+    val now = System.currentTimeMillis()
+    val due = force || now - progress.lastEmitMs >= 100
+    if (!due) {
+      if (progress.emitPosted) return
+      progress.emitPosted = true
+      android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        progress.emitPosted = false
+        val latest = transferProgress[transferId] ?: return@postDelayed
+        emitTransferProgress(transferId, latest, force = latest.sent >= latest.total)
+      }, 100)
+      return
+    }
+    progress.lastEmitMs = now
+    emitAction(
+      JSONObject()
+        .put("type", "transferProgress")
+        .put("transferId", transferId)
+        .put("sent", progress.sent)
+        .put("total", progress.total),
+    )
+    if (progress.sent >= progress.total) transferProgress.remove(transferId)
   }
 
   private fun clearPendingUntilReady() {
     val held = pendingUntilReady.toList()
     pendingUntilReady.clear()
-    for (item in held) failPendingTransfer(item.transferId)
+    val failed = LinkedHashSet<String>()
+    for (item in held) item.transferId?.let { failed.add(it) }
+    for (id in failed) failPendingTransfer(id)
   }
 
   private fun failPendingTransfer(transferId: String?) {
     if (transferId == null) return
+    transferProgress.remove(transferId)
     emitAction(
       JSONObject()
         .put("type", "transfer")

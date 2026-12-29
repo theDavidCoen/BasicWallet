@@ -1,7 +1,7 @@
 import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useState } from "react";
-import { ActivityIndicator, LogBox, Text, View } from "react-native";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { LogBox, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { wipePlaintextAccountDbsIfNeeded } from "./src/account/sqliteCipher";
@@ -19,9 +19,19 @@ import { WalletProvider } from "./src/wallet/WalletProvider";
 import { ExitJobsProvider } from "./src/exit/ExitJobsProvider";
 import { FiatModeProvider } from "./src/fiat/FiatModeProvider";
 import { FiatModeConvertingOverlay } from "./src/fiat/FiatModeConvertingOverlay";
-import { I18nProvider } from "./src/i18n";
+import {
+  I18nProvider,
+  readLanguagePreference,
+  resolveActiveLocale,
+  setI18nLocale,
+  t,
+} from "./src/i18n";
 import { BasicDialogHost } from "./src/ui/BasicDialogHost";
 import { colors } from "./src/theme/colors";
+import { isWalletReady, resetWalletReady, subscribeWalletReady } from "./src/boot/bootReady";
+import { releaseSplash } from "./src/boot/splashHold";
+
+const BOOT_DEADLINE_MS = 15000;
 
 // Dev banner noise — does not hide real redbox errors.
 LogBox.ignoreLogs([
@@ -52,6 +62,14 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   /** Bump to remount providers after network switch (keeps Metro session). */
   const [sessionKey, setSessionKey] = useState(0);
+  const walletReady = useSyncExternalStore(subscribeWalletReady, isWalletReady, isWalletReady);
+  const fontsLoadedRef = useRef(fontsLoaded);
+  const dbKeyReadyRef = useRef(dbKeyReady);
+  const bootErrorRef = useRef(bootError);
+  fontsLoadedRef.current = fontsLoaded;
+  dbKeyReadyRef.current = dbKeyReady;
+  bootErrorRef.current = bootError;
+  const bootTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return registerAppRemount(() => {
@@ -91,9 +109,49 @@ export default function App() {
     };
   }, [sessionKey]);
 
+  useEffect(() => {
+    resetWalletReady();
+    if (bootTimerRef.current) {
+      clearTimeout(bootTimerRef.current);
+      bootTimerRef.current = null;
+    }
+    bootTimerRef.current = setTimeout(() => {
+      bootTimerRef.current = null;
+      if (bootErrorRef.current) return;
+      if (fontsLoadedRef.current && dbKeyReadyRef.current && isWalletReady()) return;
+      void (async () => {
+        try {
+          const settings = await readLanguagePreference();
+          setI18nLocale(resolveActiveLocale(settings.preference));
+          setBootError(t("common.startupTimedOut"));
+        } catch {
+          setBootError("Startup timed out.");
+        }
+      })();
+    }, BOOT_DEADLINE_MS);
+    return () => {
+      if (bootTimerRef.current) {
+        clearTimeout(bootTimerRef.current);
+        bootTimerRef.current = null;
+      }
+    };
+  }, [sessionKey]);
+
+  useEffect(() => {
+    if (bootError || (fontsLoaded && dbKeyReady && walletReady)) {
+      if (bootTimerRef.current) {
+        clearTimeout(bootTimerRef.current);
+        bootTimerRef.current = null;
+      }
+    }
+  }, [bootError, fontsLoaded, dbKeyReady, walletReady]);
+
   if (bootError) {
     return (
-      <View style={{ flex: 1, backgroundColor: colors.bg, alignItems: "center", justifyContent: "center", padding: 24 }}>
+      <View
+        style={{ flex: 1, backgroundColor: colors.bg, alignItems: "center", justifyContent: "center", padding: 24 }}
+        onLayout={() => releaseSplash()}
+      >
         <Text style={{ color: colors.fg, textAlign: "center" }}>{bootError}</Text>
         <StatusBar style="light" />
       </View>
@@ -102,15 +160,14 @@ export default function App() {
 
   if (!fontsLoaded || !dbKeyReady) {
     return (
-      <View style={{ flex: 1, backgroundColor: colors.bg, alignItems: "center", justifyContent: "center" }}>
-        <ActivityIndicator color={colors.fg} />
+      <View style={{ flex: 1, backgroundColor: "#000000" }}>
         <StatusBar style="light" />
       </View>
     );
   }
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }} key={sessionKey}>
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#000000" }} key={sessionKey}>
       <SafeAreaProvider>
         <I18nProvider>
           <WalletProvider>

@@ -136,8 +136,12 @@ export function ChatTextBubble({
     }
   }
 
+  const showMeta =
+    Boolean(timeLabel) || status === "pending_out" || status === "failed";
+
   return (
     <Pressable
+      style={outgoing ? styles.pressOut : styles.pressIn}
       onLongPress={() => {
         if (onLongPress) onLongPress();
         else void copyMessage();
@@ -176,28 +180,32 @@ export function ChatTextBubble({
             ),
           )}
         </Text>
-        <View style={styles.meta}>
-          {timeLabel ? (
-            <Text style={[styles.metaText, outgoing && styles.metaOut]}>
-              {timeLabel}
-            </Text>
-          ) : null}
-          {status === "pending_out" ? (
-            <Text style={[styles.metaText, outgoing && styles.metaOut]}>
-              Waiting for network
-            </Text>
-          ) : status === "failed" ? (
-            <Text style={[styles.metaText, outgoing && styles.metaOut]}>
-              Failed
-            </Text>
-          ) : null}
-        </View>
+        {showMeta ? (
+          <View style={styles.meta}>
+            {timeLabel ? (
+              <Text style={[styles.metaText, outgoing && styles.metaOut]}>
+                {timeLabel}
+              </Text>
+            ) : null}
+            {status === "pending_out" ? (
+              <Text style={[styles.metaText, outgoing && styles.metaOut]}>
+                Waiting for network
+              </Text>
+            ) : status === "failed" ? (
+              <Text style={[styles.metaText, outgoing && styles.metaOut]}>
+                Failed
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
       </View>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
+  pressOut: { alignSelf: "flex-end" },
+  pressIn: { alignSelf: "flex-start" },
   wrap: {
     maxWidth: "88%",
     borderRadius: 12,

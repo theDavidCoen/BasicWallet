@@ -16,11 +16,13 @@ class BitchatMeshTxQueue(
   private val startWrite: (linkId: String, frame: ByteArray, fragment: Boolean) -> Boolean,
   private val onFail: (transferId: String?) -> Unit,
   private val onLinkTimeout: (linkId: String, token: Any?) -> Unit = { _, _ -> },
+  private val onSent: (transferId: String?, fragmentIndex: Int) -> Unit = { _, _ -> },
 ) {
   private data class Item(
     val frame: ByteArray,
     val transferId: String?,
     val fragment: Boolean,
+    val fragmentIndex: Int,
     var attempts: Int = 0,
   )
 
@@ -36,13 +38,19 @@ class BitchatMeshTxQueue(
   }
 
   @Synchronized
-  fun enqueue(linkId: String, frame: ByteArray, transferId: String?, fragment: Boolean): Boolean {
+  fun enqueue(
+    linkId: String,
+    frame: ByteArray,
+    transferId: String?,
+    fragment: Boolean,
+    fragmentIndex: Int = -1,
+  ): Boolean {
     val q = queues.getOrPut(linkId) { ArrayDeque() }
     if (q.size >= 256) {
       onFail(transferId)
       return false
     }
-    q.addLast(Item(frame, transferId, fragment))
+    q.addLast(Item(frame, transferId, fragment, fragmentIndex))
     pump(linkId)
     return true
   }
@@ -60,7 +68,10 @@ class BitchatMeshTxQueue(
       retryOrDrop(linkId, q?.peekFirst())
       return
     }
-    q?.pollFirst()
+    val done = q?.pollFirst()
+    if (done?.transferId != null && done.fragmentIndex >= 0) {
+      onSent(done.transferId, done.fragmentIndex)
+    }
     pump(linkId)
   }
 
@@ -68,7 +79,11 @@ class BitchatMeshTxQueue(
   fun clearLink(linkId: String) {
     cancelTimeout(linkId)
     inFlight.remove(linkId)
-    queues.remove(linkId)?.forEach { onFail(it.transferId) }
+    val failed = LinkedHashSet<String>()
+    queues.remove(linkId)?.forEach { item ->
+      item.transferId?.let { failed.add(it) }
+    }
+    for (id in failed) onFail(id)
     tokens.remove(linkId)
   }
 

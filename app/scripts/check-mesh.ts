@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isBasicAlertImportOnlyChange } from "./basicAlertImportOnly";
+import { isPickerLatchFreezeException } from "./pickerLatchFreeze";
 import { defaultMeshNickname, nicknameByteLength } from "../src/mesh/meshNickname";
 import {
   createMeshDbSession,
@@ -58,6 +59,39 @@ import {
   resetPayHubChatFilter,
   setPayHubChatFilter,
 } from "../src/navigation/payHubChatFilterStore";
+import {
+  canonicalPathInsideRoot,
+  galleryPathHasForbiddenChars,
+  gallerySavePathAccepted,
+  normalizeGalleryMime,
+  stripGalleryFileScheme,
+  symlinkComponentRejectsSave,
+} from "../src/media/gallerySavePath";
+import { gallerySaveFailCode } from "../src/media/gallerySaveLog";
+import {
+  galleryReadPermissionForApi,
+  gallerySavePermissionForApi,
+} from "../src/media/galleryPermissionPolicy";
+import { previewSaveKeepsRoute } from "../src/components/chat/chatPreviewSaveGuard";
+import { meshFileFailCode } from "../src/mesh/meshFileLog";
+import {
+  createMeshFileProgressState,
+  reduceMeshFileProgress,
+} from "../src/mesh/meshFileProgress";
+import {
+  MESH_FILE_RETRY_MAX,
+  createMeshFileRetryRecord,
+  meshFileRetryBegin,
+  meshFileRetryCanStart,
+  meshFileRetryDelayMs,
+  meshFileRetryNoteTransfer,
+  meshFileRetryOnFailure,
+} from "../src/mesh/meshFileRetry";
+import { resolveMeshSendMime, sanitizeChatMime } from "../src/mesh/meshFileSanitize";
+import {
+  meshCanonicalInsideRoot,
+  meshRawPrefixWouldRejectAlias,
+} from "../src/mesh/meshPathJail";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = join(here, "..");
@@ -549,7 +583,9 @@ async function main() {
   const forbiddenHit = changed.filter((f) => {
     const frozen = FORBIDDEN.includes(f) || FORBIDDEN_PREFIXES.some((p) => f.startsWith(p));
     if (!frozen) return false;
-    return !isBasicAlertImportOnlyChange(repoRoot, f, mergeBase);
+    if (isBasicAlertImportOnlyChange(repoRoot, f, mergeBase)) return false;
+    if (isPickerLatchFreezeException(repoRoot, f, mergeBase)) return false;
+    return true;
   });
   assert(
     "forbidden-path denylist is untouched except Basic dialog import swaps",
@@ -780,6 +816,15 @@ async function main() {
     "meshPaySentLine",
     "meshPayCorruptDest",
     "meshPayWalletNotReady",
+    "imageSave",
+    "imageSaving",
+    "imageSaved",
+    "imageSaveFailed",
+    "meshFileOpenFailed",
+    "meshFileRetry",
+    "meshFileProgressA11y",
+    "meshFileProgressWaitingA11y",
+    "meshFileProgressFailedA11y",
   ];
   for (const loc of ["en", "it", "pt"] as const) {
     const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
@@ -2887,7 +2932,9 @@ async function main() {
   const appJson = read("app/app.json");
   assert(
     "app.json gained no broad storage permission",
-    !appJson.includes("READ_MEDIA_") && !appJson.includes("READ_EXTERNAL_STORAGE"),
+    !appJson.includes("READ_MEDIA_") &&
+      !appJson.includes("READ_EXTERNAL_STORAGE") &&
+      !appJson.includes("WRITE_EXTERNAL_STORAGE"),
   );
   const builds = read("docs/reproducible-builds.md");
   assert(
@@ -2962,6 +3009,566 @@ async function main() {
       );
     }
   }
+
+  const latchSrc = read("app/src/security/osPickerLatch.ts");
+  assert(
+    "osPickerLatch exports the picker latch API and 30000 ms bound",
+    latchSrc.includes("export function beginOsPickerLatch") &&
+      latchSrc.includes("export function endOsPickerLatch") &&
+      latchSrc.includes("export function noteOsPickerBackground") &&
+      latchSrc.includes("export function noteOsPickerActive") &&
+      latchSrc.includes("export function readOsPickerLatchView") &&
+      latchSrc.includes("export function clearOsPickerLockRequired") &&
+      latchSrc.includes("export function isOsPickerExemptionOpen") &&
+      latchSrc.includes("export const PICKER_EXEMPTION_MS") &&
+      /PICKER_EXEMPTION_MS\s*=\s*30000/.test(latchSrc),
+  );
+  assert(
+    "osPickerLatch does not import React Native or use JS timers",
+    !latchSrc.includes('from "react-native"') &&
+      !latchSrc.includes("from 'react-native'") &&
+      !latchSrc.includes("setTimeout") &&
+      !latchSrc.includes("setInterval"),
+  );
+
+  const picker = await import("../src/security/osPickerLatch");
+  function resetPickerLatch(): void {
+    picker.endOsPickerLatch(Date.now());
+    picker.clearOsPickerLockRequired();
+  }
+  resetPickerLatch();
+  picker.beginOsPickerLatch();
+  assert("begin opens one picker launch", picker.readOsPickerLatchView(Date.now()).launchOpen === true);
+  picker.beginOsPickerLatch();
+  const t0 = 1_000_000;
+  assert(
+    "a second begin does not open a second exemption",
+    picker.noteOsPickerBackground(t0) === "exempt" &&
+      picker.noteOsPickerBackground(t0 + 10) === "exempt",
+  );
+  assert(
+    "active within 30000 ms stays open",
+    picker.noteOsPickerActive(t0 + 20) === "keep" &&
+      picker.readOsPickerLatchView(t0 + 20).launchOpen === true,
+  );
+  assert(
+    "a second background after that active ends the latch",
+    picker.noteOsPickerBackground(t0 + 30) === "lock" &&
+      picker.readOsPickerLatchView(t0 + 30).lockRequired === true,
+  );
+  resetPickerLatch();
+  picker.beginOsPickerLatch();
+  picker.noteOsPickerBackground(t0);
+  assert(
+    "active after more than 30000 ms ends the latch and sets lockRequired",
+    picker.noteOsPickerActive(t0 + 30001) === "lock" &&
+      picker.readOsPickerLatchView(t0 + 30001).lockRequired === true,
+  );
+  const snap1 = picker.readOsPickerLatchView(t0 + 30001);
+  const snap2 = picker.readOsPickerLatchView(t0 + 30001);
+  assert(
+    "readOsPickerLatchView does not change that result when called twice",
+    snap1.lockRequired === true &&
+      snap2.lockRequired === true &&
+      snap1.activeDecision === "lock" &&
+      snap2.activeDecision === "lock",
+  );
+  resetPickerLatch();
+  picker.endOsPickerLatch(t0);
+  assert(
+    "endOsPickerLatch at rest is a no-op",
+    picker.readOsPickerLatchView(t0).launchOpen === false &&
+      picker.readOsPickerLatchView(t0).lockRequired === false,
+  );
+  picker.beginOsPickerLatch();
+  picker.noteOsPickerBackground(t0);
+  picker.endOsPickerLatch(t0 + 1000);
+  assert(
+    "a finally-style end within 30000 ms closes the launch and does not set lockRequired",
+    picker.readOsPickerLatchView(t0 + 1000).launchOpen === false &&
+      picker.readOsPickerLatchView(t0 + 1000).lockRequired === false,
+  );
+  resetPickerLatch();
+  picker.beginOsPickerLatch();
+  picker.noteOsPickerBackground(t0);
+  picker.endOsPickerLatch(t0 + 30001);
+  assert(
+    "PR4-001 end after the bound still requires lock on the next active",
+    picker.noteOsPickerActive(t0 + 30001) === "lock" &&
+      picker.readOsPickerLatchView(t0 + 30001).lockRequired === true &&
+      picker.readOsPickerLatchView(t0 + 30001).activeDecision === "lock",
+  );
+  resetPickerLatch();
+  picker.beginOsPickerLatch();
+  picker.noteOsPickerBackground(t0);
+  picker.noteOsPickerActive(t0 + 50);
+  assert(
+    "PR4-002 mesh-before-gate snapshot background read returns lock after return",
+    picker.readOsPickerLatchView(t0 + 50).backgroundDecision === "lock",
+  );
+  resetPickerLatch();
+
+  const meshThread = read("app/src/screens/MeshDmThreadScreen.tsx");
+  const pickImageFn = meshThread.slice(
+    meshThread.indexOf("async function onPickImage"),
+    meshThread.indexOf("async function onPickFile"),
+  );
+  const pickFileFn = meshThread.slice(
+    meshThread.indexOf("async function onPickFile"),
+    meshThread.indexOf("function openAttach"),
+  );
+  assert(
+    "MeshDmThreadScreen latches image and document pickers",
+    pickImageFn.includes("beginOsPickerLatch()") &&
+      pickImageFn.includes("endOsPickerLatch(Date.now())") &&
+      pickImageFn.indexOf("beginOsPickerLatch()") < pickImageFn.indexOf("launchImageLibraryAsync") &&
+      pickFileFn.includes("beginOsPickerLatch()") &&
+      pickFileFn.includes("endOsPickerLatch(Date.now())") &&
+      pickFileFn.indexOf("beginOsPickerLatch()") < pickFileFn.indexOf("getDocumentAsync"),
+  );
+  const appLockSrc = read("app/src/security/AppLockGate.tsx");
+  const meshLatchSrc = read("app/src/mesh/meshLockLatch.ts");
+  assert(
+    "AppLockGate notes picker AppState with Date.now",
+    appLockSrc.includes("noteOsPickerBackground(Date.now())") &&
+      appLockSrc.includes("noteOsPickerActive(Date.now())"),
+  );
+  assert(
+    "meshLockLatch reads the picker view and never notes",
+    meshLatchSrc.includes("readOsPickerLatchView") &&
+      !meshLatchSrc.includes("noteOsPickerBackground") &&
+      !meshLatchSrc.includes("noteOsPickerActive"),
+  );
+  assert(
+    "picker bound is not a JS timer in AppLockGate or meshLockLatch",
+    !appLockSrc.includes("PICKER_EXEMPTION_MS") &&
+      !meshLatchSrc.includes("setTimeout") &&
+      !appLockSrc.includes("setTimeout(() => {\n        noteOsPicker"),
+  );
+  const pickerActiveLock = appLockSrc.slice(
+    appLockSrc.indexOf("const pickerActive = noteOsPickerActive"),
+    appLockSrc.indexOf("Fresh interactive Unlock after Home/recents"),
+  );
+  assert(
+    "expired picker active lock does not depend on !unlockedRef.current",
+    pickerActiveLock.includes("enterLocked") && !pickerActiveLock.includes("!unlockedRef.current"),
+  );
+  const sendTextSrc = read("app/src/screens/meshDmSend.ts");
+  assert(
+    "mesh send and attach paths do not call requireUserPresence",
+    !sendTextSrc.includes("requireUserPresence") &&
+      !meshThread.includes("requireUserPresence"),
+  );
+  assert(
+    "meshPaySettle still requires user presence for Confirm send",
+    (settleSrc.match(/requireUserPresence\("Confirm send"\)/g) ?? []).length >= 2,
+  );
+  const userPresenceDiff = execSync(`git diff ${mergeBase} -- app/src/security/userPresence.ts`, {
+    cwd: repoRoot,
+  }).toString();
+  const shareSheetDiff = execSync(`git diff ${mergeBase} -- app/src/security/osShareSheet.ts`, {
+    cwd: repoRoot,
+  }).toString();
+  assert("userPresence.ts is unchanged against the merge base", userPresenceDiff.length === 0);
+  assert("osShareSheet.ts is unchanged against the merge base", shareSheetDiff.length === 0);
+  assert(
+    "mesh DM header uses mid ellipsis, one line, private encrypted, and copied confirmation",
+    meshThread.includes("midEllipsis(") &&
+      meshThread.includes("12, 8") &&
+      meshThread.includes("numberOfLines={1}") &&
+      meshThread.includes('t("chat.privateEncrypted")') &&
+      meshThread.includes('t("chat.copiedMessage")'),
+  );
+  assert(
+    "mesh DM shows Request and does not show a Send button",
+    meshThread.includes('t("chat.meshDmRequest")') && !meshThread.includes('t("chat.send")'),
+  );
+  const requestCard = read("app/src/components/chat/ChatRequestCard.tsx");
+  assert(
+    "ChatRequestCard action row requires both Pay and Decline handlers",
+    requestCard.includes("onPay && onDecline"),
+  );
+  const chatThreadDiff = execSync(`git diff ${mergeBase} -- app/src/screens/ChatThreadScreen.tsx`, {
+    cwd: repoRoot,
+  }).toString();
+  const logoDiff = execSync(`git diff ${mergeBase} -- app/src/components/BasicLogo.tsx`, {
+    cwd: repoRoot,
+  }).toString();
+  assert("ChatThreadScreen.tsx diff is empty", chatThreadDiff.length === 0);
+  assert("BasicLogo.tsx diff is empty", logoDiff.length === 0);
+  const appJsonNow = read("app/app.json");
+  const appJsonParsed = JSON.parse(appJsonNow) as {
+    expo?: { backgroundColor?: string; android?: { backgroundColor?: string } };
+  };
+  assert(
+    "app.json startup backgrounds are black and storage permissions stay absent",
+    appJsonParsed.expo?.backgroundColor === "#000000" &&
+      appJsonParsed.expo?.android?.backgroundColor === "#000000" &&
+      !appJsonNow.includes("READ_MEDIA_") &&
+      !appJsonNow.includes("READ_EXTERNAL_STORAGE") &&
+      !appJsonNow.includes("WRITE_EXTERNAL_STORAGE"),
+  );
+  const pkgText = read("app/package.json");
+  assert(
+    "package.json adds splash and system UI without media library or a version bump",
+    pkgText.includes("expo-system-ui") &&
+      pkgText.includes("expo-splash-screen") &&
+      !pkgText.includes("expo-media-library") &&
+      pkgText.includes('"version": "0.10.1"'),
+  );
+  assert(
+    "common.startupTimedOut exists in en, it, and pt",
+    read("app/src/i18n/locales/en/common.json").includes("startupTimedOut") &&
+      read("app/src/i18n/locales/it/common.json").includes("startupTimedOut") &&
+      read("app/src/i18n/locales/pt/common.json").includes("startupTimedOut"),
+  );
+  const appSrc = read("app/App.tsx");
+  const rootNavSrc = read("app/src/navigation/RootNavigator.tsx");
+  assert(
+    "App boot deadline covers language timeout and RootNavigator marks wallet ready",
+    appSrc.includes("15000") &&
+      appSrc.includes("readLanguagePreference") &&
+      appSrc.includes("resolveActiveLocale") &&
+      appSrc.includes("setI18nLocale") &&
+      appSrc.includes('t("common.startupTimedOut")') &&
+      rootNavSrc.includes("markWalletReady"),
+  );
+  const galleryKt = read("app/native/gallery-save/GallerySaveModule.kt");
+  const nostrTempFn = galleryKt.slice(galleryKt.indexOf("private fun isNostrTemp"));
+  const meshBranchHint = galleryKt.includes('File(reactContext.filesDir, "mesh-media")');
+  assert(
+    "GallerySaveModule jails mesh media and the Nostr temp file",
+    meshBranchHint &&
+      galleryKt.includes("nostr-gallery-save") &&
+      nostrTempFn.includes("att_[0-9a-z]+_[0-9a-z]+") &&
+      galleryKt.includes("isSymbolicLink") &&
+      galleryKt.includes("..") &&
+      !galleryKt.includes("READ_MEDIA") &&
+      !galleryKt.includes("EXTERNAL_STORAGE"),
+  );
+  const meshJailSlice = galleryKt.slice(
+    galleryKt.indexOf("mesh-media"),
+    galleryKt.indexOf("isNostrTemp"),
+  );
+  assert(
+    "mesh-media save branch does not require the Nostr attachment id pattern",
+    meshJailSlice.includes("mesh-media") && !meshJailSlice.includes("att_[0-9a-z]"),
+  );
+  const galleryPatch = read("app/scripts/patch-gallery-save.sh");
+  const releaseSh = read("scripts/build-release-apk.sh");
+  assert(
+    "gallery patch registers GallerySavePackage and not PickerLeavePackage",
+    galleryPatch.includes("GallerySavePackage") &&
+      !galleryPatch.includes("PickerLeavePackage") &&
+      !galleryPatch.includes("add(PickerLeave"),
+  );
+  const pairIdx = releaseSh.indexOf("patch-pair-gatt-server.sh");
+  const galleryIdx = releaseSh.indexOf("patch-gallery-save.sh");
+  const meshIdx = releaseSh.indexOf("patch-bitchat-mesh.sh");
+  assert(
+    "release script runs gallery patch after pair GATT and before mesh",
+    pairIdx >= 0 && galleryIdx > pairIdx && meshIdx > galleryIdx,
+  );
+  const fileBubble = read("app/src/components/chat/ChatFileBubble.tsx");
+  assert(
+    "ChatFileBubble opens preview for a ready image without the thumbnail byte cap",
+    fileBubble.includes("openReadyPreview") &&
+      fileBubble.includes("ChatImagePreview") &&
+      fileBubble.includes("MAX_PREVIEW_BYTES") &&
+      fileBubble.includes('localStatus === "ready"'),
+  );
+  assert(
+    "gallery save accepts the Android app-data alias and rejects a jail escape",
+    stripGalleryFileScheme("file:///data/user/0/app.basic.wallet/files/mesh-media/peer/a.png") ===
+      "/data/user/0/app.basic.wallet/files/mesh-media/peer/a.png" &&
+      !galleryPathHasForbiddenChars("/data/user/0/app.basic.wallet/files/mesh-media/peer/a.png") &&
+      galleryPathHasForbiddenChars("/data/user/0/app.basic.wallet/files/mesh-media/../secret") &&
+      normalizeGalleryMime("image/jpg") === "image/jpeg" &&
+      normalizeGalleryMime("image/png") === "image/png" &&
+      normalizeGalleryMime("application/pdf") === null &&
+      canonicalPathInsideRoot(
+        "/data/data/app.basic.wallet/files/mesh-media/peer/a.png",
+        "/data/data/app.basic.wallet/files/mesh-media",
+      ) &&
+      !canonicalPathInsideRoot(
+        "/data/data/app.basic.wallet/cache/other.png",
+        "/data/data/app.basic.wallet/files/mesh-media",
+      ) &&
+      !symlinkComponentRejectsSave({
+        componentIsSymlink: true,
+        componentCanonical: "/data/data",
+        jailCanonical: "/data/data/app.basic.wallet/files/mesh-media",
+      }) &&
+      symlinkComponentRejectsSave({
+        componentIsSymlink: true,
+        componentCanonical: "/data/data/app.basic.wallet/files/mesh-media/peer/link.png",
+        jailCanonical: "/data/data/app.basic.wallet/files/mesh-media",
+      }) &&
+      gallerySavePathAccepted({
+        rawPath: "file:///data/user/0/app.basic.wallet/files/mesh-media/peer/a.png",
+        canonicalPath: "/data/data/app.basic.wallet/files/mesh-media/peer/a.png",
+        jailCanonical: "/data/data/app.basic.wallet/files/mesh-media",
+        symlinkInsideJail: false,
+      }) &&
+      !gallerySavePathAccepted({
+        rawPath: "/data/user/0/app.basic.wallet/cache/nostr-gallery-save/att_a_b.jpg",
+        canonicalPath: "/sdcard/att_a_b.jpg",
+        jailCanonical: "/data/data/app.basic.wallet/cache/nostr-gallery-save",
+        symlinkInsideJail: false,
+      }),
+  );
+  assert(
+    "preview save keeps the route that opened the preview",
+    previewSaveKeepsRoute("MeshDmThread-1", "MeshDmThread-1") &&
+      !previewSaveKeepsRoute("MeshDmThread-1", "ChatThread-2") &&
+      !previewSaveKeepsRoute("", "MeshDmThread-1"),
+  );
+  const meshScreen = read("app/src/screens/MeshDmThreadScreen.tsx");
+  const saveBlock = meshScreen.slice(meshScreen.indexOf("onSave={() => {"), meshScreen.indexOf("setPreviewSaving(false);"));
+  assert(
+    "mesh preview save does not navigate",
+    saveBlock.includes("previewSaveKeepsRoute") &&
+      saveBlock.includes("saveImageToGallery") &&
+      saveBlock.includes("logPreviewSaveSkip") &&
+      saveBlock.includes("chat.imageSaved") &&
+      saveBlock.includes('"no_preview"') &&
+      saveBlock.includes('"route_changed"') &&
+      saveBlock.includes('"permission"') &&
+      saveBlock.includes('"missing"') &&
+      saveBlock.includes('"busy"') &&
+      !saveBlock.includes("navigate(") &&
+      meshScreen.includes("onContentSizeChange") &&
+      meshScreen.includes("atBottomRef.current"),
+  );
+  const flushFiles = read("app/src/mesh/meshDmRuntime.ts");
+  const sendFileSrc = read("app/src/screens/meshDmSend.ts");
+  const pickSrc = read("app/src/screens/MeshDmThreadScreen.tsx");
+  assert(
+    "mesh preview save logs a reason code and confirms a completed save",
+    saveBlock.includes('logPreviewSaveSkip("no_preview")') &&
+      saveBlock.includes('logPreviewSaveSkip("route_changed")') &&
+      saveBlock.includes('logPreviewSaveSkip("permission")') &&
+      meshFileFailCode({ code: "PATH_JAIL", message: "/data/user/0/secret" }) === "jail" &&
+      meshFileFailCode(new Error("/data/user/0/secret")) === "unknown",
+  );
+  assert(
+    "mesh file send infers a missing document MIME, retries an undelivered file, and logs a reason code",
+    sanitizeChatMime("image/jpg") === "image/jpeg" &&
+      resolveMeshSendMime(null, "photo.JPG") === "image/jpeg" &&
+      resolveMeshSendMime("application/octet-stream", "note.pdf") === "application/pdf" &&
+      pickSrc.includes("resolveMeshSendMime") &&
+      pickSrc.includes("logMeshFileFail") &&
+      sendFileSrc.includes("notifyMeshDm()") &&
+      sendFileSrc.includes("noteMeshFileTransfer") &&
+      sendFileSrc.includes("logMeshFileFail") &&
+      flushFiles.includes("meshFileRetryCanStart") &&
+      flushFiles.includes("noteMeshFileTransfer") &&
+      flushFiles.includes('logMeshFileFail("persist")') &&
+      flushFiles.includes('logMeshFileFail("transfer")') &&
+      flushFiles.includes("retryFailedMeshDmFile") &&
+      pickSrc.includes("getContentUriAsync") &&
+      pickSrc.includes("retryFailedMeshDmFile"),
+  );
+  const retryStart = meshFileRetryBegin(createMeshFileRetryRecord(), 1_000);
+  const retryNoted = meshFileRetryNoteTransfer(retryStart, "t1");
+  assert(
+    "mesh file retry allows only one in-flight transfer",
+    retryNoted.inFlight &&
+      meshFileRetryCanStart(retryNoted, 1_000, true).ok === false &&
+      meshFileRetryCanStart(retryNoted, 1_000, true).ok === false &&
+      (meshFileRetryCanStart(retryNoted, 1_000, true) as { reason: string }).reason === "in_flight",
+  );
+  const retryFailed = meshFileRetryOnFailure(retryNoted, "t1", 2_000, 0);
+  assert(
+    "mesh file retry backs off and ignores a duplicate failure",
+    retryFailed.accepted &&
+      retryFailed.log &&
+      retryFailed.record.nextAt === 2_000 + meshFileRetryDelayMs(0, 0) &&
+      meshFileRetryDelayMs(0, 0) === 2_000 &&
+      meshFileRetryDelayMs(1, 0) === 4_000 &&
+      meshFileRetryDelayMs(2, 0) === 8_000 &&
+      meshFileRetryDelayMs(3, 0) === 16_000 &&
+      meshFileRetryDelayMs(4, 1) === 16_000 &&
+      meshFileRetryCanStart(retryFailed.record, 2_000, true).ok === false &&
+      (meshFileRetryCanStart(retryFailed.record, 2_000, true) as { reason: string }).reason === "backoff" &&
+      meshFileRetryCanStart(retryFailed.record, retryFailed.record.nextAt, true).ok === true &&
+      meshFileRetryOnFailure(retryFailed.record, "t1", 2_100, 0).accepted === false,
+  );
+  let capped = createMeshFileRetryRecord();
+  for (let attempt = 0; attempt < MESH_FILE_RETRY_MAX; attempt += 1) {
+    capped = meshFileRetryBegin(capped, 10_000 + attempt);
+    capped = meshFileRetryNoteTransfer(capped, `cap-${attempt}`);
+    capped = meshFileRetryOnFailure(capped, `cap-${attempt}`, 20_000 + attempt, 0).record;
+  }
+  assert(
+    "mesh file retry stops at the attempt cap and does not retry while disconnected",
+    capped.exhausted &&
+      capped.attempts === MESH_FILE_RETRY_MAX &&
+      meshFileRetryCanStart(capped, 40_000, true).ok === false &&
+      (meshFileRetryCanStart(capped, 40_000, true) as { reason: string }).reason === "exhausted" &&
+      meshFileRetryCanStart(createMeshFileRetryRecord(), 1_000, false).ok === false,
+  );
+  const progressStart = reduceMeshFileProgress(createMeshFileProgressState(), { type: "start", now: 1_000 });
+  const progressFirst = reduceMeshFileProgress(progressStart, {
+    type: "progress",
+    transferId: "t1",
+    sent: 2,
+    total: 10,
+    now: 1_000,
+  });
+  const progressThrottled = reduceMeshFileProgress(progressFirst, {
+    type: "progress",
+    transferId: "t1",
+    sent: 4,
+    total: 10,
+    now: 1_040,
+  });
+  const progressLater = reduceMeshFileProgress(progressThrottled, {
+    type: "progress",
+    transferId: "t1",
+    sent: 4,
+    total: 10,
+    now: 1_120,
+  });
+  const progressBack = reduceMeshFileProgress(progressLater, {
+    type: "progress",
+    transferId: "t1",
+    sent: 3,
+    total: 10,
+    now: 1_300,
+  });
+  const progressRetry = reduceMeshFileProgress(progressBack, { type: "start", now: 2_000 });
+  assert(
+    "mesh file progress throttles, stays monotonic, and resets on retry",
+    progressFirst.sent === 2 &&
+      progressThrottled.sent === 2 &&
+      progressLater.sent === 4 &&
+      progressBack.sent === 4 &&
+      progressRetry.sent === 0 &&
+      progressRetry.sawProgress === false &&
+      progressRetry.phase === "sending" &&
+      pickSrc.includes("useSyncExternalStore") &&
+      pickSrc.includes("subscribeMeshFileProgress") &&
+      flushFiles.includes("BasicBitchatMesh_onTransferProgress") &&
+      read("app/native/bitchat-mesh/BitchatMeshRadio.kt").includes("transferProgress") &&
+      read("app/native/bitchat-mesh/BitchatMeshRadio.kt").includes("100"),
+  );
+  const mediaJail = read("app/src/mesh/meshMediaStore.ts");
+  assert(
+    "mesh inbound jail compares canonical paths, including the Android data alias",
+    mediaJail.includes("meshCanonicalInsideRoot") &&
+      mediaJail.includes("canonicalizePath(uri)") &&
+      !mediaJail.includes("path.startsWith(base)") &&
+      meshCanonicalInsideRoot(
+        "/data/data/app.basic.wallet/cache/mesh-inbox/ab.bin",
+        "/data/data/app.basic.wallet/cache/mesh-inbox",
+      ) &&
+      meshRawPrefixWouldRejectAlias(
+        "/data/data/app.basic.wallet/cache/mesh-inbox/ab.bin",
+        "/data/user/0/app.basic.wallet/cache/mesh-inbox/",
+      ),
+  );
+  const galleryKtAfter = read("app/native/gallery-save/GallerySaveModule.kt");
+  assert(
+    "GallerySave rejects symlinks inside the jail and allows the platform data alias",
+    galleryKtAfter.includes("symlinkInsideJail") &&
+      galleryKtAfter.includes("canonicalFile") &&
+      galleryKtAfter.includes("/data/user/0") &&
+      !galleryKtAfter.includes("if (hasSymlink(original))"),
+  );
+  const gallerySaveJs = read("app/src/media/saveImageToGallery.ts");
+  const galleryPermissionJs = read("app/src/media/galleryPermission.ts");
+  const meshPick = read("app/src/screens/MeshDmThreadScreen.tsx");
+  const compressAlert = meshPick.slice(
+    meshPick.indexOf("chat.meshDmFileCap"),
+    meshPick.indexOf("chat.meshDmFileCap") + 700,
+  );
+  assert(
+    "GallerySave publishes Pictures/Basic, scans the legacy public directory, and logs only the error code",
+    galleryKtAfter.includes("Pictures/Basic/") &&
+      galleryKtAfter.includes("RELATIVE_PATH") &&
+      galleryKtAfter.includes("IS_PENDING") &&
+      galleryKtAfter.includes("publish") &&
+      galleryKtAfter.includes("insertLegacy") &&
+      galleryKtAfter.includes("MediaScannerConnection") &&
+      galleryKtAfter.includes("Log.w(TAG, \"fail $code\")") &&
+      !galleryKtAfter.includes("e.message") &&
+      gallerySaveJs.includes("logGallerySaveFail") &&
+      gallerySaveFailCode({ code: "GALLERY_SAVE", message: "publish" }) === "publish" &&
+      gallerySaveFailCode(new Error("/data/user/0/secret")) === "unknown",
+  );
+  assert(
+    "over-cap image alert offers Compress and resend, and compression must shrink the file",
+    compressAlert.includes("chat.meshDmCompressResend") &&
+      compressAlert.includes("onCompress(copied.path") &&
+      meshPick.includes("compressed.size >= before") &&
+      meshPick.includes("compressed.size > cap"),
+  );
+  assert(
+    "gallery permission is requested only when the platform API needs it",
+    galleryReadPermissionForApi(36) === null &&
+      galleryReadPermissionForApi(33) === null &&
+      galleryReadPermissionForApi(32) === "READ_EXTERNAL_STORAGE" &&
+      gallerySavePermissionForApi(29) === null &&
+      gallerySavePermissionForApi(28) === "WRITE_EXTERNAL_STORAGE" &&
+      galleryPermissionJs.includes("beginOsPickerLatch") &&
+      galleryPermissionJs.includes("Linking.openSettings") &&
+      meshPick.includes("ensureGalleryReadPermission") &&
+      meshPick.slice(meshPick.indexOf("async function onPickImage")).indexOf("beginOsPickerLatch") <
+        meshPick.slice(meshPick.indexOf("async function onPickImage")).indexOf("ensureGalleryReadPermission"),
+  );
+  const splashAppJson = read("app/app.json");
+  const releaseShSplash = read("scripts/build-release-apk.sh");
+  const splashPatch = read("app/scripts/patch-splash-icon.sh");
+  const iconSync = read("scripts/sync-android-icons.sh");
+  assert(
+    "splash config keeps a square contain icon and the release script patches the Android 12 icon",
+    splashAppJson.includes('"imageWidth": 200') &&
+      splashAppJson.includes('"resizeMode": "contain"') &&
+      splashAppJson.includes("./assets/splash.png") &&
+      releaseShSplash.includes("patch-splash-icon.sh") &&
+      releaseShSplash.indexOf("expo prebuild") < releaseShSplash.indexOf("sync-android-icons.sh") &&
+      releaseShSplash.indexOf("sync-android-icons.sh") < releaseShSplash.indexOf("patch-splash-icon.sh") &&
+      splashPatch.includes('android:width="288dp"') &&
+      splashPatch.includes('android:height="288dp"') &&
+      splashPatch.includes("splashscreen_icon") &&
+      splashPatch.includes("removed stale splash files") &&
+      splashPatch.includes("drawable-night") === false &&
+      !iconSync.includes("splashscreen_logo-$dens.png") &&
+      iconSync.includes("kept prebuild splash logos"),
+  );
+  const fileBubbleHeight = read("app/src/components/chat/ChatFileBubble.tsx");
+  assert(
+    "Nostr image bubble reserves its preview height before the bitmap paints",
+    fileBubbleHeight.includes("styles.preview") &&
+      fileBubbleHeight.includes("MAX_PREVIEW_BYTES") &&
+      fileBubbleHeight.includes('localStatus === "ready"'),
+  );
+  const scanRoots = [
+    join(repoRoot, "app/src"),
+    join(repoRoot, "app/native"),
+    join(repoRoot, "app/scripts"),
+    join(repoRoot, "scripts"),
+    join(repoRoot, "native"),
+  ];
+  const bannedNative: string[] = [];
+  for (const root of scanRoots) {
+    for (const abs of walk(root)) {
+      const rel = relative(repoRoot, abs);
+      if (rel === "app/scripts/check-mesh.ts") continue;
+      if (rel.includes("PickerLeave")) bannedNative.push(rel);
+      if (!/\.(ts|tsx|kt|sh|java)$/.test(rel)) continue;
+      const src = read(rel);
+      if (src.includes("onUserLeaveHint") || src.includes("processImportance") || src.includes("PickerLeave")) {
+        bannedNative.push(rel);
+      }
+    }
+  }
+  assert(
+    "repo has no picker-leave native module or leave-hint signals",
+    bannedNative.length === 0,
+    bannedNative.join(", "),
+  );
 
   if (failed > 0) {
     console.error(`check:mesh failed: ${failed}`);

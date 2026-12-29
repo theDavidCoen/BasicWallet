@@ -6,6 +6,7 @@
 import { AppState, type AppStateStatus } from "react-native";
 import { subscribeAppUnlocked } from "../security/appLockEvents";
 import { isOsShareSheetActive } from "../security/osShareSheet";
+import { readOsPickerLatchView } from "../security/osPickerLatch";
 import { readPrivacySettings } from "../security/privacySettings";
 
 let latchStarted = false;
@@ -38,7 +39,21 @@ export function startMeshLockLatch(): void {
   AppState.addEventListener("change", (next: AppStateStatus) => {
     if (next === "background") {
       if (!snapshotReady) backgroundDuringWait = true;
-      if (snapshotReady && mountLockEnabled === true && !isOsShareSheetActive()) {
+      if (isOsShareSheetActive()) {
+        return;
+      }
+      const view = readOsPickerLatchView(Date.now());
+      if (view.backgroundDecision === "exempt") {
+        return;
+      }
+      if (snapshotReady && mountLockEnabled === true) {
+        locked = true;
+      }
+      return;
+    }
+    if (next === "active") {
+      const view = readOsPickerLatchView(Date.now());
+      if (view.activeDecision === "lock" && mountLockEnabled) {
         locked = true;
       }
     }

@@ -81,8 +81,9 @@ import { SheetHost } from "./SheetHost";
 import { AppLockGate } from "../security/AppLockGate";
 import { UserPresenceHost } from "../security/UserPresenceHost";
 import { useEffect } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
 import { colors } from "../theme/colors";
+import { markWalletReady, resetWalletReady } from "../boot/bootReady";
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -101,6 +102,17 @@ const navTheme = {
 export function RootNavigator() {
   const { ready, hasWallet, sessionPhase, engineBootAllowed } = useWallet();
   const navigationRef = useNavigationContainerRef<RootStackParamList>();
+
+  useEffect(() => {
+    resetWalletReady();
+    return () => {
+      resetWalletReady();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (ready) markWalletReady();
+  }, [ready]);
   // Home shell only after unlock + warmup (not under a locked overlay).
   const navMounted =
     hasWallet && engineBootAllowed && sessionPhase !== "warming";
@@ -121,11 +133,7 @@ export function RootNavigator() {
   }, [ready, navMounted, navigationRef]);
 
   if (!ready) {
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.bg, alignItems: "center", justifyContent: "center" }}>
-        <ActivityIndicator color={colors.fg} />
-      </View>
-    );
+    return <View style={{ flex: 1, backgroundColor: "#000000" }} />;
   }
 
   // One AppLockGate for the whole session — remounting around warmup caused a

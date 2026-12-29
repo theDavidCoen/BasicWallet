@@ -115,6 +115,11 @@ Release and offline builders install from the committed lockfile only
 (`npm ci` or the repo install). Do not run `npx expo install` on the offline
 builder. These modules use the Android photo picker and the Storage Access
 Framework. `app.json` does not add `READ_MEDIA_*` or `READ_EXTERNAL_STORAGE`.
+On API 33+ the photo picker needs no gallery permission. On API 32 and below
+the app asks for `READ_EXTERNAL_STORAGE` when the picker opens. Save asks for
+`WRITE_EXTERNAL_STORAGE` only on API 28 and below. The release permission
+assert still expects `READ_EXTERNAL_STORAGE` maxSdk 32,
+`WRITE_EXTERNAL_STORAGE` maxSdk 32, and `READ_MEDIA_IMAGES` maxSdk 33.
 
 ## Icon
 
@@ -133,13 +138,17 @@ byte-copying approved store masters; do not re-encode in CI.
 | Android 13+ monochrome | `app/assets/android-icon-monochrome.png` (`1024×1024` RGBA, black silhouette) |
 | Status-bar notification small icon | `app/assets/notification-icon.png` (`96×96` RGBA white on transparent) |
 | Expo splash | `app/assets/splash.png` (`1284×1284` RGB) |
-| Per-density splash logos | `app/assets/android-splash/splashscreen_logo-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}.png` |
+| Legacy full-screen splash masters | `app/assets/android-splash/splashscreen_logo-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}.png` (portrait; not copied into the Android 12 splash icon) |
 
 `expo-notifications` in `app/app.json` points at `./assets/notification-icon.png`
 with `"color": "#FFFFFF"`. After `expo prebuild`, run `scripts/sync-android-icons.sh`
-(ImageMagick `magick`) to push masters into gitignored `app/android/.../res`
-(`mipmap-*/ic_launcher*.webp`, `drawable-*/splashscreen_logo.png`,
-`drawable-*/notification_icon.png` at 24–96 px).
+(ImageMagick `magick`) to push launcher and notification masters into gitignored
+`app/android/.../res` (`mipmap-*/ic_launcher*.webp`,
+`drawable-*/notification_icon.png` at 24–96 px). Prebuild writes the square
+Android 12 splash icon from `app/assets/splash.png` into
+`drawable-*/splashscreen_logo.png`. The sync script leaves those prebuild logos
+in place. `app/scripts/patch-splash-icon.sh` then removes stale splash files and
+checks that the density logos the splash theme uses are square.
 
 **Legacy vector sources** (kept in-tree, not used for store PNGs):
 

@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { isPickerLatchFreezeException } from "./pickerLatchFreeze";
 import {
   classifyOutboxPayload,
   filterBlockedThreadMessages,
@@ -1511,7 +1512,9 @@ function main(): void {
       f.startsWith("app/src/exit/") ||
       f.startsWith("app/native/pair-gatt/");
     if (!frozen) return false;
-    return !isBasicAlertImportOnlyChange(repoRoot, f, base);
+    if (isBasicAlertImportOnlyChange(repoRoot, f, base)) return false;
+    if (isPickerLatchFreezeException(repoRoot, f, base)) return false;
+    return true;
   });
   assert("forbidden paths other than allowed exceptions are unchanged", forbiddenHit.length === 0, forbiddenHit.join(", "));
 
