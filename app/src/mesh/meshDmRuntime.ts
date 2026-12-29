@@ -16,6 +16,7 @@ import {
   insertMeshMedia,
   listMeshDmMessages,
   listMeshNpubLinks,
+  listOutboundMeshFilePeerIds,
   listRetryableOutboundMeshDm,
   markOutboundMeshDmPending,
   readMeshMedia,
@@ -41,6 +42,7 @@ import {
 import { applyInboundMeshDm, applyMeshDmReceipt, type MeshInboundStore } from "./meshDmInbound";
 import { meshFileFailReasonTerminal } from "./meshFileReceiptBind";
 import {
+  holdMeshFileSlot,
   meshFileSlotHeld,
   onMeshFileBoundDelivery,
   onMeshFileTerminalUnbound,
@@ -54,7 +56,7 @@ import {
   hasMeshDmDelivered,
   writeMeshPeerFavoritedUs,
 } from "./meshDmStore";
-import { readMeshSetting } from "./meshStore";
+import { listMeshSettingKeys, readMeshSetting } from "./meshStore";
 import { getMeshRuntimeSnapshot } from "./meshRuntime";
 
 type DmListener = () => void;
@@ -320,6 +322,28 @@ function inboundStore(): MeshInboundStore {
       return rows.filter((row) => row.direction === "out").map((row) => row.wire_id);
     },
     readAwaitingWireId: async (peerIdHex) => readMeshSetting(`fileAwaiting:${peerIdHex}`),
+    readOutboundFile: async (peerIdHex, wireId) => {
+      const rows = await listMeshDmMessages(peerIdHex);
+      const row = rows.find((item) => item.wire_id === wireId && item.direction === "out");
+      return row
+        ? { direction: row.direction, kind: row.kind, status: row.status, fail_reason: row.fail_reason ?? null }
+        : null;
+    },
+    readQueuedWireIds: async (peerIdHex) => {
+      const raw = await readMeshSetting(`fileQueued:${peerIdHex}`);
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+      } catch {
+        return [];
+      }
+    },
+    hasDelivered: hasMeshDmDelivered,
+    clearAwaitingWireId: async (peerIdHex) => {
+      const { deleteMeshSetting } = await import("./meshStore");
+      await deleteMeshSetting(`fileAwaiting:${peerIdHex}`);
+    },
     insertReceipt: insertMeshDmReceipt,
     onBoundDelivery: async (peerIdHex, wireId) => {
       dmRetry.delete(`${peerIdHex}:${wireId}`);
@@ -461,7 +485,10 @@ function retryBackoffMs(attempts: number): number {
 }
 
 export function flushPendingMeshDm(livePeerIds: readonly string[]): Promise<void> {
-  const run = flushTail.then(() => flushPendingMeshDmNow(livePeerIds));
+  const run = flushTail.then(async () => {
+    await fileRebuildReady;
+    await flushPendingMeshDmNow(livePeerIds);
+  });
   flushTail = run.then(
     () => undefined,
     () => undefined,
@@ -631,14 +658,51 @@ export async function markMeshDmPendingOnPause(): Promise<void> {
   notify();
 }
 
+let fileRebuildReady: Promise<void> = Promise.resolve();
+let publicChatOpenHandler: (() => void) | null = null;
+
+export function setMeshPublicChatOpenHandler(handler: (() => void) | null): void {
+  publicChatOpenHandler = handler;
+}
+
+export async function consumePendingMeshPublicChat(): Promise<void> {
+  const mod = meshNativeModule();
+  if (!mod?.consumeMeshPublicChat) return;
+  try {
+    const open = await mod.consumeMeshPublicChat();
+    if (open && publicChatOpenHandler) publicChatOpenHandler();
+  } catch {
+    /* tap path is best effort */
+  }
+}
+
+export async function rebuildMeshFilePeersOnStart(): Promise<void> {
+  await markOutboundMeshDmPending();
+  const peers = new Set<string>();
+  for (const key of await listMeshSettingKeys()) {
+    const match = /^(?:fileAwaiting|fileQueued|fileGraceUntil):([0-9a-f]{16})$/.exec(key);
+    if (match?.[1]) peers.add(match[1]);
+  }
+  for (const peer of await listOutboundMeshFilePeerIds()) {
+    if (meshPeerIdOk(peer)) peers.add(peer);
+  }
+  for (const peer of peers) {
+    await rebuildMeshFilePeer(outboundPorts(), peer);
+    if (await readMeshSetting(`fileAwaiting:${peer}`)) holdMeshFileSlot(peer);
+  }
+}
+
 export function startMeshDmRuntime(): void {
   if (started) return;
   started = true;
-  void markOutboundMeshDmPending().catch(() => undefined);
+  fileRebuildReady = rebuildMeshFilePeersOnStart().catch(() => undefined);
   const emitter = meshEventEmitter();
   if (!emitter) return;
   emitter.addListener("BasicBitchatMesh_onMeshDmOpen", () => {
     void consumePendingMeshDmOpen();
+  });
+  emitter.addListener("BasicBitchatMesh_onMeshPublicChatOpen", () => {
+    void consumePendingMeshPublicChat();
   });
   emitter.addListener("BasicBitchatMesh_onDm", (ev: {
     peerIdHex?: string;
@@ -691,7 +755,10 @@ export function startMeshDmRuntime(): void {
     const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
     const messageId = ev.messageId ?? "";
     if (!meshPeerIdOk(peer) || !meshMessageIdOk(messageId) || !ev.kind) return;
-    void applyMeshDmReceipt({ peerIdHex: peer, messageId, kind: ev.kind }, inboundStore());
+    void (async () => {
+      await fileRebuildReady;
+      await applyMeshDmReceipt({ peerIdHex: peer, messageId, kind: ev.kind }, inboundStore());
+    })();
   });
   emitter.addListener("BasicBitchatMesh_onSession", (ev: { peerIdHex?: string; up?: boolean; type?: string }) => {
     const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
@@ -793,7 +860,10 @@ export function startMeshDmRuntime(): void {
     })();
   });
   AppState.addEventListener("change", (next) => {
-    if (next === "active") void consumePendingMeshDmOpen();
+    if (next === "active") {
+      void consumePendingMeshDmOpen();
+      void consumePendingMeshPublicChat();
+    }
   });
   subscribeMeshLockUnlock(() => {
     void sendFocusedMeshDmReads();

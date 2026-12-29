@@ -99,6 +99,7 @@ export function MeshBluetoothChatScreen() {
   const [composer, setComposer] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [blockedMeshIds, setBlockedMeshIds] = useState<Set<string>>(new Set());
+  const [blockedNicknames, setBlockedNicknames] = useState<Set<string>>(new Set());
   const [blockedLoad, setBlockedLoad] = useState<MeshBlockedPeerLoadState>("loading");
   const [sending, setSending] = useState(false);
   const [keyboardTopY, setKeyboardTopY] = useState<number | null>(null);
@@ -120,6 +121,13 @@ export function MeshBluetoothChatScreen() {
       .then((rows) => {
         if (!mountedRef.current) return;
         setBlockedMeshIds(new Set(rows.map((row) => row.peer_id_hex.trim().toLowerCase())));
+        setBlockedNicknames(
+          new Set(
+            rows
+              .map((row) => (row.nickname ?? "").trim().toLowerCase())
+              .filter((name) => name.length > 0),
+          ),
+        );
         setBlockedLoad("ready");
       })
       .catch(() => {
@@ -465,10 +473,18 @@ export function MeshBluetoothChatScreen() {
         {(() => {
           const query = meshMentionQuery(composer);
           if (query == null) return null;
+          if (blockedLoad !== "ready") return null;
+          const blocked = new Set(blockedNicknames);
+          for (const peer of snap.peers) {
+            if (blockedMeshIds.has(peer.peerIdHex.trim().toLowerCase())) {
+              const nick = peer.nickname.trim().toLowerCase();
+              if (nick) blocked.add(nick);
+            }
+          }
           const suggestions = meshMentionCandidates(
             query,
             snap.peers.map((peer) => peer.nickname),
-            { selfNickname: snap.nickname },
+            { selfNickname: snap.nickname, blocked },
           );
           if (suggestions.length === 0) return null;
           return (

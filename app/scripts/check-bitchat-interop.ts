@@ -38,6 +38,7 @@ import {
   resetMeshFileOutboundMemory,
   retryFailedMeshFileQueued,
   startMeshFileSend,
+  meshFileSlotHeld,
   startQueuedHead,
   tryTakeMeshFileSlot,
   type MeshFileOutboundPorts,
@@ -112,6 +113,25 @@ function memoryInbound() {
     listOutboundWireIds: async (peer) =>
       [...rows.values()].filter((row) => row.peer === peer && row.direction === "out").map((row) => row.wire),
     readAwaitingWireId: async (peer) => settings.get(`fileAwaiting:${peer}`) ?? null,
+    readOutboundFile: async (peer, wire) => {
+      const row = rows.get(`${peer}:${wire}`);
+      if (!row || row.direction !== "out") return null;
+      return row;
+    },
+    readQueuedWireIds: async (peer) => {
+      const raw = settings.get(`fileQueued:${peer}`);
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+      } catch {
+        return [];
+      }
+    },
+    hasDelivered: async (peer, wire) => receipts.some((row) => row.peer === peer && row.id === wire && row.kind === "delivered"),
+    clearAwaitingWireId: async (peer) => {
+      settings.delete(`fileAwaiting:${peer}`);
+    },
     insertReceipt: async (peer, id, kind) => {
       receipts.push({ peer, id, kind });
     },
@@ -321,6 +341,27 @@ assert("mention match is case insensitive", meshTextMentionsLocal("hello @NICK",
 assert("hash suffix is ignored", meshTextMentionsLocal("hello @nick#abcd", "nick"));
 assert("space nickname matches", meshTextMentionsLocal("hi @David Xiaomi", "David Xiaomi"));
 assert("hyphen nickname matches", meshTextMentionsLocal("hi @mesh-name", "mesh-name"));
+assert(
+  "unicode fold keeps a space nickname mention",
+  meshTextMentionsLocal("İİ @David Xiaomi", "David Xiaomi"),
+);
+assert(
+  "unicode fold keeps a hyphen nickname mention",
+  meshTextMentionsLocal("İİ @mesh-name", "mesh-name"),
+);
+assert(
+  "unicode fold highlight covers the space nickname",
+  findMeshMentions("İİ @David Xiaomi", "David Xiaomi").some(
+    (span) => span.local && span.token === "@David Xiaomi",
+  ),
+);
+assert(
+  "blocked nicknames stay out of autocomplete",
+  meshMentionCandidates("", ["blockednick", "oknick"], {
+    selfNickname: "me",
+    blocked: new Set(["blockednick"]),
+  }).join(",") === "oknick",
+);
 assert("a@nick is not a mention", !meshTextMentionsLocal("a@nick", "nick"));
 assert(
   "duplicate nicks notify if any matches local",
@@ -975,6 +1016,142 @@ assert("favorite text is not a mention requirement", findMeshMentions("[FAVORITE
   releaseMeshFileSlot(peer);
 }
 
+{
+  const mem = memoryInbound();
+  mem.settings.set(`fileAwaiting:${peer}`, "file-a");
+  mem.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer,
+    wire: "file-a",
+    kind: "file",
+    body: "a.jpg",
+    status: "failed",
+    fail_reason: null,
+    direction: "out",
+  });
+  await applyMeshDmReceipt(
+    { peerIdHex: peer, messageId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", kind: "delivered" },
+    mem.store,
+  );
+  assert(
+    "UUID against a failed awaiting key stores no delivered receipt",
+    !mem.receipts.some((row) => row.id === "file-a" && row.kind === "delivered"),
+  );
+}
+
+{
+  const mem = memoryInbound();
+  mem.settings.set(`fileAwaiting:${peer}`, "file-gone");
+  await applyMeshDmReceipt(
+    { peerIdHex: peer, messageId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", kind: "delivered" },
+    mem.store,
+  );
+  assert(
+    "UUID against a missing awaiting row stores no delivered receipt",
+    mem.receipts.length === 0,
+  );
+}
+
+{
+  const mem = memoryInbound();
+  mem.settings.set(`fileAwaiting:${peer}`, "file-q");
+  mem.settings.set(`fileQueued:${peer}`, JSON.stringify(["file-q"]));
+  mem.rows.set(`${peer}:file-q`, {
+    id: `${peer}:file-q`,
+    peer,
+    wire: "file-q",
+    kind: "file",
+    body: "q.jpg",
+    status: "pending",
+    fail_reason: null,
+    direction: "out",
+  });
+  await applyMeshDmReceipt(
+    { peerIdHex: peer, messageId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", kind: "delivered" },
+    mem.store,
+  );
+  assert(
+    "UUID against a queued awaiting key stores no delivered receipt",
+    !mem.receipts.some((row) => row.id === "file-q"),
+  );
+}
+
+{
+  const box = memoryOutbound();
+  box.ports.sendPrivateFile = async () => {
+    throw new Error("send");
+  };
+  box.rows.set(`${peer}:file-q`, {
+    id: `${peer}:file-q`,
+    peer_id_hex: peer,
+    wire_id: "file-q",
+    kind: "file",
+    direction: "out",
+    body: "q.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  box.media.set(`${peer}:file-q`, { path: "/m/q.jpg", file_name: "q.jpg", mime: "image/jpeg", size: 10 });
+  box.settings.set(`fileQueued:${peer}`, JSON.stringify(["file-q"]));
+  await startQueuedHead(box.ports, peer);
+  assert(
+    "queued send throw after awaiting persist keeps the slot",
+    box.settings.get(`fileAwaiting:${peer}`) === "file-q" && meshFileSlotHeld(peer),
+  );
+  assert(
+    "queued send throw leaves the awaiting row recoverable",
+    box.rows.get(`${peer}:file-q`)?.status === "pending",
+  );
+}
+
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  box.media.set(`${peer}:file-a`, { path: "/m/a.jpg", file_name: "a.jpg", mime: "image/jpeg", size: 10 });
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-b",
+    media: { path: "/m/b.jpg", file_name: "b.jpg", mime: "image/jpeg", size: 10 },
+  });
+  assert(
+    "restart pick does not overwrite a persisted awaiting row",
+    outcome === "queued" &&
+      box.sends.length === 0 &&
+      box.settings.get(`fileAwaiting:${peer}`) === "file-a" &&
+      (await readMeshFileQueue(box.ports, peer)).includes("file-b"),
+  );
+}
+
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "failed",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  await rebuildMeshFilePeer(box.ports, peer);
+  assert("rebuild clears a failed-only stale awaiting key", !box.settings.get(`fileAwaiting:${peer}`));
+}
+
 const sendSrc = readFileSync(join(repoRoot, "app/src/screens/meshDmSend.ts"), "utf8");
 const runtimeSrc = readFileSync(join(repoRoot, "app/src/mesh/meshDmRuntime.ts"), "utf8");
 const nickSrc = readFileSync(join(repoRoot, "app/src/mesh/meshRuntime.ts"), "utf8");
@@ -988,6 +1165,39 @@ assert(
 const threadSrc = readFileSync(join(repoRoot, "app/src/screens/MeshDmThreadScreen.tsx"), "utf8");
 assert("production non-Basic picks use the 248 send path", threadSrc.includes("if (nonBasic)") && threadSrc.includes("startMeshFileSend"));
 assert("onCompress is unreachable for production non-Basic sends", threadSrc.includes('classifyMeshFilePeer(peerIdHex) === "non_basic") return'));
+const startAt = runtimeSrc.indexOf("export function startMeshDmRuntime");
+const startSrc = startAt >= 0 ? runtimeSrc.slice(startAt) : "";
+const rebuildAt = startSrc.indexOf("rebuildMeshFilePeersOnStart");
+const receiptAt = startSrc.indexOf("BasicBitchatMesh_onReceipt");
+assert(
+  "mesh start rebuilds file keys before receipt bind",
+  rebuildAt >= 0 && receiptAt >= 0 && rebuildAt < receiptAt,
+);
+assert(
+  "receipt bind waits for the mesh-start rebuild",
+  runtimeSrc.includes("fileRebuildReady") && runtimeSrc.includes("await fileRebuildReady"),
+);
+const navSrc = readFileSync(join(repoRoot, "app/src/navigation/RootNavigator.tsx"), "utf8");
+assert(
+  "public chat open event is consumed while JS is alive",
+  runtimeSrc.includes("BasicBitchatMesh_onMeshPublicChatOpen") &&
+    runtimeSrc.includes("consumePendingMeshPublicChat") &&
+    navSrc.includes("setMeshPublicChatOpenHandler") &&
+    navSrc.includes("MeshBluetoothChat"),
+);
+assert(
+  "public chat open is consumed again on foreground",
+  runtimeSrc.includes('next === "active"') && runtimeSrc.includes("consumePendingMeshPublicChat"),
+);
+const chatSrc = readFileSync(join(repoRoot, "app/src/screens/MeshBluetoothChatScreen.tsx"), "utf8");
+assert(
+  "autocomplete passes blocked nicknames",
+  chatSrc.includes("meshMentionCandidates") && chatSrc.includes("blockedNicknames") && chatSrc.includes("blocked }"),
+);
+assert(
+  "new pick queues while a persisted awaiting row exists",
+  threadSrc.includes("Boolean(awaiting)") && threadSrc.includes("fileAwaiting:"),
+);
 
 const rustCwd = join(repoRoot, "native/rust/bitchat-mesh-jni");
 const rustFrags = execSync("cargo test --offline --test non_basic_fragments", {

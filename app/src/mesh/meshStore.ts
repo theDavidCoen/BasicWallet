@@ -35,6 +35,11 @@ export async function deleteMeshSetting(key: string): Promise<void> {
   db.runSync("DELETE FROM mesh_settings WHERE k = ?", [key]);
 }
 
+export async function listMeshSettingKeys(): Promise<string[]> {
+  const db = await openMeshDatabase();
+  return db.getAllSync<{ k: string }>("SELECT k FROM mesh_settings").map((row) => row.k);
+}
+
 export async function readMeshEnabled(): Promise<boolean> {
   return (await readMeshSetting("enabled")) === "1";
 }

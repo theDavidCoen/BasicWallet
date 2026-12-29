@@ -418,9 +418,10 @@ export function MeshDmThreadScreen() {
         mime: sendMime,
         size: copied.size,
       };
-      const busy = !tookSlot || (await meshFileGraceBlocks(ports, peerIdHex));
+      const awaiting = await ports.readSetting(`fileAwaiting:${peerIdHex.trim().toLowerCase()}`);
+      const busy = !tookSlot || Boolean(awaiting) || (await meshFileGraceBlocks(ports, peerIdHex));
       if (busy) {
-        if (tookSlot) releaseMeshFileSlot(peerIdHex);
+        if (tookSlot && !awaiting) releaseMeshFileSlot(peerIdHex);
         await queueMeshFilePick(ports, { peerIdHex, wireId: messageId, media });
         queued = true;
         return;

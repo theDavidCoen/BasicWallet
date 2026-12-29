@@ -4,7 +4,7 @@ import {
   meshFavoriteSystemBody,
   parseMeshFavoriteControl,
 } from "./meshFavoriteControl";
-import { bindMeshFileDeliveryReceipt } from "./meshFileReceiptBind";
+import { bindMeshFileDeliveryReceipt, meshFileFailReasonTerminal } from "./meshFileReceiptBind";
 import { meshMessageIdOk, meshPeerIdOk } from "./meshFileSanitize";
 
 export type MeshInboundDmEvent = {
@@ -47,6 +47,18 @@ export type MeshInboundStore = {
   setSaveError: (value: string | null) => void;
   listOutboundWireIds: (peerIdHex: string) => Promise<string[]>;
   readAwaitingWireId: (peerIdHex: string) => Promise<string | null>;
+  readOutboundFile: (
+    peerIdHex: string,
+    wireId: string,
+  ) => Promise<{
+    direction: string;
+    kind: string;
+    status: string;
+    fail_reason?: string | null;
+  } | null>;
+  readQueuedWireIds: (peerIdHex: string) => Promise<string[]>;
+  hasDelivered: (peerIdHex: string, wireId: string) => Promise<boolean>;
+  clearAwaitingWireId: (peerIdHex: string) => Promise<void>;
   insertReceipt: (peerIdHex: string, messageId: string, kind: string, atMs: number) => Promise<void>;
   onBoundDelivery: (peerIdHex: string, wireId: string) => Promise<void>;
   now: () => number;
@@ -132,6 +144,21 @@ export async function applyInboundMeshDm(ev: MeshInboundDmEvent, store: MeshInbo
   store.notifyUi();
 }
 
+async function liveAwaitingWireId(
+  store: MeshInboundStore,
+  peer: string,
+  awaiting: string,
+): Promise<string | null> {
+  const row = await store.readOutboundFile(peer, awaiting);
+  if (!row || row.direction !== "out" || row.kind !== "file") return null;
+  if (row.status === "failed" || meshFileFailReasonTerminal(row.fail_reason)) return null;
+  if (await store.hasDelivered(peer, awaiting)) return null;
+  const queued = await store.readQueuedWireIds(peer);
+  if (queued.includes(awaiting)) return null;
+  if (row.status !== "pending" && row.status !== "sending" && row.status !== "sent") return null;
+  return awaiting;
+}
+
 export async function applyMeshDmReceipt(
   ev: MeshInboundReceiptEvent,
   store: MeshInboundStore,
@@ -142,11 +169,13 @@ export async function applyMeshDmReceipt(
   const outbound = await store.listOutboundWireIds(peer);
   const matches = outbound.includes(messageId) || outbound.some((id) => messageId === id || messageId.startsWith(`${id}#`));
   const awaiting = await store.readAwaitingWireId(peer);
+  const liveAwaiting = awaiting ? await liveAwaitingWireId(store, peer, awaiting) : null;
+  if (awaiting && !liveAwaiting) await store.clearAwaitingWireId(peer);
   const decision = bindMeshFileDeliveryReceipt({
     receiptId: messageId,
     kind: ev.kind,
     matchesOutboundWireId: matches,
-    awaitingWireId: awaiting,
+    awaitingWireId: liveAwaiting,
   });
   if (decision.action === "drop") return;
   const boundId = decision.action === "bind" ? decision.wireId : messageId;

@@ -93,16 +93,18 @@ export function findMeshMentions(
 
   for (const name of tolerantNeedles(localNickname, peerNicknames)) {
     const needle = `@${name}`;
-    const lowerText = text.toLowerCase();
-    const lowerNeedle = needle.toLowerCase();
+    const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
     let from = 0;
     while (from < text.length) {
-      const at = lowerText.indexOf(lowerNeedle, from);
-      if (at < 0) break;
+      pattern.lastIndex = from;
+      const found = pattern.exec(text);
+      if (!found || found.index < from) break;
+      const at = found.index;
+      const matched = found[0];
       const before = at === 0 ? undefined : text[at - 1];
-      const after = text[at + needle.length];
+      const after = text[at + matched.length];
       if (isMentionBoundary(before) && (after == null || !/[\p{L}0-9_]/u.test(after) || /[\s.\-]/.test(name))) {
-        mark(at, at + needle.length, text.slice(at, at + needle.length), nicknameEquals(name, localNickname));
+        mark(at, at + matched.length, text.slice(at, at + matched.length), nicknameEquals(name, localNickname));
       }
       from = at + 1;
     }

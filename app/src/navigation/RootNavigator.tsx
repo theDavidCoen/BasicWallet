@@ -46,7 +46,12 @@ import { ChatThreadScreen } from "../screens/ChatThreadScreen";
 import { MeshBluetoothChatScreen } from "../screens/MeshBluetoothChatScreen";
 import { MeshDmThreadScreen } from "../screens/MeshDmThreadScreen";
 import { MeshDmAmountScreen } from "../screens/MeshDmAmountScreen";
-import { consumePendingMeshDmOpen, setMeshDmOpenHandler } from "../mesh/meshDmRuntime";
+import {
+  consumePendingMeshDmOpen,
+  consumePendingMeshPublicChat,
+  setMeshDmOpenHandler,
+  setMeshPublicChatOpenHandler,
+} from "../mesh/meshDmRuntime";
 import { BlockedSendersScreen } from "../screens/BlockedSendersScreen";
 import { ChatAmountScreen } from "../screens/ChatAmountScreen";
 import { ExportNsecWarningScreen } from "../screens/ExportNsecWarningScreen";
@@ -128,13 +133,15 @@ export function RootNavigator() {
     setMeshDmOpenHandler((peerIdHex) => {
       navigationRef.navigate("MeshDmThread", { peerIdHex });
     });
-    void consumePendingMeshDmOpen();
-    void import("../mesh/meshNative").then(({ meshNativeModule }) => {
-      void meshNativeModule()?.consumeMeshPublicChat?.().then((open) => {
-        if (open) navigationRef.navigate("MeshBluetoothChat");
-      });
+    setMeshPublicChatOpenHandler(() => {
+      navigationRef.navigate("MeshBluetoothChat");
     });
-    return () => setMeshDmOpenHandler(null);
+    void consumePendingMeshDmOpen();
+    void consumePendingMeshPublicChat();
+    return () => {
+      setMeshDmOpenHandler(null);
+      setMeshPublicChatOpenHandler(null);
+    };
   }, [ready, navMounted, navigationRef]);
 
   if (!ready) {

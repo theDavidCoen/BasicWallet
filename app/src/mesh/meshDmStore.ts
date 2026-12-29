@@ -332,6 +332,15 @@ export async function listMeshDmUnreadTotal(): Promise<number> {
   return row?.total ?? 0;
 }
 
+export async function listOutboundMeshFilePeerIds(): Promise<string[]> {
+  const db = await openMeshDatabase();
+  return db
+    .getAllSync<{ peer_id_hex: string }>(
+      "SELECT DISTINCT peer_id_hex FROM mesh_dm_message WHERE direction = 'out' AND kind = 'file'",
+    )
+    .map((row) => row.peer_id_hex.trim().toLowerCase());
+}
+
 export async function listPendingOutboundMeshDm(): Promise<MeshDmMessage[]> {
   const db = await openMeshDatabase();
   return db.getAllSync<MeshDmMessage>(
