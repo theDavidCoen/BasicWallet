@@ -60,6 +60,7 @@ import {
 import {
   meshDmLastSaveError,
   meshDmSessionUp,
+  retryFailedMeshDmFile,
   sendFocusedMeshDmReads,
   sendMeshReadIfAllowed,
   setMeshDmThreadFocus,
@@ -740,7 +741,11 @@ export function MeshDmThreadScreen() {
               setPreview({ uri, mime, path });
             }}
           />
-          {outgoing ? <Text style={styles.receipt}>{receiptLabel(item)}</Text> : null}
+          {outgoing ? (
+            <Text style={styles.receipt}>
+              {item.status === "failed" ? t("chat.meshFileRetry") : receiptLabel(item)}
+            </Text>
+          ) : null}
         </View>
       );
     }
@@ -1068,6 +1073,10 @@ function FileRow({
       uri={uri}
       onLongPress={onLongPress}
       onPress={() => {
+        if (item.direction === "out" && item.status === "failed") {
+          void retryFailedMeshDmFile(peerIdHex, item.wire_id);
+          return;
+        }
         void (async () => {
           let nextPath = path;
           let nextMime = mime;

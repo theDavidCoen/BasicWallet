@@ -68,7 +68,11 @@ class BitchatMeshTxQueue(
   fun clearLink(linkId: String) {
     cancelTimeout(linkId)
     inFlight.remove(linkId)
-    queues.remove(linkId)?.forEach { onFail(it.transferId) }
+    val failed = LinkedHashSet<String>()
+    queues.remove(linkId)?.forEach { item ->
+      item.transferId?.let { failed.add(it) }
+    }
+    for (id in failed) onFail(id)
     tokens.remove(linkId)
   }
 

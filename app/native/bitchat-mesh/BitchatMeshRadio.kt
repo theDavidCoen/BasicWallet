@@ -1126,7 +1126,9 @@ class BitchatMeshRadio(
   private fun clearPendingUntilReady() {
     val held = pendingUntilReady.toList()
     pendingUntilReady.clear()
-    for (item in held) failPendingTransfer(item.transferId)
+    val failed = LinkedHashSet<String>()
+    for (item in held) item.transferId?.let { failed.add(it) }
+    for (id in failed) failPendingTransfer(id)
   }
 
   private fun failPendingTransfer(transferId: String?) {

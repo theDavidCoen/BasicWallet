@@ -1,7 +1,7 @@
 /** Outbound mesh DM text and files. Payment JSON is sent only after the Basic gate. */
 
 import { meshNativeModule } from "../mesh/meshNative";
-import { noteMeshFileTransfer, notifyMeshDm } from "../mesh/meshDmRuntime";
+import { markMeshFileSendStarted, noteMeshFileSendFailed, noteMeshFileTransfer, notifyMeshDm } from "../mesh/meshDmRuntime";
 import { logMeshFileFail, meshFileFailCode } from "../mesh/meshFileLog";
 import {
   insertMeshDmMessage,
@@ -131,6 +131,7 @@ export async function sendMeshDmFile(opts: {
     direction: "out",
   });
   notifyMeshDm();
+  markMeshFileSendStarted(peer, messageId);
   try {
     const result = await mod.sendPrivateFile(
       peer,
@@ -143,7 +144,8 @@ export async function sendMeshDmFile(opts: {
     if (result.transferId) noteMeshFileTransfer(result.transferId, peer, messageId);
     return { ok: true, transferId: result.transferId, messageId };
   } catch (e) {
-    await updateMeshDmMessage(`${peer}:${messageId}`, { status: "pending" });
+    const exhausted = noteMeshFileSendFailed(peer, messageId);
+    await updateMeshDmMessage(`${peer}:${messageId}`, { status: exhausted ? "failed" : "pending" });
     logMeshFileFail(meshFileFailCode(e));
     notifyMeshDm();
     return { ok: false, message: e instanceof Error ? e.message : "File send failed." };

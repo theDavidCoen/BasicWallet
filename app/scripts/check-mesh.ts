@@ -74,6 +74,15 @@ import {
 } from "../src/media/galleryPermissionPolicy";
 import { previewSaveKeepsRoute } from "../src/components/chat/chatPreviewSaveGuard";
 import { meshFileFailCode } from "../src/mesh/meshFileLog";
+import {
+  MESH_FILE_RETRY_MAX,
+  createMeshFileRetryRecord,
+  meshFileRetryBegin,
+  meshFileRetryCanStart,
+  meshFileRetryDelayMs,
+  meshFileRetryNoteTransfer,
+  meshFileRetryOnFailure,
+} from "../src/mesh/meshFileRetry";
 import { resolveMeshSendMime, sanitizeChatMime } from "../src/mesh/meshFileSanitize";
 import {
   meshCanonicalInsideRoot,
@@ -808,6 +817,7 @@ async function main() {
     "imageSaved",
     "imageSaveFailed",
     "meshFileOpenFailed",
+    "meshFileRetry",
   ];
   for (const loc of ["en", "it", "pt"] as const) {
     const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
@@ -3344,11 +3354,52 @@ async function main() {
       sendFileSrc.includes("notifyMeshDm()") &&
       sendFileSrc.includes("noteMeshFileTransfer") &&
       sendFileSrc.includes("logMeshFileFail") &&
-      flushFiles.includes('row.status !== "sent"') &&
+      flushFiles.includes("meshFileRetryCanStart") &&
       flushFiles.includes("noteMeshFileTransfer") &&
       flushFiles.includes('logMeshFileFail("persist")') &&
       flushFiles.includes('logMeshFileFail("transfer")') &&
-      pickSrc.includes("getContentUriAsync"),
+      flushFiles.includes("retryFailedMeshDmFile") &&
+      pickSrc.includes("getContentUriAsync") &&
+      pickSrc.includes("retryFailedMeshDmFile"),
+  );
+  const retryStart = meshFileRetryBegin(createMeshFileRetryRecord(), 1_000);
+  const retryNoted = meshFileRetryNoteTransfer(retryStart, "t1");
+  assert(
+    "mesh file retry allows only one in-flight transfer",
+    retryNoted.inFlight &&
+      meshFileRetryCanStart(retryNoted, 1_000, true).ok === false &&
+      meshFileRetryCanStart(retryNoted, 1_000, true).ok === false &&
+      (meshFileRetryCanStart(retryNoted, 1_000, true) as { reason: string }).reason === "in_flight",
+  );
+  const retryFailed = meshFileRetryOnFailure(retryNoted, "t1", 2_000, 0);
+  assert(
+    "mesh file retry backs off and ignores a duplicate failure",
+    retryFailed.accepted &&
+      retryFailed.log &&
+      retryFailed.record.nextAt === 2_000 + meshFileRetryDelayMs(0, 0) &&
+      meshFileRetryDelayMs(0, 0) === 2_000 &&
+      meshFileRetryDelayMs(1, 0) === 4_000 &&
+      meshFileRetryDelayMs(2, 0) === 8_000 &&
+      meshFileRetryDelayMs(3, 0) === 16_000 &&
+      meshFileRetryDelayMs(4, 1) === 16_000 &&
+      meshFileRetryCanStart(retryFailed.record, 2_000, true).ok === false &&
+      (meshFileRetryCanStart(retryFailed.record, 2_000, true) as { reason: string }).reason === "backoff" &&
+      meshFileRetryCanStart(retryFailed.record, retryFailed.record.nextAt, true).ok === true &&
+      meshFileRetryOnFailure(retryFailed.record, "t1", 2_100, 0).accepted === false,
+  );
+  let capped = createMeshFileRetryRecord();
+  for (let attempt = 0; attempt < MESH_FILE_RETRY_MAX; attempt += 1) {
+    capped = meshFileRetryBegin(capped, 10_000 + attempt);
+    capped = meshFileRetryNoteTransfer(capped, `cap-${attempt}`);
+    capped = meshFileRetryOnFailure(capped, `cap-${attempt}`, 20_000 + attempt, 0).record;
+  }
+  assert(
+    "mesh file retry stops at the attempt cap and does not retry while disconnected",
+    capped.exhausted &&
+      capped.attempts === MESH_FILE_RETRY_MAX &&
+      meshFileRetryCanStart(capped, 40_000, true).ok === false &&
+      (meshFileRetryCanStart(capped, 40_000, true) as { reason: string }).reason === "exhausted" &&
+      meshFileRetryCanStart(createMeshFileRetryRecord(), 1_000, false).ok === false,
   );
   const mediaJail = read("app/src/mesh/meshMediaStore.ts");
   assert(

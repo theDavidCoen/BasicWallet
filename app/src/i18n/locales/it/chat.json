@@ -301,6 +301,7 @@
   "imageSaved": "Salvata nella galleria.",
   "imageSaveFailed": "Impossibile salvare questa immagine.",
   "meshFileOpenFailed": "Impossibile aprire questo file.",
+  "meshFileRetry": "Invio non riuscito. Tocca per riprovare.",
   "galleryPermissionDenied": "Accesso alla galleria negato. Consentilo in Impostazioni per scegliere una foto o un file.",
   "gallerySavePermissionDenied": "Accesso alla memoria negato. Consentilo in Impostazioni per salvare questa immagine.",
   "galleryPermissionSettings": "Apri impostazioni"
