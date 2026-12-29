@@ -6,6 +6,8 @@
   "statusOkLn": "Connected · Lightning",
   "statusErrLn": "Unreachable · Lightning",
   "statusMissingLn": "Not configured · Lightning",
+  "statusNeedsUpdate": "Needs update · Lightning",
+  "needsUpdateBody": "This saved connection uses http://. Basic only sends node credentials over https://. Enter an HTTPS URL. The saved record was kept and is not used.",
   "host": "Host · %{host}",
   "provider": "Provider · %{provider}",
   "keyAdmin": "Key · admin (send + receive)",

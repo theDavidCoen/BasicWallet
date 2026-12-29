@@ -4,6 +4,7 @@
  */
 
 import * as SecureStore from "expo-secure-store";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetchCore";
 import type { LndRestConfig } from "./btcpayConfig";
 
 const SECURE_OPTIONS: SecureStore.SecureStoreOptions = {
@@ -76,6 +77,10 @@ export async function loadLndRestCredentials(walletId: string): Promise<StoredLn
   const hit = map[walletId];
   if (!hit?.restUrl || !hit?.macaroonHex) return null;
   return hit;
+}
+
+export function lndRestNeedsHttpsUpdate(rec: { restUrl: string }): boolean {
+  return credentialUrlNeedsHttpsUpdate(rec.restUrl);
 }
 
 /** Wipe all LND REST slots (factory reset). */

@@ -19,8 +19,8 @@ import { ScreenChrome } from "../components/ScreenChrome";
 import { Button } from "../components/ui";
 import { getNetworkConfig } from "../config/network";
 import { probeLndHub } from "../lightning/lndhub";
-import { loadLndHubCredentials } from "../lightning/lndhubCredentials";
-import { loadLndRestCredentials } from "../lightning/lndCredentials";
+import { loadLndHubCredentials, lndHubNeedsHttpsUpdate } from "../lightning/lndhubCredentials";
+import { loadLndRestCredentials, lndRestNeedsHttpsUpdate } from "../lightning/lndCredentials";
 import { lndRestHostLabel, probeLndRest } from "../lightning/lndRest";
 import { useI18n } from "../i18n";
 import { colors } from "../theme/colors";
@@ -28,7 +28,7 @@ import { ui } from "../theme/ui";
 import { useWallet } from "../wallet/WalletProvider";
 
 type LnStatus = {
-  state: "loading" | "ok" | "error" | "missing";
+  state: "loading" | "ok" | "error" | "missing" | "needsUpdate";
   alias?: string;
   host?: string;
   role?: string;
@@ -63,6 +63,20 @@ export function ConnectedNodeScreen() {
         try {
           const hub = await loadLndHubCredentials(walletId);
           if (hub) {
+            if (lndHubNeedsHttpsUpdate(hub)) {
+              if (!cancelled) {
+                setLn({
+                  state: "needsUpdate",
+                  host: hub.hostLabel,
+                  role: hub.role,
+                  provider: "LNDHub",
+                  walletLabel,
+                  tag,
+                  error: t("node.needsUpdateBody"),
+                });
+              }
+              return;
+            }
             const probed = await probeLndHub(hub);
             if (!cancelled) {
               setLn({
@@ -87,6 +101,20 @@ export function ConnectedNodeScreen() {
                 walletLabel,
                 tag,
                 error: t("node.noCreds"),
+              });
+            }
+            return;
+          }
+
+          if (lndRestNeedsHttpsUpdate(rest)) {
+            if (!cancelled) {
+              setLn({
+                state: "needsUpdate",
+                host: lndRestHostLabel(rest.restUrl),
+                provider: tag === "BTCPay" ? "BTCPay · LND REST" : "LND REST",
+                walletLabel,
+                tag,
+                error: t("node.needsUpdateBody"),
               });
             }
             return;
@@ -179,9 +207,11 @@ function LightningPanel({
   const statusLine =
     ln.state === "ok"
       ? t("node.statusOkLn")
-      : ln.state === "error"
-        ? t("node.statusErrLn")
-        : t("node.statusMissingLn");
+      : ln.state === "needsUpdate"
+        ? t("node.statusNeedsUpdate")
+        : ln.state === "error"
+          ? t("node.statusErrLn")
+          : t("node.statusMissingLn");
 
   return (
     <>

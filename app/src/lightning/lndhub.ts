@@ -58,8 +58,8 @@ export type DecodedBolt11 = {
 
 function normalizeBaseUrl(raw: string): string {
   let u = raw.trim();
-  if (!/^https?:\/\//i.test(u)) {
-    throw new Error("LNDHub URL must be http(s)");
+  if (!/^https:\/\//i.test(u)) {
+    throw new Error("LNDHub URL must be https");
   }
   // Fix accidental lndhub://admin:key@https://… parsed with missing slash after scheme
   u = u.replace(/^(https?:)\/(?!\/)/i, "$1//");

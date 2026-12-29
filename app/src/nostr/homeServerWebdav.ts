@@ -33,6 +33,9 @@ export function resolveHomeBackupFileUrl(
 ): string {
   const u = trimSlash(baseUrl);
   if (!u) throw new Error("Home server URL is empty");
+  if (!/^https:\/\//i.test(u)) {
+    throw new Error("Home server URL must be https");
+  }
   if (/\.json$/i.test(u)) return u;
   if (/\/remote\.php\/dav\//i.test(u)) {
     return `${u}/${HOME_BACKUP_FILENAME}`;

@@ -34,8 +34,8 @@ export type BtcPayConfigJson = {
 
 function normalizeRestUrl(uri: string): string {
   const t = uri.trim().replace(/\/+$/, "");
-  if (!/^https?:\/\/.+/i.test(t)) {
-    throw new Error("REST endpoint must be an http(s) URL");
+  if (!/^https:\/\/.+/i.test(t)) {
+    throw new Error("REST endpoint must be an https URL");
   }
   return t;
 }
@@ -124,6 +124,9 @@ export async function fetchBtcPayConfigUrl(configUrl: string): Promise<LndRestCo
   const url = configUrl.trim();
   if (!/^https?:\/\/.+/i.test(url)) {
     throw new Error("Invalid BTCPay config URL");
+  }
+  if (!/^https:\/\//i.test(url)) {
+    throw new Error("BTCPay config URL must be https");
   }
   assertHttpsCredentialUrl(url);
 
