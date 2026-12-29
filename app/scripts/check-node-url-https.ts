@@ -121,8 +121,18 @@ async function main() {
   await expectThrow("resolveBtcPayOrLndPayload throws on config=http://", () =>
     resolveBtcPayOrLndPayload("config=http://node.example/lnd.config"),
   );
+  await expectThrow("resolveBtcPayOrLndPayload rethrows HTTPS JSON uri error", () =>
+    resolveBtcPayOrLndPayload(
+      JSON.stringify({
+        configurations: [{ type: "lnd-rest", uri: "http://node.example:8080", adminMacaroon: MAC }],
+      }),
+    ),
+  );
   await expectThrow("resolveHomeBackupFileUrl throws on http://", () =>
     resolveHomeBackupFileUrl("http://nextcloud.example"),
+  );
+  await expectThrow("resolveHomeBackupFileUrl throws on URL userinfo", () =>
+    resolveHomeBackupFileUrl("https://alice:nextcloudapppw@nextcloud.example"),
   );
 
   try {

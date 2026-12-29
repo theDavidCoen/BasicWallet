@@ -14,7 +14,8 @@ import {
   type BackupPackageMeta,
 } from "../nostr/backupPackage";
 import { homeCredsHaveAuth } from "../nostr/homeServerCreds";
-import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetchCore";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetch";
+import { homeUrlWithoutUserinfo } from "../nostr/homeServerWebdav";
 import { ensureNostrIdentity, hasNostrIdentity } from "../nostr/identityStore";
 import {
   hasSessionBackupPassphrase,
@@ -54,7 +55,7 @@ export function HomeServerBackupScreen() {
         setBackupMeta(meta);
         const on = !!(meta?.enabled && meta.channel === "home");
         setHomeEnabled(on);
-        if (on && meta?.homeUrl) setUrl(meta.homeUrl);
+        if (on && meta?.homeUrl) setUrl(homeUrlWithoutUserinfo(meta.homeUrl));
         if (on) {
           if (!hasSessionBackupPassphrase()) {
             await unlockBackupPassphraseSession();
@@ -223,7 +224,7 @@ export function HomeServerBackupScreen() {
 
             <Text style={[ui.hint, { marginTop: 20 }]}>
               {t("backup.homeActiveHint", {
-                urlLine: backupMeta?.homeUrl ? `\n${backupMeta.homeUrl}` : "",
+                urlLine: backupMeta?.homeUrl ? `\n${homeUrlWithoutUserinfo(backupMeta.homeUrl)}` : "",
                 uploadLine: backupMeta?.lastPublishedAt
                   ? t("backup.lastUpload", {
                       when: new Date(backupMeta.lastPublishedAt).toLocaleString(),

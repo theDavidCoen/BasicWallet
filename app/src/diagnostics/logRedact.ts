@@ -24,6 +24,7 @@ export const FAST_SECRET_PATTERNS: RegExp[] = [
   /"token"\s*:\s*"[^"]*"/gi,
   /\bBearer\s+\S+/gi,
   /X-Basic-Notifier-Key\s*:\s*\S+/gi,
+  /https:\/\/[^/\s]+@/gi,
 ];
 
 /** Full patterns applied on export and persisted reload. Credential patterns are listed here too. */
@@ -44,6 +45,7 @@ export const FULL_SECRET_PATTERNS: RegExp[] = [
   /"token"\s*:\s*"[^"]*"/gi,
   /\bBearer\s+\S+/gi,
   /X-Basic-Notifier-Key\s*:\s*\S+/gi,
+  /https:\/\/[^/\s]+@/gi,
   /(?:private[_ -]?key|priv[_ -]?key|secret[_ -]?key|signing[_ -]?key|master[_ -]?key|sk|entropy)\s*[:=]\s*["']?[0-9a-fA-F]{64}["']?/gi,
   /(?:mnemonic|seed(?:\s*phrase)?|recovery\s*phrase)\s*[:=]\s*["']?[^"'\\\n]{8,}/gi,
   /\b(?:[a-z]{3,8}(?:\s+[a-z]{3,8}){11}(?:(?:\s+[a-z]{3,8}){3}){0,4})\b/g,

@@ -36,6 +36,15 @@ export function resolveHomeBackupFileUrl(
   if (!/^https:\/\//i.test(u)) {
     throw new Error("Home server URL must be https");
   }
+  let parsed: URL;
+  try {
+    parsed = new URL(u);
+  } catch {
+    throw new Error("Home server URL must be https");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Home server URL must be https and must not include credentials");
+  }
   if (/\.json$/i.test(u)) return u;
   if (/\/remote\.php\/dav\//i.test(u)) {
     return `${u}/${HOME_BACKUP_FILENAME}`;
@@ -45,6 +54,28 @@ export function resolveHomeBackupFileUrl(
     return `${u}/remote.php/dav/files/${user}/${HOME_BACKUP_DIR}/${HOME_BACKUP_FILENAME}`;
   }
   return `${u}/${HOME_BACKUP_FILENAME}`;
+}
+
+/** Host label for logs and UI. Never includes URL userinfo. */
+export function homeUrlLogLabel(raw: string): string {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.host || "home-server";
+  } catch {
+    return "home-server";
+  }
+}
+
+/** Saved home URL with username and password removed. Does not rewrite storage. */
+export function homeUrlWithoutUserinfo(raw: string): string {
+  try {
+    const parsed = new URL(raw.trim());
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString();
+  } catch {
+    return raw.replace(/\/\/[^/@\s]+@/, "//");
+  }
 }
 
 function parentCollectionUrl(fileUrl: string): string | null {
@@ -99,7 +130,7 @@ async function tryBreakNextcloudUserLock(
         Accept: "*/*",
       },
     });
-    console.warn("[basic] home WebDAV unlock", res.status, fileUrl);
+    console.warn("[basic] home WebDAV unlock", res.status, homeUrlLogLabel(fileUrl));
   } catch (e) {
     console.warn("[basic] home WebDAV unlock failed", e);
   }
@@ -151,7 +182,7 @@ export async function uploadHomeBackupCipher(
     }
   }
 
-  console.warn("[basic] home backup PUT", fileUrl);
+  console.warn("[basic] home backup PUT", homeUrlLogLabel(fileUrl));
   const body = JSON.stringify(blob);
   let res = await credentialedFetch(fileUrl, {
     method: "PUT",
@@ -160,7 +191,7 @@ export async function uploadHomeBackupCipher(
   });
   if (!res.ok && res.status === 423) {
     const lockedBody = await res.text().catch(() => "");
-    console.warn("[basic] home backup locked, unlocking", fileUrl, lockedBody.slice(0, 120));
+    console.warn("[basic] home backup locked, unlocking", homeUrlLogLabel(fileUrl), lockedBody.slice(0, 120));
     await tryBreakNextcloudUserLock(fileUrl, headers);
     res = await credentialedFetch(fileUrl, {
       method: "PUT",

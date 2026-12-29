@@ -19,6 +19,7 @@ const REQUIRED_MARKERS: Record<string, string[]> = {
   "app/src/screens/BackupRecapScreen.tsx": ["credentialUrlNeedsHttpsUpdate"],
   "app/src/screens/HomeServerBackupScreen.tsx": ["credentialUrlNeedsHttpsUpdate"],
   "app/src/screens/RestoreWalletContent.tsx": ["credentialUrlNeedsHttpsUpdate"],
+  "app/src/nostr/backupSync.ts": ["credentialUrlNeedsHttpsUpdate", "homeUrlLogLabel"],
 };
 
 export function isCredentialedRedirectFreezeException(repoRoot: string, rel: string): boolean {

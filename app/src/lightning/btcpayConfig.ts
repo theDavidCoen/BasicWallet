@@ -164,7 +164,7 @@ export async function resolveBtcPayOrLndPayload(raw: string): Promise<LndRestCon
     try {
       return parseBtcPayConfigJson(JSON.parse(t) as BtcPayConfigJson);
     } catch (e) {
-      if (e instanceof Error && e.message.includes("LND")) throw e;
+      if (e instanceof Error && (e.message.includes("LND") || /https/i.test(e.message))) throw e;
       throw new Error("Could not parse BTCPay JSON config");
     }
   }

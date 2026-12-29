@@ -4,7 +4,7 @@
  */
 
 import * as SecureStore from "expo-secure-store";
-import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetchCore";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetch";
 import type { LndRestConfig } from "./btcpayConfig";
 
 const SECURE_OPTIONS: SecureStore.SecureStoreOptions = {
