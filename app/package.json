@@ -23,6 +23,7 @@
     "check:wallet-guards": "npm run check:catch-up-credit && npm run check:post-send-balance && npm run check:activity-refresh && npm run check:chat-pay-settle && npm run check:false-inbound-rollback && npm run check:arkade-ln-invoice && npm run check:bip21-receive && npm run check:ln-claim-wallet && npm run check:lnurl-timeout && npm run check:node-redirect && npm run check:node-url-https && npm run check:log-redaction",
     "check:bitchat1": "npx tsx scripts/check-bitchat1.ts",
     "check:mesh": "npx tsx scripts/check-mesh.ts",
+    "check:bitchat-interop": "npx tsx scripts/check-bitchat-interop.ts",
     "check:chat-moderation": "npx tsx scripts/check-chat-moderation.ts",
     "prebuild:android": "expo prebuild --platform android --clean"
   },

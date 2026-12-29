@@ -51,6 +51,7 @@ impl Engine {
                     peer_id_hex: hex::encode(transfer.peer),
                     status: "failed".into(),
                     message_id: transfer.message_id,
+                    reason: None,
                 });
             }
         }
@@ -286,6 +287,7 @@ impl Engine {
         file_name: &str,
         mime: &str,
         plaintext_consent: bool,
+        basic_peer: bool,
         now_ms: u64,
     ) -> EngineResult<String> {
         self.now_hint_ms = now_ms;
@@ -318,6 +320,7 @@ impl Engine {
                 mime,
                 bytes,
                 plaintext_consent: plaintext_consent || self.plaintext_consent.contains(&peer),
+                basic_peer,
                 state: PendingFileState::Queued,
                 proof_deadline_ms: 0,
             },
@@ -1185,6 +1188,7 @@ impl Engine {
                     peer_id_hex: hex::encode(peer),
                     status: "NEED_PLAINTEXT_CONSENT".into(),
                     message_id,
+                    reason: None,
                 });
             }
             return;
@@ -1194,16 +1198,183 @@ impl Engine {
         }
     }
 
+    fn noise_file_include_0x05(&self, peer: [u8; 8]) -> bool {
+        self.peers
+            .get(&peer)
+            .map(|p| p.npub.is_some() || p.badge == "sonar")
+            .unwrap_or(false)
+    }
+
+    fn emit_max_for(basic_peer: bool) -> u16 {
+        if basic_peer {
+            BASIC_EMIT_MAX_FRAGMENTS
+        } else {
+            NON_BASIC_EMIT_MAX_FRAGMENTS
+        }
+    }
+
+    fn min_ready_mtu(&self) -> Option<u32> {
+        let mut min: Option<u32> = None;
+        for link in self.links.values() {
+            if link.ready {
+                min = Some(min.map_or(link.mtu, |m| m.min(link.mtu)));
+            }
+        }
+        min
+    }
+
+    fn log_mesh_file_plan(&self, plan: &NoiseFilePlan, basic_peer: bool) {
+        let line = format!(
+            "MeshFile fragments={} emitMax={} minCap={} chunk={} basic={} mtuMin={}",
+            plan.fragments,
+            plan.emit_max,
+            plan.min_ready_cap,
+            plan.chunk,
+            if basic_peer { 1 } else { 0 },
+            plan.min_mtu
+        );
+        mesh_file_native_log(&line);
+    }
+
+    fn noise_file_plain(
+        &self,
+        peer: [u8; 8],
+        file_name: &str,
+        mime: &str,
+        content_len: usize,
+        message_id: &str,
+    ) -> Option<(Vec<u8>, bool)> {
+        let include_0x05 = self.noise_file_include_0x05(peer);
+        let packet = FilePacket {
+            file_name: Some(file_name.to_string()),
+            file_size: Some(content_len as u64),
+            mime_type: Some(mime.to_string()),
+            message_id: if include_0x05 {
+                Some(message_id.to_string())
+            } else {
+                None
+            },
+            // Worst-case incompressible bytes so the live plan cannot under-count
+            // fragments when FilePacket compresses a dummy payload.
+            content: {
+                let mut content = vec![0u8; content_len];
+                let mut state = 0x9E37_79B9_7F4A_7C15u64;
+                for byte in content.iter_mut() {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1);
+                    *byte = (state >> 33) as u8;
+                }
+                content
+            },
+        };
+        let tlv = packet.encode()?;
+        let mut plain = vec![noise_payload::PRIVATE_FILE];
+        plain.extend(tlv);
+        Some((plain, include_0x05))
+    }
+
+    fn planned_noise_frame_len(&self, peer: [u8; 8], plain_len: usize, now_ms: u64) -> EngineResult<usize> {
+        let cipher_len = bitchat_protocol::noise::NONCE_PREFIX_BYTES
+            + plain_len
+            + bitchat_protocol::noise::TAG_BYTES;
+        // Noise ciphertext is incompressible. A zero dummy would let the
+        // packet encoder shrink the frame and under-count fragments.
+        let mut dummy = vec![0u8; cipher_len];
+        let mut state = 0xD1B5_4A32_D192_ED03u64;
+        for byte in dummy.iter_mut() {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            *byte = (state >> 33) as u8;
+        }
+        Ok(self.encode_noise_frame(peer, dummy, now_ms)?.len())
+    }
+
+    fn fragment_plan_for_frame_len(
+        &self,
+        frame_len: usize,
+    ) -> EngineResult<(usize, usize, u32)> {
+        let Some(min_cap) = self.min_ready_cap() else {
+            return Err(EngineError::no_ready_link());
+        };
+        if frame_len as u32 <= min_cap {
+            return Ok((1, frame_len, min_cap));
+        }
+        let overhead = fragment_overhead_bytes(self.identity.peer_id(), min_cap);
+        let chunk = (min_cap as usize).saturating_sub(overhead).clamp(1, 469);
+        let fragments = frame_len.div_ceil(chunk);
+        Ok((fragments, chunk, min_cap))
+    }
+
+    pub fn plan_noise_file_fragments(
+        &self,
+        peer: [u8; 8],
+        file_name: &str,
+        mime: &str,
+        content_len: usize,
+        message_id: &str,
+        basic_peer: bool,
+        now_ms: u64,
+    ) -> EngineResult<NoiseFilePlan> {
+        let file_name = sanitize_file_name(file_name);
+        let mime = sanitize_mime(mime);
+        let Some((plain, include_0x05)) =
+            self.noise_file_plain(peer, &file_name, &mime, content_len, message_id)
+        else {
+            return Err(EngineError::new("FILE_CAP", "file exceeds the 1 MiB wire cap"));
+        };
+        let frame_len = self.planned_noise_frame_len(peer, plain.len(), now_ms)?;
+        let (fragments, chunk, min_ready_cap) = self.fragment_plan_for_frame_len(frame_len)?;
+        let emit_max = Self::emit_max_for(basic_peer);
+        let mut lo = 0usize;
+        let mut hi = content_len.min(NOISE_FILE_CAP);
+        let mut max_content_bytes = 0usize;
+        if content_len <= NOISE_FILE_CAP {
+            let fits = |len: usize, engine: &Engine| -> bool {
+                let Some((plain, _)) =
+                    engine.noise_file_plain(peer, &file_name, &mime, len, message_id)
+                else {
+                    return false;
+                };
+                let Ok(frame_len) = engine.planned_noise_frame_len(peer, plain.len(), now_ms) else {
+                    return false;
+                };
+                engine
+                    .fragment_plan_for_frame_len(frame_len)
+                    .map(|(n, _, _)| n <= emit_max as usize)
+                    .unwrap_or(false)
+            };
+            if fits(hi, self) {
+                max_content_bytes = hi;
+            } else {
+                while lo < hi {
+                    let mid = lo + (hi - lo).div_ceil(2);
+                    if fits(mid, self) {
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                max_content_bytes = lo;
+            }
+        }
+        Ok(NoiseFilePlan {
+            fragments,
+            chunk,
+            min_ready_cap,
+            max_content_bytes,
+            emit_max,
+            include_0x05,
+            min_mtu: self.min_ready_mtu().unwrap_or(0),
+        })
+    }
+
     fn emit_noise_file(&mut self, transfer_id: &str, now_ms: u64) {
         let Some(file) = self.transfers.get(transfer_id) else {
             return;
         };
         let peer = file.peer;
-        let sonar = self
-            .peers
-            .get(&peer)
-            .map(|p| p.npub.is_some() || p.badge == "sonar")
-            .unwrap_or(false);
+        let basic_peer = file.basic_peer;
+        let sonar = self.noise_file_include_0x05(peer);
         let packet = FilePacket {
             file_name: Some(file.file_name.clone()),
             file_size: Some(file.bytes.len() as u64),
@@ -1222,19 +1393,101 @@ impl Engine {
         let mut plain = vec![noise_payload::PRIVATE_FILE];
         plain.extend(tlv);
         let message_id = file.message_id.clone();
-        match self.encrypt_and_queue(peer, &plain, now_ms, Some(transfer_id.to_string())) {
-            Ok(()) => {
+        let content_len = self
+            .transfers
+            .get(transfer_id)
+            .map(|f| f.bytes.len())
+            .unwrap_or(0);
+        let file_name = self
+            .transfers
+            .get(transfer_id)
+            .map(|f| f.file_name.clone())
+            .unwrap_or_default();
+        let mime = self
+            .transfers
+            .get(transfer_id)
+            .map(|f| f.mime.clone())
+            .unwrap_or_default();
+        if let Ok(plan) = self.plan_noise_file_fragments(
+            peer,
+            &file_name,
+            &mime,
+            content_len,
+            &message_id,
+            basic_peer,
+            now_ms,
+        ) {
+            self.log_mesh_file_plan(&plan, basic_peer);
+        }
+        match self.encrypt_noise_file_frames(peer, &plain, now_ms) {
+            Ok(frames) => {
+                let emit_max = Self::emit_max_for(basic_peer);
+                if !basic_peer && frames.len() as u16 > emit_max {
+                    if let Ok(plan) = self.plan_noise_file_fragments(
+                        peer,
+                        &file_name,
+                        &mime,
+                        content_len,
+                        &message_id,
+                        basic_peer,
+                        now_ms,
+                    ) {
+                        self.log_mesh_file_plan(&plan, basic_peer);
+                    }
+                    self.fail_transfer_reason(
+                        transfer_id,
+                        peer,
+                        &message_id,
+                        Some("FRAGMENT_BUDGET"),
+                    );
+                    return;
+                }
+                self.queue_tx_frames(frames, Some(transfer_id.to_string()));
                 self.pending_tx.push(Action::Transfer {
                     transfer_id: transfer_id.to_string(),
                     peer_id_hex: hex::encode(peer),
                     status: "sent".into(),
                     message_id,
+                    reason: None,
                 });
                 self.transfers.remove(transfer_id);
                 self.refresh_in_flight(peer);
             }
             Err(_) => self.fail_transfer(transfer_id, peer, &message_id),
         }
+    }
+
+    fn encrypt_noise_file_frames(
+        &mut self,
+        peer: [u8; 8],
+        plain: &[u8],
+        now_ms: u64,
+    ) -> EngineResult<Vec<Vec<u8>>> {
+        if let Some(session) = self.noise.sessions.get(&peer) {
+            let nonce = session
+                .nonce_override
+                .unwrap_or_else(|| session.session.sending_nonce());
+            if nonce > MAX_NONCE {
+                self.noise.sessions.remove(&peer);
+                self.noise.proven.remove(&peer);
+                self.begin_initiator_handshake(peer, now_ms)?;
+                return Err(EngineError::new("REKEY", "session rekey started"));
+            }
+        }
+        let ciphertext = {
+            let session = self
+                .noise
+                .sessions
+                .get_mut(&peer)
+                .ok_or_else(|| EngineError::new("NO_SESSION", "noise session is not established"))?;
+            session.last_activity_ms = now_ms;
+            session
+                .session
+                .encrypt(plain)
+                .map_err(|e| EngineError::internal(e.to_string()))?
+        };
+        let frame = self.encode_noise_frame(peer, ciphertext, now_ms)?;
+        self.prepare_tx_frames(frame, now_ms)
     }
 
     fn emit_legacy_file(&mut self, transfer_id: &str, now_ms: u64) {
@@ -1244,7 +1497,7 @@ impl Engine {
         let peer = file.peer;
         let message_id = file.message_id.clone();
         if file.bytes.len() > LEGACY_FILE_CAP {
-            self.fail_transfer(transfer_id, peer, &message_id);
+            self.fail_transfer_reason(transfer_id, peer, &message_id, Some("FILE_CAP"));
             return;
         }
         let packet = FilePacket {
@@ -1271,6 +1524,7 @@ impl Engine {
                         peer_id_hex: hex::encode(peer),
                         status: "sent".into(),
                         message_id,
+                        reason: None,
                     });
                     self.transfers.remove(transfer_id);
                     self.refresh_in_flight(peer);
@@ -1282,6 +1536,16 @@ impl Engine {
     }
 
     fn fail_transfer(&mut self, transfer_id: &str, peer: [u8; 8], message_id: &str) {
+        self.fail_transfer_reason(transfer_id, peer, message_id, None);
+    }
+
+    fn fail_transfer_reason(
+        &mut self,
+        transfer_id: &str,
+        peer: [u8; 8],
+        message_id: &str,
+        reason: Option<&str>,
+    ) {
         if let Some(t) = self.transfers.get_mut(transfer_id) {
             t.state = PendingFileState::Failed;
         }
@@ -1290,6 +1554,7 @@ impl Engine {
             peer_id_hex: hex::encode(peer),
             status: "failed".into(),
             message_id: message_id.to_string(),
+            reason: reason.map(|r| r.to_string()),
         });
         self.transfers.remove(transfer_id);
         self.refresh_in_flight(peer);
@@ -1370,6 +1635,29 @@ impl Engine {
             return Some(path);
         }
         None
+    }
+}
+
+fn mesh_file_native_log(line: &str) {
+    #[cfg(target_os = "android")]
+    {
+        use std::ffi::CString;
+        extern "C" {
+            fn __android_log_write(
+                prio: i32,
+                tag: *const std::os::raw::c_char,
+                text: *const std::os::raw::c_char,
+            ) -> i32;
+        }
+        if let (Ok(tag), Ok(text)) = (CString::new("BitchatMesh"), CString::new(line)) {
+            unsafe {
+                __android_log_write(4, tag.as_ptr(), text.as_ptr());
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = line;
     }
 }
 

@@ -22,8 +22,9 @@ use sha2::{Digest, Sha256};
 
 use crate::blocklist::BlockList;
 use crate::files::{
-    mime_allowed_on_send, sanitize_file_name, sanitize_mime, LEGACY_FILE_CAP, LEGACY_MAX_FRAGMENTS,
-    inbound_message_id_ok, CONSENT_WAIT_MS, NOISE_FILE_CAP, PROOF_WAIT_MS, V1_PAYLOAD_CEILING,
+    mime_allowed_on_send, sanitize_file_name, sanitize_mime, BASIC_EMIT_MAX_FRAGMENTS,
+    LEGACY_FILE_CAP, LEGACY_MAX_FRAGMENTS, NON_BASIC_EMIT_MAX_FRAGMENTS, inbound_message_id_ok,
+    CONSENT_WAIT_MS, NOISE_FILE_CAP, PROOF_WAIT_MS, V1_PAYLOAD_CEILING,
 };
 use crate::identity::MeshIdentity;
 use crate::noise_sessions::{
@@ -170,6 +171,7 @@ pub enum Action {
         peer_id_hex: String,
         status: String,
         message_id: String,
+        reason: Option<String>,
     },
     DmEncoded {
         peer_id_hex: String,
@@ -235,8 +237,20 @@ pub(crate) struct PendingFile {
     pub mime: String,
     pub bytes: Vec<u8>,
     pub plaintext_consent: bool,
+    pub basic_peer: bool,
     pub state: PendingFileState,
     pub proof_deadline_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NoiseFilePlan {
+    pub fragments: usize,
+    pub chunk: usize,
+    pub min_ready_cap: u32,
+    pub max_content_bytes: usize,
+    pub emit_max: u16,
+    pub include_0x05: bool,
+    pub min_mtu: u32,
 }
 
 pub struct Engine {

@@ -63,6 +63,7 @@ fn noise_file_sends_after_proven_private_media() {
             "pic.jpg",
             "image/jpeg",
             false,
+            false,
             NOW,
         )
         .unwrap();
@@ -88,6 +89,7 @@ fn proof_wait_is_non_blocking_and_does_not_emit_legacy_early() {
         path.to_str().unwrap(),
         "wait.jpg",
         "image/jpeg",
+        false,
         false,
         NOW,
     )
@@ -134,6 +136,7 @@ fn proof_timeout_without_consent_asks_and_sends_no_legacy() {
         "c.jpg",
         "image/jpeg",
         false,
+        false,
         NOW,
     )
     .unwrap();
@@ -162,6 +165,7 @@ fn announce_bit_alone_does_not_select_noise_media() {
         "bit.jpg",
         "image/jpeg",
         false,
+        false,
         NOW,
     )
     .unwrap();
@@ -185,6 +189,7 @@ fn large_noise_file_and_legacy_file_use_v2_and_reassemble() {
         path.to_str().unwrap(),
         "big.jpg",
         "image/jpeg",
+        false,
         false,
         NOW,
     )
@@ -220,6 +225,7 @@ fn large_noise_file_and_legacy_file_use_v2_and_reassemble() {
         "near.jpg",
         "image/jpeg",
         true,
+        false,
         NOW,
     )
     .unwrap();
@@ -252,6 +258,7 @@ fn legacy_file_above_cap_is_refused() {
         "leg.jpg",
         "image/jpeg",
         true,
+        false,
         NOW,
     )
     .unwrap();
@@ -273,6 +280,7 @@ fn one_mib_noise_file_round_trips_after_proof() {
         "full.jpg",
         "image/jpeg",
         false,
+        true,
         NOW,
     )
     .unwrap();
@@ -329,6 +337,7 @@ fn outbound_file_outside_media_root_is_path_jail() {
             "jail.bin",
             "image/jpeg",
             false,
+            false,
             NOW,
         )
         .unwrap_err();
@@ -358,6 +367,7 @@ fn inbound_unsanitary_message_id_is_rejected_before_cache_write() {
         "pic.jpg",
         "image/jpeg",
         false,
+        false,
         NOW,
     )
     .unwrap();
@@ -381,6 +391,7 @@ fn need_consent_cancel_fails_transfer_and_unpins_session() {
             path.to_str().unwrap(),
             "c.jpg",
             "image/jpeg",
+            false,
             false,
             NOW,
         )
@@ -424,6 +435,7 @@ fn need_consent_timeout_fails_transfer() {
         "t.jpg",
         "image/jpeg",
         false,
+        false,
         NOW,
     )
     .unwrap();
@@ -456,6 +468,7 @@ fn finishing_one_file_keeps_in_flight_while_another_remains() {
             "a.jpg",
             "image/jpeg",
             false,
+            false,
             NOW,
         )
         .unwrap();
@@ -465,6 +478,7 @@ fn finishing_one_file_keeps_in_flight_while_another_remains() {
         path_b.to_str().unwrap(),
         "b.jpg",
         "image/jpeg",
+        false,
         false,
         NOW,
     )
@@ -493,6 +507,7 @@ fn drop_sessions_emits_failed_and_clears_transfers() {
             path.to_str().unwrap(),
             "drop.bin",
             "image/jpeg",
+            false,
             false,
             NOW,
         )

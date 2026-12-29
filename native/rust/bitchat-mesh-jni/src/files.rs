@@ -5,6 +5,11 @@ use bitchat_protocol::file_packet::MAX_PAYLOAD_BYTES;
 pub const NOISE_FILE_CAP: usize = MAX_PAYLOAD_BYTES;
 pub const LEGACY_FILE_CAP: usize = 112_640;
 pub const LEGACY_MAX_FRAGMENTS: u16 = 256;
+/// Bitchat drop threshold. Basic emit cap for non-Basic peers stays below this.
+pub const BITCHAT_MAX_FRAGMENTS: u16 = 256;
+/// Rust emit cap for every production peer until a verifiable mesh/npub binding exists.
+pub const NON_BASIC_EMIT_MAX_FRAGMENTS: u16 = 248;
+pub const BASIC_EMIT_MAX_FRAGMENTS: u16 = 8192;
 pub const V1_PAYLOAD_CEILING: usize = 65_535;
 pub const PICKER_MAX_BYTES: usize = 30 * 1024 * 1024;
 pub const PROOF_WAIT_MS: u64 = 3_000;

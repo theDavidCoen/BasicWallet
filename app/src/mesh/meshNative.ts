@@ -39,7 +39,24 @@ type NativeMesh = {
     fileName: string,
     mime: string,
     plaintextConsent: boolean,
+    basicPeer: boolean,
   ) => Promise<{ transferId: string }>;
+  planNoiseFileBudget?: (
+    peerIdHex: string,
+    messageId: string,
+    fileName: string,
+    mime: string,
+    contentLen: number,
+    basicPeer: boolean,
+  ) => Promise<{
+    fragments: number;
+    chunk: number;
+    minReadyCap: number;
+    maxContentBytes: number;
+    emitMax: number;
+    include05: boolean;
+    minMtu: number;
+  }>;
   proveCaps?: (
     peerIdHex: string,
   ) => Promise<{ privateMedia: boolean; privateMediaReceipts: boolean }>;
@@ -56,6 +73,8 @@ type NativeMesh = {
   cancelPlaintextFile?: (transferId: string) => Promise<boolean>;
   showMeshNotification?: (title: string, body: string, peerIdHex: string) => Promise<boolean>;
   consumeMeshDmPeer?: () => Promise<string | null>;
+  showMeshPublicChatNotification?: (title: string, body: string) => Promise<boolean>;
+  consumeMeshPublicChat?: () => Promise<boolean>;
   addListener: (eventName: string) => void;
   removeListeners: (count: number) => void;
 };

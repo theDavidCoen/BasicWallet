@@ -624,6 +624,9 @@ export function PayHubScreen({ chatTabActive = false }: { chatTabActive?: boolea
         payDecline: t("chat.meshPreviewPayDecline"),
         payment: t("chat.meshPreviewPayment"),
         file: t("chat.meshPreviewFile"),
+        favoriteAdded: t("chat.meshFavoriteAdded"),
+        favoriteRemoved: t("chat.meshFavoriteRemoved"),
+        favoriteName: meshRowName(row),
       },
       row.kind,
     );

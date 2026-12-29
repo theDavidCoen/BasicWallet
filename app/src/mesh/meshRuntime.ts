@@ -20,7 +20,10 @@ import {
 import { applyMeshRetention, openMeshDatabase } from "./meshDb";
 import { readMeshSecretsForHandoff } from "./meshIdentityStore";
 import { meshEventEmitter, meshNativeModule, meshNativePresent } from "./meshNative";
-import { defaultMeshNickname, nicknameByteLength } from "./meshNickname";
+import { defaultMeshNickname, migrateExactMeshNickname, nicknameByteLength } from "./meshNickname";
+import { meshTextMentionsLocal } from "./meshMentions";
+import { meshPublicChatFocused } from "./meshPublicChatFocus";
+import { meshLockLatch } from "./meshLockLatch";
 import {
   heldPairReasons,
   setMeshEnabledFlag,
@@ -35,6 +38,7 @@ import {
   listPublicMessages,
   listTofuPins,
   readMeshEnabled,
+  isMeshPeerBlocked,
   readMeshSetting,
   upsertNpubLink,
   upsertTofuPin,
@@ -170,8 +174,18 @@ async function applyCachedNpub(): Promise<void> {
   }
 }
 
-async function provisionalNickname(): Promise<string> {
+async function migrateSavedNickname(): Promise<string | null> {
   const saved = await readMeshSetting("nickname");
+  const migrated = migrateExactMeshNickname(saved);
+  if (migrated) {
+    await writeMeshSetting("nickname", migrated);
+    return migrated;
+  }
+  return saved;
+}
+
+async function provisionalNickname(): Promise<string> {
+  const saved = await migrateSavedNickname();
   if (saved) return saved;
   const profile = await readNostrProfile();
   const display = profile.displayName.trim();
@@ -179,11 +193,40 @@ async function provisionalNickname(): Promise<string> {
 }
 
 async function resolveNickname(peerIdHex: string): Promise<string> {
-  const saved = await readMeshSetting("nickname");
+  const saved = await migrateSavedNickname();
   const profile = await readNostrProfile();
   const next = defaultMeshNickname(saved, profile.displayName, peerIdHex);
-  if (!saved) await writeMeshSetting("nickname", next);
+  if (!saved || saved !== next) await writeMeshSetting("nickname", next);
   return next;
+}
+
+let lastMentionNotifyAt = 0;
+
+async function maybeNotifyPublicMention(msg: MeshPublicMessage): Promise<void> {
+  const peer = (msg.peer_id_hex ?? "").trim().toLowerCase();
+  const local = (localSelf.peerIdHex ?? "").trim().toLowerCase();
+  if (!peer || peer === local) return;
+  try {
+    if (await isMeshPeerBlocked(peer)) return;
+  } catch {
+    return;
+  }
+  const localNick = nickname;
+  const peerNicks = peers.map((row) => row.nickname).filter((name) => !!name);
+  if (!meshTextMentionsLocal(msg.body, localNick, peerNicks)) return;
+  const foreground = AppState.currentState !== "background";
+  if (meshPublicChatFocused() && meshLockLatch.isUnlocked() && foreground) return;
+  const now = Date.now();
+  if (now - lastMentionNotifyAt < 5_000) return;
+  lastMentionNotifyAt = now;
+  const mod = meshNativeModule();
+  if (!mod?.showMeshPublicChatNotification) return;
+  try {
+    const { t } = await import("../i18n/i18n");
+    await mod.showMeshPublicChatNotification(t("chat.meshNotifyTitle"), t("chat.meshMentionNotifyBody"));
+  } catch {
+    /* opaque mention notify is best effort */
+  }
 }
 
 function expirePeers(nowMs: number): void {
@@ -333,6 +376,7 @@ function attachEvents(): void {
           try {
             await insertPublicMessage(msg);
             messages = await listPublicMessages();
+            void maybeNotifyPublicMention(msg);
           } catch {
             console.warn("[basic] mesh inbound local save failed");
             messages = keepMeshMessagesAfterInboundPersistFailure(messages);

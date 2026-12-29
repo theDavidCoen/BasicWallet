@@ -71,6 +71,7 @@ fn session_table_full_of_in_flight_refuses_new_handshake() {
                 "pin.bin",
                 "image/jpeg",
                 false,
+                false,
                 NOW,
             )
             .unwrap();

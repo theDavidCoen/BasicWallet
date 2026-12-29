@@ -56,6 +56,7 @@ fn two_link_caps_share_one_fragment_train() {
         "train.jpg",
         "image/jpeg",
         false,
+        false,
         NOW,
     )
     .unwrap();

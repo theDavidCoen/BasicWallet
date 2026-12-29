@@ -47,6 +47,12 @@ import { pulseConfirmSuccess, pulseLongPressSurface } from "../ui/haptics";
 import * as Clipboard from "expo-clipboard";
 import { requestMainTab } from "../navigation/mainTabsStore";
 import { setPayHubChatFilter } from "../navigation/payHubChatFilterStore";
+import { setMeshPublicChatFocused } from "../mesh/meshPublicChatFocus";
+import {
+  insertMeshMention,
+  meshMentionCandidates,
+  meshMentionQuery,
+} from "../mesh/meshMentions";
 import type { RootNav, RootStackParamList } from "../navigation/types";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
@@ -93,6 +99,7 @@ export function MeshBluetoothChatScreen() {
   const [composer, setComposer] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [blockedMeshIds, setBlockedMeshIds] = useState<Set<string>>(new Set());
+  const [blockedNicknames, setBlockedNicknames] = useState<Set<string>>(new Set());
   const [blockedLoad, setBlockedLoad] = useState<MeshBlockedPeerLoadState>("loading");
   const [sending, setSending] = useState(false);
   const [keyboardTopY, setKeyboardTopY] = useState<number | null>(null);
@@ -114,6 +121,13 @@ export function MeshBluetoothChatScreen() {
       .then((rows) => {
         if (!mountedRef.current) return;
         setBlockedMeshIds(new Set(rows.map((row) => row.peer_id_hex.trim().toLowerCase())));
+        setBlockedNicknames(
+          new Set(
+            rows
+              .map((row) => (row.nickname ?? "").trim().toLowerCase())
+              .filter((name) => name.length > 0),
+          ),
+        );
         setBlockedLoad("ready");
       })
       .catch(() => {
@@ -182,7 +196,9 @@ export function MeshBluetoothChatScreen() {
     useCallback(() => {
       reloadBlocked();
       void setMeshChannelsVisible(true);
+      setMeshPublicChatFocused(true);
       return () => {
+        setMeshPublicChatFocused(false);
         void setMeshChannelsVisible(false);
       };
     }, [reloadBlocked]),
@@ -373,14 +389,26 @@ export function MeshBluetoothChatScreen() {
               return (
                 <View style={styles.msgBlock}>
                   {!outgoing ? (
-                    <Text style={styles.sender}>
-                      {item.nickname || item.peer_id_hex}
-                    </Text>
+                    <Pressable
+                      onPress={() => {
+                        const nick = (item.nickname || "").trim();
+                        if (!nick) return;
+                        setComposer((prev) => `${prev}@${nick} `);
+                      }}
+                    >
+                      <Text style={styles.sender}>
+                        {item.nickname || item.peer_id_hex}
+                      </Text>
+                    </Pressable>
                   ) : null}
                   <ChatTextBubble
                     body={item.body}
                     outgoing={outgoing}
                     timeLabel={formatTime(item.timestamp_ms)}
+                    mentionHighlight={{
+                      localNickname: snap.nickname ?? "",
+                      peerNicknames: snap.peers.map((peer) => peer.nickname).filter(Boolean),
+                    }}
                     onLongPress={() => {
                       pulseLongPressSurface();
                       const canBlock = isBlockableMeshPeerId(
@@ -441,6 +469,37 @@ export function MeshBluetoothChatScreen() {
         )}
 
         {sendError ? <Text style={styles.error}>{sendError}</Text> : null}
+
+        {(() => {
+          const query = meshMentionQuery(composer);
+          if (query == null) return null;
+          if (blockedLoad !== "ready") return null;
+          const blocked = new Set(blockedNicknames);
+          for (const peer of snap.peers) {
+            if (blockedMeshIds.has(peer.peerIdHex.trim().toLowerCase())) {
+              const nick = peer.nickname.trim().toLowerCase();
+              if (nick) blocked.add(nick);
+            }
+          }
+          const suggestions = meshMentionCandidates(
+            query,
+            snap.peers.map((peer) => peer.nickname),
+            { selfNickname: snap.nickname, blocked },
+          );
+          if (suggestions.length === 0) return null;
+          return (
+            <View accessibilityLabel={t("chat.meshMentionSuggestionsA11y")}>
+              {suggestions.map((nick) => (
+                <Pressable
+                  key={nick}
+                  onPress={() => setComposer((prev) => insertMeshMention(prev, nick))}
+                >
+                  <Text style={styles.sender}>@{nick}</Text>
+                </Pressable>
+              ))}
+            </View>
+          );
+        })()}
 
         <View style={styles.composerRow}>
           <TextInput

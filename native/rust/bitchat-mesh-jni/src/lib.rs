@@ -219,13 +219,20 @@ fn action_json(action: Action) -> Value {
             peer_id_hex,
             status,
             message_id,
-        } => json!({
-            "type": "transfer",
-            "transferId": transfer_id,
-            "peerIdHex": peer_id_hex,
-            "status": status,
-            "messageId": message_id,
-        }),
+            reason,
+        } => {
+            let mut value = json!({
+                "type": "transfer",
+                "transferId": transfer_id,
+                "peerIdHex": peer_id_hex,
+                "status": status,
+                "messageId": message_id,
+            });
+            if let Some(reason) = reason {
+                value["reason"] = json!(reason);
+            }
+            value
+        }
         Action::DmEncoded {
             peer_id_hex,
             message_id,
@@ -783,6 +790,7 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSendPrivate
     file_name: JString,
     mime: JString,
     plaintext_consent: jni::sys::jboolean,
+    basic_peer: jni::sys::jboolean,
 ) -> jstring {
     let out = with_engine(|engine| {
         let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
@@ -797,12 +805,56 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSendPrivate
             &name,
             &mime,
             plaintext_consent != 0,
+            basic_peer != 0,
+            now_ms(),
+        )?;
+        let frames = frames_from_engine(engine);
+        let actions: Vec<Value> = engine.take_pending_tx().into_iter().map(action_json).collect();
+        Ok(json!({
+            "ok": true,
+            "transferId": transfer_id,
+            "framesB64": frames,
+            "actions": actions,
+        }))
+    });
+    to_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativePlanNoiseFileBudget(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    message_id: JString,
+    file_name: JString,
+    mime: JString,
+    content_len: jint,
+    basic_peer: jni::sys::jboolean,
+) -> jstring {
+    let out = with_engine(|engine| {
+        let peer = parse_peer_id_hex(&jstring_to_rust(&mut env, peer_id_hex)?)?;
+        let id = jstring_to_rust(&mut env, message_id)?;
+        let name = jstring_to_rust(&mut env, file_name)?;
+        let mime = jstring_to_rust(&mut env, mime)?;
+        let len = if content_len < 0 { 0 } else { content_len as usize };
+        let plan = engine.plan_noise_file_fragments(
+            peer,
+            &name,
+            &mime,
+            len,
+            &id,
+            basic_peer != 0,
             now_ms(),
         )?;
         Ok(json!({
             "ok": true,
-            "transferId": transfer_id,
-            "framesB64": frames_from_engine(engine),
+            "fragments": plan.fragments,
+            "chunk": plan.chunk,
+            "minReadyCap": plan.min_ready_cap,
+            "maxContentBytes": plan.max_content_bytes,
+            "emitMax": plan.emit_max,
+            "include05": plan.include_0x05,
+            "minMtu": plan.min_mtu,
         }))
     });
     to_jstring(&mut env, out)
@@ -906,6 +958,31 @@ pub extern "system" fn Java_app_basic_wallet_BitchatMeshNative_nativeSetMediaRoo
         Ok(json!({"ok": true}))
     });
     to_jstring(&mut env, out)
+}
+
+#[cfg(test)]
+mod action_json_tests {
+    use super::*;
+
+    #[test]
+    fn transfer_reason_is_serialized_when_present() {
+        let with_reason = action_json(Action::Transfer {
+            transfer_id: "t1".into(),
+            peer_id_hex: "0011223344556677".into(),
+            status: "failed".into(),
+            message_id: "file-1".into(),
+            reason: Some("FRAGMENT_BUDGET".into()),
+        });
+        assert_eq!(with_reason["reason"], "FRAGMENT_BUDGET");
+        let without = action_json(Action::Transfer {
+            transfer_id: "t1".into(),
+            peer_id_hex: "0011223344556677".into(),
+            status: "sent".into(),
+            message_id: "file-1".into(),
+            reason: None,
+        });
+        assert!(without.get("reason").is_none());
+    }
 }
 
 // Silence unused import warnings if decode helper is only used by tests.
