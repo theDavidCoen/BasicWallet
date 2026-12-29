@@ -1485,6 +1485,133 @@ assert("favorite text is not a mention requirement", findMeshMentions("[FAVORITE
   );
 }
 
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((next) => {
+    resolve = next;
+  });
+  return { promise, resolve };
+}
+
+{
+  const box = memoryOutbound();
+  const wireId = "file-race-throw";
+  const id = `${peer}:${wireId}`;
+  const failedHeld = deferred();
+  const releaseFailed = deferred();
+  const releasePending = deferred();
+  let nativeDone = false;
+  const originalUpdate = box.ports.updateRow;
+  box.ports.updateRow = async (rowId, patch) => {
+    if (rowId === id && patch.status === "failed" && patch.fail_reason === "FRAGMENT_BUDGET") {
+      failedHeld.resolve();
+      await releaseFailed.promise;
+    }
+    if (nativeDone && rowId === id && patch.status === "pending") {
+      await releasePending.promise;
+    }
+    await originalUpdate(rowId, patch);
+  };
+  let settleP: Promise<unknown> | undefined;
+  box.ports.sendPrivateFile = async (input) => {
+    box.sends.push({ wireId: input.messageId, basicPeer: input.basicPeer });
+    const transfers = new Map<string, { peerIdHex: string; messageId: string }>();
+    settleP = settleMeshFileTransferEvent(
+      {
+        transferId: `t-${input.messageId}`,
+        peerIdHex: input.peerIdHex,
+        messageId: input.messageId,
+        status: "failed",
+        reason: "FRAGMENT_BUDGET",
+      },
+      transfers,
+      box.retry,
+      (rowId) => box.retry.get(rowId) ?? createMeshFileRetryRecord(),
+      box.ports,
+      box.ports.now(),
+      0,
+    );
+    await failedHeld.promise;
+    nativeDone = true;
+    throw new Error("send rejected while terminal settle in progress");
+  };
+  tryTakeMeshFileSlot(peer);
+  const outcomeP = startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId,
+    media: { path: "/m/race-throw.jpg", file_name: "race-throw.jpg", mime: "image/jpeg", size: 10 },
+  });
+  await failedHeld.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseFailed.resolve();
+  await settleP;
+  releasePending.resolve();
+  const outcome = await outcomeP;
+  assert(
+    "send throw while terminal settle is in progress leaves the row failed",
+    outcome === "failed" &&
+      box.rows.get(id)?.status === "failed" &&
+      box.rows.get(id)?.fail_reason === "FRAGMENT_BUDGET" &&
+      !box.settings.get(`fileAwaiting:${peer}`),
+  );
+}
+
+{
+  const box = memoryOutbound();
+  const wireId = "file-race-resolve";
+  const id = `${peer}:${wireId}`;
+  const failedHeld = deferred();
+  const releaseFailed = deferred();
+  const originalUpdate = box.ports.updateRow;
+  box.ports.updateRow = async (rowId, patch) => {
+    if (rowId === id && patch.status === "failed" && patch.fail_reason === "FRAGMENT_BUDGET") {
+      failedHeld.resolve();
+      await releaseFailed.promise;
+    }
+    await originalUpdate(rowId, patch);
+  };
+  let settleP: Promise<unknown> | undefined;
+  box.ports.sendPrivateFile = async (input) => {
+    box.sends.push({ wireId: input.messageId, basicPeer: input.basicPeer });
+    const transfers = new Map<string, { peerIdHex: string; messageId: string }>();
+    settleP = settleMeshFileTransferEvent(
+      {
+        transferId: `t-${input.messageId}`,
+        peerIdHex: input.peerIdHex,
+        messageId: input.messageId,
+        status: "failed",
+        reason: "FRAGMENT_BUDGET",
+      },
+      transfers,
+      box.retry,
+      (rowId) => box.retry.get(rowId) ?? createMeshFileRetryRecord(),
+      box.ports,
+      box.ports.now(),
+      0,
+    );
+    await failedHeld.promise;
+    return { transferId: `t-${input.messageId}` };
+  };
+  tryTakeMeshFileSlot(peer);
+  const outcomeP = startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId,
+    media: { path: "/m/race-resolve.jpg", file_name: "race-resolve.jpg", mime: "image/jpeg", size: 10 },
+  });
+  await failedHeld.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseFailed.resolve();
+  await settleP;
+  const outcome = await outcomeP;
+  assert(
+    "send resolve while terminal settle is in progress returns failed",
+    outcome === "failed" &&
+      box.rows.get(id)?.status === "failed" &&
+      box.rows.get(id)?.fail_reason === "FRAGMENT_BUDGET" &&
+      !box.settings.get(`fileAwaiting:${peer}`),
+  );
+}
+
 {
   const box = memoryOutbound();
   tryTakeMeshFileSlot(peer);

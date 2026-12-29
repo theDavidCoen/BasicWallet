@@ -12,6 +12,12 @@ import {
   meshFileRetryReset,
   type MeshFileRetryRecord,
 } from "./meshFileRetry";
+import {
+  awaitMeshFileTerminalSettle,
+  resetMeshFileRowWrites,
+  updateMeshFileRowSerialized,
+  writeMeshFileRowPendingUnlessTerminal,
+} from "./meshFileRowWrite";
 
 function releaseSendInFlight(ports: MeshFileOutboundPorts, peer: string, wireId: string): void {
   const id = rowId(peer, wireId);
@@ -115,6 +121,7 @@ export function meshFileSlotHeld(peerIdHex: string): boolean {
 export function resetMeshFileOutboundMemory(): void {
   slots.clear();
   graceTimers.clear();
+  resetMeshFileRowWrites();
 }
 
 function peerOf(peerIdHex: string): string {
@@ -196,7 +203,7 @@ async function markTerminal(
       timestamp_ms: ports.now(),
     });
   } else {
-    await ports.updateRow(id, { status: "failed", fail_reason: reason });
+    await updateMeshFileRowSerialized(ports, id, { status: "failed", fail_reason: reason });
   }
   const record = meshFileRetryReset();
   ports.setRetryRecord(id, { ...record, attempts: 6, exhausted: true, inFlight: false });
@@ -342,7 +349,7 @@ async function persistAwaiting(
     peer,
     queue.filter((id) => id !== wireId),
   );
-  await ports.updateRow(rowId(peer, wireId), { status: "sending", fail_reason: null });
+  await updateMeshFileRowSerialized(ports, rowId(peer, wireId), { status: "sending", fail_reason: null });
   await ports.writeSetting(meshFileAwaitingKey(peer), wireId);
   ports.markSendStarted(peer, wireId);
 }
@@ -491,22 +498,26 @@ export async function startMeshFileSend(
     try {
       await sendPersistedAwaiting(ports, peer, input.wireId, prepared.media, basicPeer);
     } catch {
+      await awaitMeshFileTerminalSettle(peer, input.wireId);
       if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
       // Send threw after fileAwaiting was persisted. Keep the slot and the bind
       // target. Clear inFlight so the next flush can resume this same row once.
       releaseSendInFlight(ports, peer, input.wireId);
-      await ports.updateRow(rowId(peer, input.wireId), { status: "pending" });
+      await writeMeshFileRowPendingUnlessTerminal(ports, peer, input.wireId);
     }
+    await awaitMeshFileTerminalSettle(peer, input.wireId);
     if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
     return "sent";
   } catch {
+    await awaitMeshFileTerminalSettle(peer, input.wireId);
     if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
     const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
     if (awaiting === input.wireId) {
       awaitingPersisted = true;
       holdMeshFileSlot(peer);
       releaseSendInFlight(ports, peer, input.wireId);
-      await ports.updateRow(rowId(peer, input.wireId), { status: "pending" });
+      await writeMeshFileRowPendingUnlessTerminal(ports, peer, input.wireId);
+      if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
       return "sent";
     }
     if (input.alreadyQueued) return "deferred";
@@ -579,7 +590,7 @@ export async function onMeshFileTerminalUnbound(
   const peer = peerOf(peerIdHex);
   const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
   if (awaiting && awaiting !== wireId) return;
-  await ports.updateRow(rowId(peer, wireId), { status: "failed" });
+  await updateMeshFileRowSerialized(ports, rowId(peer, wireId), { status: "failed" });
   await startGrace(ports, peer);
   ports.notifyUi();
 }
@@ -595,12 +606,12 @@ export async function retryFailedMeshFileQueued(
   if (meshFileFailReasonTerminal(row.fail_reason)) return "refused";
   const media = await ports.readMedia(peer, wireId);
   if (!media) {
-    await ports.updateRow(row.id, { status: "failed", fail_reason: "MISSING_MEDIA" });
+    await updateMeshFileRowSerialized(ports, row.id, { status: "failed", fail_reason: "MISSING_MEDIA" });
     ports.onTerminalNotice("MISSING_MEDIA");
     ports.notifyUi();
     return "missing";
   }
-  await ports.updateRow(row.id, { status: "pending", fail_reason: null });
+  await updateMeshFileRowSerialized(ports, row.id, { status: "pending", fail_reason: null });
   ports.setRetryRecord(row.id, meshFileRetryReset());
   const queue = await readQueue(ports, peer);
   if (!queue.includes(wireId)) queue.unshift(wireId);
@@ -659,7 +670,7 @@ export async function rebuildMeshFilePeer(ports: MeshFileOutboundPorts, peerIdHe
   await writeQueue(ports, peer, live);
   const files = await ports.listOutboundFiles(peer);
   for (const row of files) {
-    if (row.status === "sending") await ports.updateRow(row.id, { status: "pending" });
+    if (row.status === "sending") await updateMeshFileRowSerialized(ports, row.id, { status: "pending" });
   }
   const awaitingAfter = await ports.readSetting(meshFileAwaitingKey(peer));
   if (awaitingAfter) holdMeshFileSlot(peer);

@@ -2,6 +2,10 @@
 
 import { meshFileRetryOnFailure, type MeshFileRetryRecord } from "./meshFileRetry";
 import { onMeshFileTerminalUnbound, type MeshFileOutboundPorts } from "./meshFileOutbound";
+import {
+  trackMeshFileTerminalSettle,
+  updateMeshFileRowSerialized,
+} from "./meshFileRowWrite";
 
 export type MeshFileSessionDropResult = {
   rowId: string;
@@ -45,10 +49,16 @@ export async function settleMeshFileSessionDrop(
 ): Promise<MeshFileSessionDropResult[]> {
   const dropped = applyMeshFileSessionDrop(peerIdHex, retry, now, jitterUnit);
   for (const failed of dropped) {
-    await ports.updateRow(failed.rowId, { status: failed.exhausted ? "failed" : "pending" });
-    if (failed.exhausted) {
-      await onMeshFileTerminalUnbound(ports, failed.peerIdHex, failed.messageId);
-    }
+    const work = (async () => {
+      await updateMeshFileRowSerialized(ports, failed.rowId, {
+        status: failed.exhausted ? "failed" : "pending",
+      });
+      if (failed.exhausted) {
+        await onMeshFileTerminalUnbound(ports, failed.peerIdHex, failed.messageId);
+      }
+    })();
+    if (failed.exhausted) trackMeshFileTerminalSettle(failed.rowId, work);
+    await work;
   }
   return dropped;
 }

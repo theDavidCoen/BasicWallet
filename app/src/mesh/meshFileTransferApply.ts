@@ -2,6 +2,10 @@
 
 import { onMeshFileTerminalUnbound, type MeshFileOutboundPorts } from "./meshFileOutbound";
 import {
+  trackMeshFileTerminalSettle,
+  updateMeshFileRowSerialized,
+} from "./meshFileRowWrite";
+import {
   meshFileRetryNoteTransfer,
   meshFileRetryOnFailure,
   meshFileRetryReset,
@@ -126,14 +130,18 @@ export async function settleMeshFileTransferEvent(
   const applied = applyMeshFileTransferEvent(ev, transfers, retry, retryRecord, now, jitterUnit);
   if (applied.kind !== "failed") return applied;
   const id = `${applied.peerIdHex}:${applied.messageId}`;
-  if (applied.terminal && (applied.reason === "FRAGMENT_BUDGET" || applied.reason === "FILE_CAP")) {
-    await ports.updateRow(id, { status: "failed", fail_reason: applied.reason });
-    await onMeshFileTerminalUnbound(ports, applied.peerIdHex, applied.messageId);
+  const work = (async () => {
+    if (applied.terminal && (applied.reason === "FRAGMENT_BUDGET" || applied.reason === "FILE_CAP")) {
+      await updateMeshFileRowSerialized(ports, id, { status: "failed", fail_reason: applied.reason });
+      await onMeshFileTerminalUnbound(ports, applied.peerIdHex, applied.messageId);
+      return applied;
+    }
+    await updateMeshFileRowSerialized(ports, id, { status: applied.exhausted ? "failed" : "pending" });
+    if (applied.exhausted) {
+      await onMeshFileTerminalUnbound(ports, applied.peerIdHex, applied.messageId);
+    }
     return applied;
-  }
-  await ports.updateRow(id, { status: applied.exhausted ? "failed" : "pending" });
-  if (applied.exhausted) {
-    await onMeshFileTerminalUnbound(ports, applied.peerIdHex, applied.messageId);
-  }
-  return applied;
+  })();
+  if (applied.terminal) trackMeshFileTerminalSettle(id, work);
+  return work;
 }
