@@ -56,26 +56,83 @@ export function resolveHomeBackupFileUrl(
   return `${u}/${HOME_BACKUP_FILENAME}`;
 }
 
-/** Host label for logs and UI. Never includes URL userinfo. */
-export function homeUrlLogLabel(raw: string): string {
-  try {
-    const parsed = new URL(raw.trim());
-    return parsed.host || "home-server";
-  } catch {
-    return "home-server";
-  }
+const HOME_URL_PLACEHOLDER = "home-server";
+
+/**
+ * Split a home URL into optional scheme://, authority, and the rest.
+ * Scheme requires :// so a schemeless user:password@host value stays in authority.
+ */
+function splitHomeUrlParts(raw: string): { scheme: string; authority: string; rest: string } {
+  const match = raw.match(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//);
+  const scheme = match ? match[0] : "";
+  const after = raw.slice(scheme.length);
+  const cut = after.search(/[/?#]/);
+  if (cut < 0) return { scheme, authority: after, rest: "" };
+  return { scheme, authority: after.slice(0, cut), rest: after.slice(cut) };
 }
 
-/** Saved home URL with username and password removed. Does not rewrite storage. */
-export function homeUrlWithoutUserinfo(raw: string): string {
+/** Drop everything through the last '@' in the authority. Does not rewrite storage. */
+function stripHomeUrlUserinfoText(raw: string): string {
+  const { scheme, authority, rest } = splitHomeUrlParts(raw);
+  const at = authority.lastIndexOf("@");
+  const hostish = (at >= 0 ? authority.slice(at + 1) : authority).trim();
+  return `${scheme}${hostish}${rest}`;
+}
+
+function homeUrlAuthorityHasUserinfo(raw: string): boolean {
+  return splitHomeUrlParts(raw).authority.includes("@");
+}
+
+/** Host part after userinfo is removed. Empty when the host cannot be read safely. */
+function homeUrlHostPart(raw: string): string {
+  const stripped = stripHomeUrlUserinfoText(raw.trim());
+  if (!stripped || homeUrlAuthorityHasUserinfo(stripped)) return "";
   try {
-    const parsed = new URL(raw.trim());
-    parsed.username = "";
-    parsed.password = "";
-    return parsed.toString();
+    const parsed = new URL(stripped);
+    if (parsed.host) return parsed.host;
   } catch {
-    return raw.replace(/\/\/[^/@\s]+@/, "//");
+    /* fall through to the authority text */
   }
+  const host = splitHomeUrlParts(stripped).authority.trim();
+  if (!host || host.includes("@") || /\s/.test(host)) return "";
+  return host;
+}
+
+/** Host label for logs and UI. Never includes URL userinfo. */
+export function homeUrlLogLabel(raw: string): string {
+  return homeUrlHostPart(String(raw ?? "")) || HOME_URL_PLACEHOLDER;
+}
+
+/**
+ * Saved home URL with username and password removed. Does not rewrite storage.
+ * Unparseable or schemeless values never fall back to the raw saved string.
+ */
+export function homeUrlWithoutUserinfo(raw: string): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return HOME_URL_PLACEHOLDER;
+
+  const stripped = stripHomeUrlUserinfoText(trimmed);
+  if (
+    !stripped ||
+    homeUrlAuthorityHasUserinfo(stripped) ||
+    (homeUrlAuthorityHasUserinfo(trimmed) && stripped === trimmed)
+  ) {
+    return homeUrlHostPart(trimmed) || HOME_URL_PLACEHOLDER;
+  }
+
+  try {
+    const parsed = new URL(stripped);
+    if (parsed.protocol === "https:" && parsed.host && !parsed.username && !parsed.password) {
+      parsed.username = "";
+      parsed.password = "";
+      const out = parsed.toString();
+      if (!homeUrlAuthorityHasUserinfo(out)) return out;
+    }
+  } catch {
+    /* show host or placeholder below */
+  }
+
+  return homeUrlHostPart(stripped) || HOME_URL_PLACEHOLDER;
 }
 
 function parentCollectionUrl(fileUrl: string): string | null {
