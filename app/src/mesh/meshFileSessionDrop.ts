@@ -1,10 +1,15 @@
 /** Session-drop handling for in-flight mesh file retries. Node-safe. */
 
 import { meshFileRetryOnFailure, type MeshFileRetryRecord } from "./meshFileRetry";
-import { onMeshFileTerminalUnbound, type MeshFileOutboundPorts } from "./meshFileOutbound";
+import {
+  awaitMeshFileSettleOrFail,
+  onMeshFileTerminalUnbound,
+  type MeshFileOutboundPorts,
+} from "./meshFileOutbound";
 import {
   trackMeshFileTerminalSettle,
   updateMeshFileRowSerialized,
+  writeMeshFileRowPendingUnlessTerminal,
 } from "./meshFileRowWrite";
 
 export type MeshFileSessionDropResult = {
@@ -50,9 +55,11 @@ export async function settleMeshFileSessionDrop(
   const dropped = applyMeshFileSessionDrop(peerIdHex, retry, now, jitterUnit);
   for (const failed of dropped) {
     const work = (async () => {
-      await updateMeshFileRowSerialized(ports, failed.rowId, {
-        status: failed.exhausted ? "failed" : "pending",
-      });
+      if (failed.exhausted) {
+        await updateMeshFileRowSerialized(ports, failed.rowId, { status: "failed" });
+      } else if (await awaitMeshFileSettleOrFail(ports, failed.peerIdHex, failed.messageId)) {
+        await writeMeshFileRowPendingUnlessTerminal(ports, failed.peerIdHex, failed.messageId);
+      }
       if (failed.exhausted) {
         await onMeshFileTerminalUnbound(ports, failed.peerIdHex, failed.messageId);
       }

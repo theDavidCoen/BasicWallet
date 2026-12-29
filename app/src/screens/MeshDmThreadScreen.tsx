@@ -98,6 +98,7 @@ import { useWallet } from "../wallet/WalletProvider";
 import { subscribeMeshPlaintextConsent, takeMeshPlaintextConsent } from "./meshDmConsent";
 import { newMeshMessageId, sendMeshDmFile, sendMeshDmText } from "./meshDmSend";
 import {
+  awaitMeshFileSettleOrFail,
   meshFileGraceBlocks,
   queueMeshFilePick,
   releaseMeshFileSlot,
@@ -105,6 +106,7 @@ import {
   startQueuedHead,
   tryTakeMeshFileSlot,
 } from "../mesh/meshFileOutbound";
+import { writeMeshFileRowPendingUnlessTerminal } from "../mesh/meshFileRowWrite";
 import { meshFileFailReasonTerminal } from "../mesh/meshFileReceiptBind";
 import { meshFavoriteDisplayToken } from "../mesh/meshFavoriteControl";
 import { classifyMeshFilePeer } from "../mesh/meshFilePeerClass";
@@ -323,7 +325,10 @@ export function MeshDmThreadScreen() {
                 /* native fail still restores a retryable row */
               }
               if (note.messageId) {
-                await updateMeshDmMessage(`${peerIdHex}:${note.messageId}`, { status: "pending" });
+                const ports = meshDmFilePorts();
+                if (await awaitMeshFileSettleOrFail(ports, peerIdHex, note.messageId)) {
+                  await writeMeshFileRowPendingUnlessTerminal(ports, peerIdHex, note.messageId);
+                }
               }
               await reload();
             })();

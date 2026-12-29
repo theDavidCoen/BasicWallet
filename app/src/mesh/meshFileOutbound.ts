@@ -338,6 +338,37 @@ async function meshFileSendSettledTerminal(
   return row?.status === "failed" || meshFileFailReasonTerminal(row?.fail_reason);
 }
 
+export async function failMeshFileSettleTimeout(
+  ports: MeshFileOutboundPorts,
+  peerIdHex: string,
+  wireId: string,
+): Promise<void> {
+  const peer = peerOf(peerIdHex);
+  const id = rowId(peer, wireId);
+  // The stuck settle write may still hold the per-row queue, so mark failed
+  // without waiting on that queue, then release the slot.
+  await ports.updateRow(id, { status: "failed" });
+  releaseSendInFlight(ports, peer, wireId);
+  const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
+  if (!awaiting || awaiting === wireId) {
+    await startGrace(ports, peer);
+  } else {
+    slots.delete(peer);
+  }
+  ports.notifyUi();
+}
+
+export async function awaitMeshFileSettleOrFail(
+  ports: MeshFileOutboundPorts,
+  peerIdHex: string,
+  wireId: string,
+): Promise<boolean> {
+  const peer = peerOf(peerIdHex);
+  if (await awaitMeshFileTerminalSettle(peer, wireId)) return true;
+  await failMeshFileSettleTimeout(ports, peer, wireId);
+  return false;
+}
+
 async function persistAwaiting(
   ports: MeshFileOutboundPorts,
   peer: string,
@@ -498,18 +529,18 @@ export async function startMeshFileSend(
     try {
       await sendPersistedAwaiting(ports, peer, input.wireId, prepared.media, basicPeer);
     } catch {
-      await awaitMeshFileTerminalSettle(peer, input.wireId);
+      if (!(await awaitMeshFileSettleOrFail(ports, peer, input.wireId))) return "failed";
       if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
       // Send threw after fileAwaiting was persisted. Keep the slot and the bind
       // target. Clear inFlight so the next flush can resume this same row once.
       releaseSendInFlight(ports, peer, input.wireId);
       await writeMeshFileRowPendingUnlessTerminal(ports, peer, input.wireId);
     }
-    await awaitMeshFileTerminalSettle(peer, input.wireId);
+    if (!(await awaitMeshFileSettleOrFail(ports, peer, input.wireId))) return "failed";
     if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
     return "sent";
   } catch {
-    await awaitMeshFileTerminalSettle(peer, input.wireId);
+    if (!(await awaitMeshFileSettleOrFail(ports, peer, input.wireId))) return "failed";
     if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
     const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
     if (awaiting === input.wireId) {
@@ -601,8 +632,10 @@ export async function retryFailedMeshFileQueued(
   wireId: string,
 ): Promise<"queued" | "refused" | "missing"> {
   const peer = peerOf(peerIdHex);
+  if (!(await awaitMeshFileSettleOrFail(ports, peer, wireId))) return "refused";
   const row = await ports.getRow(peer, wireId);
   if (!row) return "refused";
+  if (row.status === "failed" && meshFileFailReasonTerminal(row.fail_reason)) return "refused";
   if (meshFileFailReasonTerminal(row.fail_reason)) return "refused";
   const media = await ports.readMedia(peer, wireId);
   if (!media) {
@@ -611,6 +644,7 @@ export async function retryFailedMeshFileQueued(
     ports.notifyUi();
     return "missing";
   }
+  // Tap retry reopens a retryable failed row. Terminal fail reasons stay refused above.
   await updateMeshFileRowSerialized(ports, row.id, { status: "pending", fail_reason: null });
   ports.setRetryRecord(row.id, meshFileRetryReset());
   const queue = await readQueue(ports, peer);
@@ -670,7 +704,9 @@ export async function rebuildMeshFilePeer(ports: MeshFileOutboundPorts, peerIdHe
   await writeQueue(ports, peer, live);
   const files = await ports.listOutboundFiles(peer);
   for (const row of files) {
-    if (row.status === "sending") await updateMeshFileRowSerialized(ports, row.id, { status: "pending" });
+    if (row.status !== "sending") continue;
+    if (!(await awaitMeshFileSettleOrFail(ports, peer, row.wire_id))) continue;
+    await writeMeshFileRowPendingUnlessTerminal(ports, peer, row.wire_id);
   }
   const awaitingAfter = await ports.readSetting(meshFileAwaitingKey(peer));
   if (awaitingAfter) holdMeshFileSlot(peer);

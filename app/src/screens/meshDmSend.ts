@@ -1,7 +1,14 @@
 /** Outbound mesh DM text and files. Payment JSON is sent only after the Basic gate. */
 
 import { meshNativeModule } from "../mesh/meshNative";
-import { markMeshFileSendStarted, noteMeshFileSendFailed, noteMeshFileTransfer, notifyMeshDm } from "../mesh/meshDmRuntime";
+import {
+  markMeshFileSendStarted,
+  meshDmFilePorts,
+  noteMeshFileSendFailed,
+  noteMeshFileTransfer,
+  notifyMeshDm,
+} from "../mesh/meshDmRuntime";
+import { handleMeshFlushFileSendFailure } from "../mesh/meshFileFlushSend";
 import { logMeshFileFail, meshFileFailCode } from "../mesh/meshFileLog";
 import {
   insertMeshDmMessage,
@@ -147,18 +154,13 @@ export async function sendMeshDmFile(opts: {
     return { ok: true, transferId: result.transferId, messageId };
   } catch (e) {
     const code = meshFileFailCode(e);
-    const raw =
-      e && typeof e === "object" && "code" in e ? String((e as { code?: unknown }).code ?? "") : "";
-    if (raw === "FRAGMENT_BUDGET" || raw === "FILE_CAP") {
-      await updateMeshDmMessage(`${peer}:${messageId}`, { status: "failed", fail_reason: raw });
-      logMeshFileFail(raw === "FILE_CAP" ? "cap" : "fragment_budget");
-      notifyMeshDm();
-      return { ok: false, message: raw };
-    }
-    const exhausted = noteMeshFileSendFailed(peer, messageId);
-    await updateMeshDmMessage(`${peer}:${messageId}`, { status: exhausted ? "failed" : "pending" });
-    logMeshFileFail(code);
+    await handleMeshFlushFileSendFailure(meshDmFilePorts(), {
+      peerIdHex: peer,
+      wireId: messageId,
+      error: e,
+      noteSendFailed: noteMeshFileSendFailed,
+    });
     notifyMeshDm();
-    return { ok: false, message: e instanceof Error ? e.message : "File send failed." };
+    return { ok: false, message: e instanceof Error ? e.message : code };
   }
 }

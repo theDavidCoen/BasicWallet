@@ -45,7 +45,10 @@ import {
   noteMeshFileTransferId,
   settleMeshFileTransferEvent,
 } from "./meshFileTransferApply";
-import { sendMeshFlushPrivateFile } from "./meshFileFlushSend";
+import {
+  handleMeshFlushFileSendFailure,
+  sendMeshFlushPrivateFile,
+} from "./meshFileFlushSend";
 import { bindMeshFileRuntimeEvents } from "./meshFileRuntimeBind";
 import {
   consumePendingMeshPublicChat as consumePendingMeshPublicChatOpen,
@@ -53,6 +56,7 @@ import {
   setMeshPublicChatOpenHandler,
 } from "./meshPublicChatOpen";
 import {
+  awaitMeshFileSettleOrFail,
   holdMeshFileSlot,
   meshFileSlotHeld,
   onMeshFileBoundDelivery,
@@ -62,6 +66,11 @@ import {
   startQueuedHead,
   tryTakeMeshFileSlot,
 } from "./meshFileOutbound";
+import {
+  updateMeshFileRowSerialized,
+  writeMeshFileRowPendingUnlessTerminal,
+  writeMeshFileRowStatusUnlessTerminal,
+} from "./meshFileRowWrite";
 import { meshFileOutboundPorts } from "./meshFileOutboundRuntime";
 import {
   hasMeshDmDelivered,
@@ -552,12 +561,21 @@ async function flushPendingMeshDmNow(livePeerIds: readonly string[]): Promise<vo
         });
       }
       if (expired.log) logMeshFileFail("transfer");
-      await updateMeshDmMessage(rowId, { status: expired.record.exhausted ? "failed" : "pending" });
+      const splitPeer = splitAt > 0 ? rowId.slice(0, splitAt) : "";
+      const splitWire = splitAt > 0 ? rowId.slice(splitAt + 1) : "";
+      if (splitPeer && splitWire) {
+        if (!(await awaitMeshFileSettleOrFail(outboundPorts(), splitPeer, splitWire))) {
+          /* timeout already marked the row failed and released the slot */
+        } else if (expired.record.exhausted) {
+          await updateMeshFileRowSerialized(outboundPorts(), rowId, { status: "failed" });
+        } else {
+          await writeMeshFileRowPendingUnlessTerminal(outboundPorts(), splitPeer, splitWire);
+        }
+      }
       if (expired.record.exhausted) {
         logMeshFileFail("retry_exhausted");
-        const splitAt = rowId.indexOf(":");
-        if (splitAt > 0) {
-          await onMeshFileTerminalUnbound(outboundPorts(), rowId.slice(0, splitAt), rowId.slice(splitAt + 1));
+        if (splitPeer && splitWire) {
+          await onMeshFileTerminalUnbound(outboundPorts(), splitPeer, splitWire);
         }
       }
     }
@@ -593,7 +611,7 @@ async function flushPendingMeshDmNow(livePeerIds: readonly string[]): Promise<vo
       const media = await readMeshMedia(row.peer_id_hex, row.wire_id);
       if (!media) {
         logMeshFileFail("missing_media");
-        await updateMeshDmMessage(row.id, { status: "failed", fail_reason: "MISSING_MEDIA" });
+        await updateMeshFileRowSerialized(outboundPorts(), row.id, { status: "failed", fail_reason: "MISSING_MEDIA" });
         await onMeshFileTerminalUnbound(outboundPorts(), row.peer_id_hex, row.wire_id);
         continue;
       }
@@ -602,7 +620,7 @@ async function flushPendingMeshDmNow(livePeerIds: readonly string[]): Promise<vo
       fileRetry.set(row.id, meshFileRetryBegin(record, now));
       applyMeshFileProgress(row.peer_id_hex, row.wire_id, { type: "start", now });
       try {
-        await updateMeshDmMessage(row.id, { status: "sending" });
+        await updateMeshFileRowSerialized(outboundPorts(), row.id, { status: "sending" });
         const consent = await hasPlain22Consent(row.peer_id_hex);
         const result = await sendMeshFlushPrivateFile(mod.sendPrivateFile.bind(mod), {
           peerIdHex: row.peer_id_hex,
@@ -614,21 +632,12 @@ async function flushPendingMeshDmNow(livePeerIds: readonly string[]): Promise<vo
         });
         if (result.transferId) noteMeshFileTransfer(result.transferId, row.peer_id_hex, row.wire_id);
       } catch (error) {
-        const code =
-          error && typeof error === "object" && "code" in error
-            ? String((error as { code?: unknown }).code ?? "")
-            : "";
-        if (code === "FRAGMENT_BUDGET" || code === "FILE_CAP") {
-          fileRetry.set(row.id, { ...meshFileRetryReset(), attempts: 6, exhausted: true, inFlight: false });
-          await updateMeshDmMessage(row.id, { status: "failed", fail_reason: code });
-          logMeshFileFail(code === "FILE_CAP" ? "cap" : "fragment_budget");
-          await onMeshFileTerminalUnbound(outboundPorts(), row.peer_id_hex, row.wire_id);
-        } else {
-          const exhausted = noteMeshFileSendFailed(row.peer_id_hex, row.wire_id);
-          await updateMeshDmMessage(row.id, { status: exhausted ? "failed" : "pending" });
-          logMeshFileFail(exhausted ? "retry_exhausted" : "retry");
-          if (exhausted) await onMeshFileTerminalUnbound(outboundPorts(), row.peer_id_hex, row.wire_id);
-        }
+        await handleMeshFlushFileSendFailure(outboundPorts(), {
+          peerIdHex: row.peer_id_hex,
+          wireId: row.wire_id,
+          error,
+          noteSendFailed: noteMeshFileSendFailed,
+        });
       } finally {
         fileRetryBusy = false;
       }
@@ -789,7 +798,12 @@ export function startMeshDmRuntime(): void {
             }
             if (applied.kind === "sent") {
               try {
-                await updateMeshDmMessage(`${applied.peerIdHex}:${applied.messageId}`, { status: "sent" });
+                await writeMeshFileRowStatusUnlessTerminal(
+                  outboundPorts(),
+                  applied.peerIdHex,
+                  applied.messageId,
+                  "sent",
+                );
               } catch {
                 /* row may use a different id */
               }
