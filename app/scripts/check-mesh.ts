@@ -75,6 +75,10 @@ import {
 import { previewSaveKeepsRoute } from "../src/components/chat/chatPreviewSaveGuard";
 import { meshFileFailCode } from "../src/mesh/meshFileLog";
 import {
+  createMeshFileProgressState,
+  reduceMeshFileProgress,
+} from "../src/mesh/meshFileProgress";
+import {
   MESH_FILE_RETRY_MAX,
   createMeshFileRetryRecord,
   meshFileRetryBegin,
@@ -818,6 +822,9 @@ async function main() {
     "imageSaveFailed",
     "meshFileOpenFailed",
     "meshFileRetry",
+    "meshFileProgressA11y",
+    "meshFileProgressWaitingA11y",
+    "meshFileProgressFailedA11y",
   ];
   for (const loc of ["en", "it", "pt"] as const) {
     const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
@@ -3400,6 +3407,51 @@ async function main() {
       meshFileRetryCanStart(capped, 40_000, true).ok === false &&
       (meshFileRetryCanStart(capped, 40_000, true) as { reason: string }).reason === "exhausted" &&
       meshFileRetryCanStart(createMeshFileRetryRecord(), 1_000, false).ok === false,
+  );
+  const progressStart = reduceMeshFileProgress(createMeshFileProgressState(), { type: "start", now: 1_000 });
+  const progressFirst = reduceMeshFileProgress(progressStart, {
+    type: "progress",
+    transferId: "t1",
+    sent: 2,
+    total: 10,
+    now: 1_000,
+  });
+  const progressThrottled = reduceMeshFileProgress(progressFirst, {
+    type: "progress",
+    transferId: "t1",
+    sent: 4,
+    total: 10,
+    now: 1_040,
+  });
+  const progressLater = reduceMeshFileProgress(progressThrottled, {
+    type: "progress",
+    transferId: "t1",
+    sent: 4,
+    total: 10,
+    now: 1_120,
+  });
+  const progressBack = reduceMeshFileProgress(progressLater, {
+    type: "progress",
+    transferId: "t1",
+    sent: 3,
+    total: 10,
+    now: 1_300,
+  });
+  const progressRetry = reduceMeshFileProgress(progressBack, { type: "start", now: 2_000 });
+  assert(
+    "mesh file progress throttles, stays monotonic, and resets on retry",
+    progressFirst.sent === 2 &&
+      progressThrottled.sent === 2 &&
+      progressLater.sent === 4 &&
+      progressBack.sent === 4 &&
+      progressRetry.sent === 0 &&
+      progressRetry.sawProgress === false &&
+      progressRetry.phase === "sending" &&
+      pickSrc.includes("useSyncExternalStore") &&
+      pickSrc.includes("subscribeMeshFileProgress") &&
+      flushFiles.includes("BasicBitchatMesh_onTransferProgress") &&
+      read("app/native/bitchat-mesh/BitchatMeshRadio.kt").includes("transferProgress") &&
+      read("app/native/bitchat-mesh/BitchatMeshRadio.kt").includes("100"),
   );
   const mediaJail = read("app/src/mesh/meshMediaStore.ts");
   assert(

@@ -302,6 +302,9 @@
   "imageSaveFailed": "Nao foi possivel salvar esta imagem.",
   "meshFileOpenFailed": "Nao foi possivel abrir este arquivo.",
   "meshFileRetry": "Falha no envio. Toque para tentar de novo.",
+  "meshFileProgressA11y": "Enviando, %{percent} por cento",
+  "meshFileProgressWaitingA11y": "Tentando de novo, %{percent} por cento",
+  "meshFileProgressFailedA11y": "Falha no envio, %{percent} por cento. Toque para tentar de novo.",
   "galleryPermissionDenied": "O acesso a galeria foi negado. Permita em Configuracoes para escolher uma foto ou um arquivo.",
   "gallerySavePermissionDenied": "O acesso ao armazenamento foi negado. Permita em Configuracoes para salvar esta imagem.",
   "galleryPermissionSettings": "Abrir configuracoes"

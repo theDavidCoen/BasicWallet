@@ -524,6 +524,7 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
       "receipt" -> emit("BasicBitchatMesh_onReceipt", jsonToMap(action))
       "file" -> emit("BasicBitchatMesh_onFile", jsonToMap(action))
       "transfer" -> emit("BasicBitchatMesh_onTransfer", jsonToMap(action))
+      "transferProgress" -> emit("BasicBitchatMesh_onTransferProgress", jsonToMap(action))
       "session", "handshakeDrop" -> emit("BasicBitchatMesh_onSession", jsonToMap(action))
     }
   }

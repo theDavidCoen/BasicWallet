@@ -1,6 +1,6 @@
 import { useFocusEffect, useNavigation, useRoute } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   FlatList,
   Keyboard,
@@ -34,6 +34,12 @@ import {
 import { beginOsPickerLatch, endOsPickerLatch } from "../security/osPickerLatch";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { MeshFileBubble } from "../components/mesh/MeshFileBubble";
+import { MeshTransferRing } from "../components/mesh/MeshTransferRing";
+import {
+  meshFileProgressPercent,
+  readMeshFileProgress,
+  subscribeMeshFileProgress,
+} from "../mesh/meshFileProgress";
 import { ChatPaymentCard } from "../components/chat/ChatPaymentCard";
 import { ChatRequestCard } from "../components/chat/ChatRequestCard";
 import { ChatTextBubble } from "../components/chat/ChatTextBubble";
@@ -1066,11 +1072,46 @@ function FileRow({
       if (meshPreviewMimeAllowed(row.mime)) setUri(row.path.startsWith("file://") ? row.path : `file://${row.path}`);
     });
   }, [item.wire_id, peerIdHex]);
+  const progress = useSyncExternalStore(
+    (listener) => subscribeMeshFileProgress(peerIdHex, item.wire_id, listener),
+    () => readMeshFileProgress(peerIdHex, item.wire_id),
+  );
+  const outgoing = item.direction === "out";
+  const showRing =
+    outgoing &&
+    !item.delivered &&
+    !item.read &&
+    progress.phase !== "done" &&
+    (item.status === "sending" ||
+      item.status === "pending" ||
+      item.status === "failed" ||
+      progress.phase === "sending" ||
+      progress.phase === "waiting" ||
+      progress.phase === "failed");
+  const failed = item.status === "failed" || progress.phase === "failed";
+  const waiting = !failed && (progress.phase === "waiting" || (item.status === "pending" && progress.sawProgress));
+  const percent = meshFileProgressPercent(progress);
+  const ringLabel = failed
+    ? t("chat.meshFileProgressFailedA11y", { percent })
+    : waiting
+      ? t("chat.meshFileProgressWaitingA11y", { percent })
+      : t("chat.meshFileProgressA11y", { percent });
   return (
     <MeshFileBubble
       fileName={name}
       mime={mime}
       uri={uri}
+      overlay={
+        showRing ? (
+          <MeshTransferRing
+            percent={percent}
+            indeterminate={!progress.sawProgress && !failed && !waiting}
+            paused={waiting}
+            failed={failed}
+            label={ringLabel}
+          />
+        ) : null
+      }
       onLongPress={onLongPress}
       onPress={() => {
         if (item.direction === "out" && item.status === "failed") {
