@@ -7,6 +7,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isBasicAlertImportOnlyChange } from "./basicAlertImportOnly";
 import { isPickerLatchFreezeException } from "./pickerLatchFreeze";
+import { isCredentialedRedirectFreezeException } from "./credentialedRedirectFreeze";
 import { defaultMeshNickname, nicknameByteLength } from "../src/mesh/meshNickname";
 import {
   createMeshDbSession,
@@ -585,6 +586,7 @@ async function main() {
     if (!frozen) return false;
     if (isBasicAlertImportOnlyChange(repoRoot, f, mergeBase)) return false;
     if (isPickerLatchFreezeException(repoRoot, f, mergeBase)) return false;
+    if (isCredentialedRedirectFreezeException(repoRoot, f)) return false;
     return true;
   });
   assert(

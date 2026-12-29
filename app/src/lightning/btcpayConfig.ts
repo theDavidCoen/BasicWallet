@@ -7,6 +7,11 @@
  * 3. Raw JSON blob with `configurations[]` (paste of the config file body)
  */
 
+import {
+  assertHttpsCredentialUrl,
+  credentialedFetch,
+} from "../net/credentialedFetch";
+
 export type LndRestConfig = {
   /** Full REST base URL, e.g. https://btcpay.example.com:8080 or https://host/lnd-rest */
   restUrl: string;
@@ -29,8 +34,8 @@ export type BtcPayConfigJson = {
 
 function normalizeRestUrl(uri: string): string {
   const t = uri.trim().replace(/\/+$/, "");
-  if (!/^https?:\/\/.+/i.test(t)) {
-    throw new Error("REST endpoint must be an http(s) URL");
+  if (!/^https:\/\/.+/i.test(t)) {
+    throw new Error("REST endpoint must be an https URL");
   }
   return t;
 }
@@ -120,14 +125,16 @@ export async function fetchBtcPayConfigUrl(configUrl: string): Promise<LndRestCo
   if (!/^https?:\/\/.+/i.test(url)) {
     throw new Error("Invalid BTCPay config URL");
   }
+  if (!/^https:\/\//i.test(url)) {
+    throw new Error("BTCPay config URL must be https");
+  }
+  assertHttpsCredentialUrl(url);
 
-  const res = await fetch(url, {
+  const res = await credentialedFetch(url, {
     method: "GET",
     headers: { Accept: "application/json" },
-    redirect: "manual",
   });
 
-  // RN may still follow redirects; reject non-OK explicitly.
   if (!res.ok) {
     throw new Error(`BTCPay config fetch failed (${res.status})`);
   }

@@ -14,6 +14,7 @@ import {
   type BackupPackageMeta,
 } from "../nostr/backupPackage";
 import { homeCredsHaveAuth } from "../nostr/homeServerCreds";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetchCore";
 import { ensureNostrIdentity, hasNostrIdentity } from "../nostr/identityStore";
 import {
   hasSessionBackupPassphrase,
@@ -71,6 +72,10 @@ export function HomeServerBackupScreen() {
       Alert.alert(t("backup.serverUrlRequiredTitle"), t("backup.serverUrlRequiredBody"));
       return;
     }
+    if (credentialUrlNeedsHttpsUpdate(url.trim())) {
+      Alert.alert(t("backup.httpsRequiredTitle"), t("backup.httpsRequiredBody"));
+      return;
+    }
     const creds = {
       token: token.trim() || null,
       username: username.trim() || null,
@@ -126,6 +131,10 @@ export function HomeServerBackupScreen() {
   }
 
   async function onUpdateAndUpload() {
+    if (credentialUrlNeedsHttpsUpdate(backupMeta?.homeUrl)) {
+      Alert.alert(t("backup.httpsRequiredTitle"), t("backup.needsUpdateBody"));
+      return;
+    }
     setBusy(true);
     try {
       const auth = await requireUserPresence(t("backup.confirmUpdateHome"));
@@ -208,6 +217,10 @@ export function HomeServerBackupScreen() {
 
         {homeEnabled ? (
           <>
+            {credentialUrlNeedsHttpsUpdate(backupMeta?.homeUrl) ? (
+              <Text style={[ui.hint, { marginTop: 20 }]}>{t("backup.needsUpdateBody")}</Text>
+            ) : null}
+
             <Text style={[ui.hint, { marginTop: 20 }]}>
               {t("backup.homeActiveHint", {
                 urlLine: backupMeta?.homeUrl ? `\n${backupMeta.homeUrl}` : "",
@@ -234,7 +247,12 @@ export function HomeServerBackupScreen() {
               </>
             )}
 
-            <Button style={{ marginTop: 16 }} busy={busy} disabled={busy} onPress={() => void onUpdateAndUpload()}>
+            <Button
+              style={{ marginTop: 16 }}
+              busy={busy}
+              disabled={busy || credentialUrlNeedsHttpsUpdate(backupMeta?.homeUrl)}
+              onPress={() => void onUpdateAndUpload()}
+            >
               {t("backup.updateAndUpload")}
             </Button>
 
