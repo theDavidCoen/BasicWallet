@@ -27,6 +27,8 @@ import {
   publishEncryptedBackupToRelays,
   rememberPublishMeta,
 } from "./backupBroadcast";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetch";
+import { homeUrlLogLabel } from "./homeServerWebdav";
 
 const PASSPHRASE_KEY = "basic.wallet.backup.passphrase.v1";
 const DIRTY_KEY = "basic.wallet.backup.dirty.v1";
@@ -309,12 +311,15 @@ export async function syncEncryptedBackupNow(reason: string): Promise<BackupPack
       }
     } else if (next.channel === "home" && next.homeUrl) {
       try {
+        if (credentialUrlNeedsHttpsUpdate(next.homeUrl)) {
+          throw new Error("Home server URL must be https");
+        }
         const { readCipherBlob } = await import("./backupPackage");
         const { uploadHomeBackupCipher } = await import("./homeServerWebdav");
         const blob = await readCipherBlob();
         if (!blob) throw new Error("No local cipher blob to upload");
         const uploaded = await uploadHomeBackupCipher(next.homeUrl, blob);
-        console.warn("[basic] home backup uploaded", reason, uploaded.fileUrl);
+        console.warn("[basic] home backup uploaded", reason, homeUrlLogLabel(uploaded.fileUrl));
         next = {
           ...next,
           lastPublishedAt: Date.now(),

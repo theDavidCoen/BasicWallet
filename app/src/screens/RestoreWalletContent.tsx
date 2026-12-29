@@ -34,7 +34,7 @@ import {
 } from "../nostr/backupPackage";
 import { fetchEncryptedBackupFromRelays } from "../nostr/backupBroadcast";
 import { downloadHomeBackupCipher } from "../nostr/homeServerWebdav";
-import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetchCore";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetch";
 import { homeCredsHaveAuth } from "../nostr/homeServerCreds";
 import { importAndStoreNsec, loadNostrKeyPairForCrypto } from "../nostr/identityStore";
 import { syncContactsDirectoryNow } from "../contacts/contactsNostrSync";

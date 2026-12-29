@@ -68,7 +68,7 @@
   "serverUrlHint": "Use an https:// URL. Origin is enough for Nextcloud (we append remote.php/dav/…). Or paste a full WebDAV file URL.",
   "httpsRequiredTitle": "HTTPS required",
   "httpsRequiredBody": "Home server URL must start with https://.",
-  "needsUpdateBody": "This saved home server URL uses http://. Uploads are paused. Enter an HTTPS URL. The saved URL was kept and is not used.",
+  "needsUpdateBody": "This saved home server URL cannot be used. Uploads are paused. Enter an HTTPS URL without a username or password. The saved URL was kept and is not used.",
   "nextcloudSection": "Nextcloud / WebDAV",
   "usernameLabel": "username",
   "usernamePlaceholder": "username",

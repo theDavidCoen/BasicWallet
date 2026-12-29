@@ -68,7 +68,7 @@
   "serverUrlHint": "Use uma URL https://. A origem basta para o Nextcloud (anexamos remote.php/dav/…). Ou cole a URL WebDAV completa do arquivo.",
   "httpsRequiredTitle": "HTTPS obrigatório",
   "httpsRequiredBody": "A URL do servidor home deve começar com https://.",
-  "needsUpdateBody": "A URL salva do servidor home usa http://. Os envios estão pausados. Digite uma URL HTTPS. A URL salva foi mantida e não é usada.",
+  "needsUpdateBody": "A URL salva do servidor home não pode ser usada. Os envios estão pausados. Digite uma URL HTTPS sem usuário ou senha. A URL salva foi mantida e não é usada.",
   "nextcloudSection": "Nextcloud / WebDAV",
   "usernameLabel": "usuário",
   "usernamePlaceholder": "usuário",

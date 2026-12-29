@@ -36,7 +36,7 @@ import {
 } from "../nostr/backupSync";
 import { ensureNostrIdentity, loadNostrKeyPairForCrypto } from "../nostr/identityStore";
 import { uploadHomeBackupCipher } from "../nostr/homeServerWebdav";
-import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetchCore";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetch";
 import { requireUserPresence } from "../security/userPresence";
 import { useI18n } from "../i18n";
 import { colors } from "../theme/colors";

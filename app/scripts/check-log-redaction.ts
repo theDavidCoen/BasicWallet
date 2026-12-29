@@ -19,6 +19,11 @@ const LOG_SAMPLES: { marker: string; secret: string; sample: string }[] = [
   { marker: "Authorization: Basic ", secret: "dTpw", sample: "Authorization: Basic dTpw" },
   { marker: "Authorization: Bearer ", secret: "cursorapikey123", sample: "Authorization: Bearer cursorapikey123" },
   { marker: "X-Basic-Notifier-Key:", secret: "notifiersecret", sample: "X-Basic-Notifier-Key: notifiersecret" },
+  {
+    marker: "https://user:password@",
+    secret: "nextcloudapppw",
+    sample: "https://alice:nextcloudapppw@nextcloud.example/remote.php/dav/",
+  },
 ];
 
 const SESSION_KEY = "basic.wallet.appLogs.session.v1";
