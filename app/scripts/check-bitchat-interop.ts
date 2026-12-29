@@ -55,6 +55,13 @@ import {
   noteMeshFileTransferId,
   settleMeshFileTransferEvent,
 } from "../src/mesh/meshFileTransferApply";
+import { sendMeshFlushPrivateFile } from "../src/mesh/meshFileFlushSend";
+import { bindMeshFileRuntimeEvents } from "../src/mesh/meshFileRuntimeBind";
+import {
+  consumePendingMeshPublicChat,
+  meshPublicChatOnAppState,
+  setMeshPublicChatOpenHandler,
+} from "../src/mesh/meshPublicChatOpen";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 let failed = 0;
@@ -1407,6 +1414,79 @@ assert("favorite text is not a mention requirement", findMeshMentions("[FAVORITE
 
 {
   const box = memoryOutbound();
+  box.ports.sendPrivateFile = async (input) => {
+    box.sends.push({ wireId: input.messageId, basicPeer: input.basicPeer });
+    const transfers = new Map<string, { peerIdHex: string; messageId: string }>();
+    await settleMeshFileTransferEvent(
+      {
+        transferId: `t-${input.messageId}`,
+        peerIdHex: input.peerIdHex,
+        messageId: input.messageId,
+        status: "failed",
+        reason: "FRAGMENT_BUDGET",
+      },
+      transfers,
+      box.retry,
+      (id) => box.retry.get(id) ?? createMeshFileRetryRecord(),
+      box.ports,
+      box.ports.now(),
+      0,
+    );
+    return { transferId: `t-${input.messageId}` };
+  };
+  tryTakeMeshFileSlot(peer);
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-alert",
+    media: { path: "/m/alert.jpg", file_name: "alert.jpg", mime: "image/jpeg", size: 10 },
+  });
+  assert(
+    "immediate FRAGMENT_BUDGET refuse returns failed so the pick alert can show",
+    outcome === "failed" &&
+      box.rows.get(`${peer}:file-alert`)?.status === "failed" &&
+      box.rows.get(`${peer}:file-alert`)?.fail_reason === "FRAGMENT_BUDGET",
+  );
+}
+
+{
+  const box = memoryOutbound();
+  box.ports.sendPrivateFile = async (input) => {
+    box.sends.push({ wireId: input.messageId, basicPeer: input.basicPeer });
+    const transfers = new Map<string, { peerIdHex: string; messageId: string }>();
+    await settleMeshFileTransferEvent(
+      {
+        transferId: `t-${input.messageId}`,
+        peerIdHex: input.peerIdHex,
+        messageId: input.messageId,
+        status: "failed",
+        reason: "FRAGMENT_BUDGET",
+      },
+      transfers,
+      box.retry,
+      (id) => box.retry.get(id) ?? createMeshFileRetryRecord(),
+      box.ports,
+      box.ports.now(),
+      0,
+    );
+    throw new Error("send rejected after terminal settle");
+  };
+  tryTakeMeshFileSlot(peer);
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-throw",
+    media: { path: "/m/throw.jpg", file_name: "throw.jpg", mime: "image/jpeg", size: 10 },
+  });
+  assert(
+    "send throw after terminal settle leaves the row failed",
+    outcome === "failed" &&
+      box.rows.get(`${peer}:file-throw`)?.status === "failed" &&
+      box.rows.get(`${peer}:file-throw`)?.fail_reason === "FRAGMENT_BUDGET" &&
+      !box.settings.get(`fileAwaiting:${peer}`),
+  );
+}
+
+{
+  const box = memoryOutbound();
   tryTakeMeshFileSlot(peer);
   await startMeshFileSend(box.ports, {
     peerIdHex: peer,
@@ -1468,7 +1548,7 @@ assert(
   );
 }
 
-// meshDmRuntime imports react-native, so node cannot call flush or the start listener.
+// meshDmRuntime imports react-native, so node cannot start the runtime listener itself.
 const runtimeSrc = readFileSync(join(repoRoot, "app/src/mesh/meshDmRuntime.ts"), "utf8");
 const startAt = runtimeSrc.indexOf("export function startMeshDmRuntime");
 const startSrc = startAt >= 0 ? runtimeSrc.slice(startAt) : "";
@@ -1477,26 +1557,129 @@ assert(
   startSrc.indexOf("rebuildMeshFilePeersOnStart") >= 0 &&
     startSrc.indexOf("rebuildMeshFilePeersOnStart") < startSrc.indexOf("BasicBitchatMesh_onReceipt"),
 );
-assert(
-  "flush sendPrivateFile passes basicPeer false",
-  runtimeSrc.includes("const basicPeer = false") && runtimeSrc.includes("mod.sendPrivateFile"),
-);
-const navSrc = readFileSync(join(repoRoot, "app/src/navigation/RootNavigator.tsx"), "utf8");
-assert(
-  "public chat open is wired from the native event and foreground resume",
-  runtimeSrc.includes("BasicBitchatMesh_onMeshPublicChatOpen") &&
-    runtimeSrc.includes("consumePendingMeshPublicChat") &&
-    runtimeSrc.includes('next === "active"') &&
-    navSrc.includes("MeshBluetoothChat"),
-);
-assert(
-  "runtime transfer listener settles through the production transfer handler",
-  runtimeSrc.includes("settleMeshFileTransferEvent") && runtimeSrc.includes("BasicBitchatMesh_onTransfer"),
-);
-assert(
-  "runtime session drop settles through the production session-drop handler",
-  runtimeSrc.includes("settleMeshFileSessionDrop") && runtimeSrc.includes("BasicBitchatMesh_onSession"),
-);
+{
+  let basicPeer: boolean | null = null;
+  await sendMeshFlushPrivateFile(
+    async (_peer, _id, _path, _name, _mime, _consent, flag) => {
+      basicPeer = flag;
+      return { transferId: "t-flush" };
+    },
+    {
+      peerIdHex: peer,
+      messageId: "file-flush",
+      path: "/m/flush.jpg",
+      fileName: "flush.jpg",
+      mime: "image/jpeg",
+      plaintextConsent: false,
+    },
+  );
+  assert("flush sendPrivateFile passes basicPeer false", basicPeer === false);
+}
+{
+  let opened = 0;
+  setMeshPublicChatOpenHandler(() => {
+    opened += 1;
+  });
+  await consumePendingMeshPublicChat(async () => true);
+  meshPublicChatOnAppState("background", () => {
+    opened += 10;
+  });
+  meshPublicChatOnAppState("active", () => {
+    opened += 1;
+  });
+  setMeshPublicChatOpenHandler(null);
+  assert("public chat open runs from a pending native flag and from foreground resume", opened === 2);
+}
+{
+  const box = memoryOutbound();
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-bind",
+    media: { path: "/m/bind.jpg", file_name: "bind.jpg", mime: "image/jpeg", size: 10 },
+  });
+  const listeners = new Map<string, (ev?: unknown) => void>();
+  const transfers = new Map<string, { peerIdHex: string; messageId: string }>();
+  let pending = Promise.resolve();
+  bindMeshFileRuntimeEvents(
+    (event, handler) => {
+      listeners.set(event, handler);
+    },
+    {
+      onPublicChatOpen: () => undefined,
+      onSession: () => undefined,
+      onTransfer: (ev) => {
+        pending = settleMeshFileTransferEvent(
+          ev,
+          transfers,
+          box.retry,
+          (id) => box.retry.get(id) ?? createMeshFileRetryRecord(),
+          box.ports,
+          box.ports.now(),
+          0,
+        ).then(() => undefined);
+      },
+    },
+  );
+  listeners.get("BasicBitchatMesh_onTransfer")?.({
+    transferId: "t-bind",
+    peerIdHex: peer,
+    messageId: "file-bind",
+    status: "failed",
+    reason: "FRAGMENT_BUDGET",
+  });
+  await pending;
+  assert(
+    "bound transfer listener settles an early FRAGMENT_BUDGET event",
+    box.rows.get(`${peer}:file-bind`)?.status === "failed" &&
+      box.rows.get(`${peer}:file-bind`)?.fail_reason === "FRAGMENT_BUDGET" &&
+      !box.settings.get(`fileAwaiting:${peer}`) &&
+      !meshFileSlotHeld(peer),
+  );
+}
+{
+  const box = memoryOutbound();
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-bind-drop",
+    media: { path: "/m/bind-drop.jpg", file_name: "bind-drop.jpg", mime: "image/jpeg", size: 10 },
+  });
+  box.retry.set(`${peer}:file-bind-drop`, {
+    ...createMeshFileRetryRecord(),
+    attempts: 6,
+    inFlight: true,
+    startedAt: box.ports.now(),
+    transferId: "t-bind-drop",
+  });
+  const listeners = new Map<string, (ev?: unknown) => void>();
+  let pending = Promise.resolve();
+  bindMeshFileRuntimeEvents(
+    (event, handler) => {
+      listeners.set(event, handler);
+    },
+    {
+      onPublicChatOpen: () => undefined,
+      onTransfer: () => undefined,
+      onSession: (ev) => {
+        const dropPeer = (ev.peerIdHex ?? "").trim().toLowerCase();
+        if (ev.type === "handshakeDrop" || ev.up !== true) {
+          pending = settleMeshFileSessionDrop(dropPeer, box.retry, box.ports, box.ports.now(), 0).then(
+            () => undefined,
+          );
+        }
+      },
+    },
+  );
+  listeners.get("BasicBitchatMesh_onSession")?.({ peerIdHex: peer, up: false, type: "handshakeDrop" });
+  await pending;
+  assert(
+    "bound session listener clears awaiting after retry exhaustion",
+    box.rows.get(`${peer}:file-bind-drop`)?.status === "failed" &&
+      !box.settings.get(`fileAwaiting:${peer}`) &&
+      !meshFileSlotHeld(peer),
+  );
+}
 
 const rustCwd = join(repoRoot, "native/rust/bitchat-mesh-jni");
 const rustFrags = execSync("cargo test --offline --test non_basic_fragments", {

@@ -45,6 +45,13 @@ import {
   noteMeshFileTransferId,
   settleMeshFileTransferEvent,
 } from "./meshFileTransferApply";
+import { sendMeshFlushPrivateFile } from "./meshFileFlushSend";
+import { bindMeshFileRuntimeEvents } from "./meshFileRuntimeBind";
+import {
+  consumePendingMeshPublicChat as consumePendingMeshPublicChatOpen,
+  meshPublicChatOnAppState,
+  setMeshPublicChatOpenHandler,
+} from "./meshPublicChatOpen";
 import {
   holdMeshFileSlot,
   meshFileSlotHeld,
@@ -597,16 +604,14 @@ async function flushPendingMeshDmNow(livePeerIds: readonly string[]): Promise<vo
       try {
         await updateMeshDmMessage(row.id, { status: "sending" });
         const consent = await hasPlain22Consent(row.peer_id_hex);
-        const basicPeer = false;
-        const result = await mod.sendPrivateFile(
-          row.peer_id_hex,
-          row.wire_id,
-          media.path,
-          media.file_name,
-          media.mime,
-          consent,
-          basicPeer,
-        );
+        const result = await sendMeshFlushPrivateFile(mod.sendPrivateFile.bind(mod), {
+          peerIdHex: row.peer_id_hex,
+          messageId: row.wire_id,
+          path: media.path,
+          fileName: media.file_name,
+          mime: media.mime,
+          plaintextConsent: consent,
+        });
         if (result.transferId) noteMeshFileTransfer(result.transferId, row.peer_id_hex, row.wire_id);
       } catch (error) {
         const code =
@@ -643,21 +648,13 @@ export async function markMeshDmPendingOnPause(): Promise<void> {
 }
 
 let fileRebuildReady: Promise<void> = Promise.resolve();
-let publicChatOpenHandler: (() => void) | null = null;
 
-export function setMeshPublicChatOpenHandler(handler: (() => void) | null): void {
-  publicChatOpenHandler = handler;
-}
+export { setMeshPublicChatOpenHandler };
 
 export async function consumePendingMeshPublicChat(): Promise<void> {
   const mod = meshNativeModule();
   if (!mod?.consumeMeshPublicChat) return;
-  try {
-    const open = await mod.consumeMeshPublicChat();
-    if (open && publicChatOpenHandler) publicChatOpenHandler();
-  } catch {
-    /* tap path is best effort */
-  }
+  await consumePendingMeshPublicChatOpen(() => mod.consumeMeshPublicChat!());
 }
 
 export async function rebuildMeshFilePeersOnStart(): Promise<void> {
@@ -684,9 +681,6 @@ export function startMeshDmRuntime(): void {
   if (!emitter) return;
   emitter.addListener("BasicBitchatMesh_onMeshDmOpen", () => {
     void consumePendingMeshDmOpen();
-  });
-  emitter.addListener("BasicBitchatMesh_onMeshPublicChatOpen", () => {
-    void consumePendingMeshPublicChat();
   });
   emitter.addListener("BasicBitchatMesh_onDm", (ev: {
     peerIdHex?: string;
@@ -744,25 +738,68 @@ export function startMeshDmRuntime(): void {
       await applyMeshDmReceipt({ peerIdHex: peer, messageId, kind: ev.kind }, inboundStore());
     })();
   });
-  emitter.addListener("BasicBitchatMesh_onSession", (ev: { peerIdHex?: string; up?: boolean; type?: string }) => {
-    const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
-    if (!meshPeerIdOk(peer)) return;
-    if (ev.type === "handshakeDrop" || ev.up !== true) {
-      sessionUp.set(peer, false);
-      const now = Date.now();
-      void settleMeshFileSessionDrop(peer, fileRetry, outboundPorts(), now, Math.random()).then((dropped) => {
-        for (const failed of dropped) {
-          applyMeshFileProgress(failed.peerIdHex, failed.messageId, {
-            type: failed.exhausted ? "failed" : "waiting",
+  bindMeshFileRuntimeEvents(
+    (event, handler) => {
+      emitter.addListener(event, handler);
+    },
+    {
+      onPublicChatOpen: () => {
+        void consumePendingMeshPublicChat();
+      },
+      onSession: (ev) => {
+        const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
+        if (!meshPeerIdOk(peer)) return;
+        if (ev.type === "handshakeDrop" || ev.up !== true) {
+          sessionUp.set(peer, false);
+          const now = Date.now();
+          void settleMeshFileSessionDrop(peer, fileRetry, outboundPorts(), now, Math.random()).then((dropped) => {
+            for (const failed of dropped) {
+              applyMeshFileProgress(failed.peerIdHex, failed.messageId, {
+                type: failed.exhausted ? "failed" : "waiting",
+              });
+            }
           });
+        } else {
+          sessionUp.set(peer, true);
+          void flushPendingMeshDm([peer]);
         }
-      });
-    } else {
-      sessionUp.set(peer, true);
-      void flushPendingMeshDm([peer]);
-    }
-    notify();
-  });
+        notify();
+      },
+      onTransfer: (ev) => {
+        void settleMeshFileTransferEvent(
+          ev,
+          fileTransfers,
+          fileRetry,
+          fileRetryRecord,
+          outboundPorts(),
+          Date.now(),
+          Math.random(),
+        )
+          .then(async (applied) => {
+            if (applied.kind === "failed") {
+              if (applied.reason === "FRAGMENT_BUDGET" || applied.reason === "FILE_CAP") {
+                logMeshFileFail(applied.reason === "FILE_CAP" ? "cap" : "fragment_budget");
+              }
+              notify();
+              return;
+            }
+            if (applied.kind === "consent") {
+              const { noteMeshPlaintextConsent } = await import("../screens/meshDmConsent");
+              noteMeshPlaintextConsent(applied.transferId, applied.peerIdHex, applied.messageId);
+            }
+            if (applied.kind === "sent") {
+              try {
+                await updateMeshDmMessage(`${applied.peerIdHex}:${applied.messageId}`, { status: "sent" });
+              } catch {
+                /* row may use a different id */
+              }
+            }
+            notify();
+          })
+          .catch(() => undefined);
+      },
+    },
+  );
   emitter.addListener("BasicBitchatMesh_onTransferProgress", (ev: {
     transferId?: string;
     sent?: number;
@@ -781,50 +818,11 @@ export function startMeshDmRuntime(): void {
       now: Date.now(),
     });
   });
-  emitter.addListener("BasicBitchatMesh_onTransfer", (ev: {
-    transferId?: string;
-    peerIdHex?: string;
-    status?: string;
-    messageId?: string;
-    reason?: string;
-  }) => {
-    void settleMeshFileTransferEvent(
-      ev,
-      fileTransfers,
-      fileRetry,
-      fileRetryRecord,
-      outboundPorts(),
-      Date.now(),
-      Math.random(),
-    )
-      .then(async (applied) => {
-        if (applied.kind === "failed") {
-          if (applied.reason === "FRAGMENT_BUDGET" || applied.reason === "FILE_CAP") {
-            logMeshFileFail(applied.reason === "FILE_CAP" ? "cap" : "fragment_budget");
-          }
-          notify();
-          return;
-        }
-        if (applied.kind === "consent") {
-          const { noteMeshPlaintextConsent } = await import("../screens/meshDmConsent");
-          noteMeshPlaintextConsent(applied.transferId, applied.peerIdHex, applied.messageId);
-        }
-        if (applied.kind === "sent") {
-          try {
-            await updateMeshDmMessage(`${applied.peerIdHex}:${applied.messageId}`, { status: "sent" });
-          } catch {
-            /* row may use a different id */
-          }
-        }
-        notify();
-      })
-      .catch(() => undefined);
-  });
   AppState.addEventListener("change", (next) => {
-    if (next === "active") {
+    meshPublicChatOnAppState(next, () => {
       void consumePendingMeshDmOpen();
       void consumePendingMeshPublicChat();
-    }
+    });
   });
   subscribeMeshLockUnlock(() => {
     void sendFocusedMeshDmReads();

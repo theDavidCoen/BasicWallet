@@ -322,6 +322,15 @@ async function planOutbound(
   }
 }
 
+async function meshFileSendSettledTerminal(
+  ports: MeshFileOutboundPorts,
+  peer: string,
+  wireId: string,
+): Promise<boolean> {
+  const row = await ports.getRow(peer, wireId);
+  return row?.status === "failed" || meshFileFailReasonTerminal(row?.fail_reason);
+}
+
 async function persistAwaiting(
   ports: MeshFileOutboundPorts,
   peer: string,
@@ -482,13 +491,16 @@ export async function startMeshFileSend(
     try {
       await sendPersistedAwaiting(ports, peer, input.wireId, prepared.media, basicPeer);
     } catch {
+      if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
       // Send threw after fileAwaiting was persisted. Keep the slot and the bind
       // target. Clear inFlight so the next flush can resume this same row once.
       releaseSendInFlight(ports, peer, input.wireId);
       await ports.updateRow(rowId(peer, input.wireId), { status: "pending" });
     }
+    if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
     return "sent";
   } catch {
+    if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
     const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
     if (awaiting === input.wireId) {
       awaitingPersisted = true;
