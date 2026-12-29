@@ -5,6 +5,7 @@ import {
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -18,11 +19,13 @@ import {
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import * as DocumentPicker from "expo-document-picker";
+import * as FileSystem from "expo-file-system/legacy";
 import * as ImagePicker from "expo-image-picker";
 import { npubEncode } from "nostr-tools/nip19";
 import { midEllipsis } from "../nostr/keys";
 import { ChatImagePreview } from "../components/chat/ChatImagePreview";
 import { previewSaveKeepsRoute } from "../components/chat/chatPreviewSaveGuard";
+import { logPreviewSaveSkip } from "../media/previewSaveLog";
 import { saveImageToGallery } from "../media/saveImageToGallery";
 import {
   ensureGalleryReadPermission,
@@ -75,7 +78,8 @@ import {
   deleteMeshMediaFile,
   pickerFileSize,
 } from "../mesh/meshMediaStore";
-import { meshPreviewMimeAllowed, sanitizeChatMime } from "../mesh/meshFileSanitize";
+import { meshPreviewMimeAllowed, meshSendMimeAllowed, resolveMeshSendMime, sanitizeChatMime } from "../mesh/meshFileSanitize";
+import { logMeshFileFail, meshFileFailCode } from "../mesh/meshFileLog";
 import { blockMeshPeer } from "../mesh/meshStore";
 import type { RootNav, RootStackParamList } from "../navigation/types";
 import { colors } from "../theme/colors";
@@ -134,6 +138,7 @@ export function MeshDmThreadScreen() {
     path: string;
   } | null>(null);
   const previewRouteKeyRef = useRef(route.key);
+  const previewSaveBusyRef = useRef(false);
   const [previewSaving, setPreviewSaving] = useState(false);
   const peer = snap.peers.find((row) => row.peerIdHex.toLowerCase() === peerIdHex);
   const badge = meshPeerDisplayBadge({
@@ -368,57 +373,72 @@ export function MeshDmThreadScreen() {
   }
 
   async function sendPicked(uri: string, name: string, mime: string) {
-    await discardOverCapTemp("new_pick");
-    const size = await pickerFileSize(uri);
-    if (size > MESH_PICKER_MAX_BYTES) {
-      Alert.alert(t("chat.meshDmFileTooLarge"));
-      return;
-    }
-    const messageId = newMeshMessageId();
-    const copied = await copyPickerIntoMeshMedia(uri, peerIdHex, messageId, name);
-    const cap = await activeWireCap();
-    if (copied.size > cap) {
-      if (sanitizeChatMime(mime).startsWith("image/")) {
-        overCapTempRef.current = copied.path;
-        setCompressOffer({ path: copied.path, name: copied.fileName, mime });
-        Alert.alert(t("chat.meshDmFileCap"), undefined, [
-          {
-            text: t("chat.meshDmCompressResend"),
-            onPress: () => {
-              void onCompress(copied.path, copied.fileName);
-            },
-          },
-          {
-            text: t("chat.cancel"),
-            style: "cancel",
-            onPress: () => {
-              void discardOverCapTemp("cancel");
-            },
-          },
-        ]);
+    try {
+      await discardOverCapTemp("new_pick");
+      const size = await pickerFileSize(uri);
+      if (size > MESH_PICKER_MAX_BYTES) {
+        logMeshFileFail("too_large");
+        Alert.alert(t("chat.meshDmFileTooLarge"));
         return;
       }
-      await deleteMeshMediaFile(copied.path);
-      Alert.alert(t("chat.meshDmFileCap"));
-      return;
-    }
-    const consent = await hasPlain22Consent(peerIdHex);
-    const sent = await sendMeshDmFile({
-      peerIdHex,
-      messageId,
-      path: copied.path,
-      fileName: copied.fileName,
-      mime: sanitizeChatMime(mime),
-      size: copied.size,
-      plaintextConsent: consent,
-    });
-    if (!sent.ok) {
-      if (sanitizeChatMime(mime).startsWith("image/")) {
-        setCompressOffer({ path: copied.path, name: copied.fileName, mime });
+      const messageId = newMeshMessageId();
+      const sendMime = resolveMeshSendMime(mime, name);
+      const copied = await copyPickerIntoMeshMedia(uri, peerIdHex, messageId, name);
+      const cap = await activeWireCap();
+      if (copied.size > cap) {
+        if (sanitizeChatMime(sendMime).startsWith("image/")) {
+          overCapTempRef.current = copied.path;
+          setCompressOffer({ path: copied.path, name: copied.fileName, mime: sendMime });
+          Alert.alert(t("chat.meshDmFileCap"), undefined, [
+            {
+              text: t("chat.meshDmCompressResend"),
+              onPress: () => {
+                void onCompress(copied.path, copied.fileName);
+              },
+            },
+            {
+              text: t("chat.cancel"),
+              style: "cancel",
+              onPress: () => {
+                void discardOverCapTemp("cancel");
+              },
+            },
+          ]);
+          return;
+        }
+        await deleteMeshMediaFile(copied.path);
+        logMeshFileFail("cap");
+        Alert.alert(t("chat.meshDmFileCap"));
+        return;
       }
+      if (!meshSendMimeAllowed(sendMime)) {
+        await deleteMeshMediaFile(copied.path);
+        logMeshFileFail("mime");
+        Alert.alert(t("chat.meshSendFailed"));
+        return;
+      }
+      const consent = await hasPlain22Consent(peerIdHex);
+      const sent = await sendMeshDmFile({
+        peerIdHex,
+        messageId,
+        path: copied.path,
+        fileName: copied.fileName,
+        mime: sendMime,
+        size: copied.size,
+        plaintextConsent: consent,
+      });
+      if (!sent.ok) {
+        if (sanitizeChatMime(sendMime).startsWith("image/")) {
+          setCompressOffer({ path: copied.path, name: copied.fileName, mime: sendMime });
+        }
+        Alert.alert(t("chat.meshSendFailed"));
+      }
+    } catch (error) {
+      logMeshFileFail(meshFileFailCode(error));
       Alert.alert(t("chat.meshSendFailed"));
+    } finally {
+      await reload();
     }
-    await reload();
   }
 
   async function onPickImage() {
@@ -432,6 +452,9 @@ export function MeshDmThreadScreen() {
       if (picked.canceled || !picked.assets[0]) return;
       const asset = picked.assets[0];
       await sendPicked(asset.uri, asset.fileName ?? "image.jpg", asset.mimeType ?? "image/jpeg");
+    } catch (error) {
+      logMeshFileFail(meshFileFailCode(error));
+      Alert.alert(t("chat.meshSendFailed"));
     } finally {
       endOsPickerLatch(Date.now());
     }
@@ -444,7 +467,14 @@ export function MeshDmThreadScreen() {
       const picked = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
       if (picked.canceled || !picked.assets?.[0]) return;
       const asset = picked.assets[0];
-      await sendPicked(asset.uri, asset.name ?? "file.bin", asset.mimeType ?? "application/octet-stream");
+      await sendPicked(
+        asset.uri,
+        asset.name ?? "file.bin",
+        resolveMeshSendMime(asset.mimeType, asset.name ?? "file.bin"),
+      );
+    } catch (error) {
+      logMeshFileFail(meshFileFailCode(error));
+      Alert.alert(t("chat.meshSendFailed"));
     } finally {
       endOsPickerLatch(Date.now());
     }
@@ -936,15 +966,35 @@ export function MeshDmThreadScreen() {
           onClose={() => setPreview(null)}
           onSave={() => {
             void (async () => {
-              if (!preview) return;
-              if (!previewSaveKeepsRoute(previewRouteKeyRef.current, route.key)) return;
+              if (!preview) {
+                logPreviewSaveSkip("no_preview");
+                return;
+              }
+              if (!preview.path) {
+                logPreviewSaveSkip("missing");
+                return;
+              }
+              if (!previewSaveKeepsRoute(previewRouteKeyRef.current, route.key)) {
+                logPreviewSaveSkip("route_changed");
+                return;
+              }
+              if (previewSaveBusyRef.current) {
+                logPreviewSaveSkip("busy");
+                return;
+              }
+              previewSaveBusyRef.current = true;
               setPreviewSaving(true);
               try {
-                if (!(await ensureGallerySavePermission())) return;
+                if (!(await ensureGallerySavePermission())) {
+                  logPreviewSaveSkip("permission");
+                  return;
+                }
                 await saveImageToGallery(preview.path, preview.mime, "");
+                Alert.alert(t("chat.imageSaved"));
               } catch {
                 Alert.alert(t("chat.imageSaveFailed"));
               } finally {
+                previewSaveBusyRef.current = false;
                 setPreviewSaving(false);
               }
             })();
@@ -997,6 +1047,7 @@ function FileRow({
   onLongPress?: () => void;
   onOpenPreview?: (uri: string, mime: string, path: string) => void;
 }) {
+  const { t } = useI18n();
   const [uri, setUri] = useState<string | null>(null);
   const [path, setPath] = useState<string | null>(null);
   const [mime, setMime] = useState("application/octet-stream");
@@ -1021,19 +1072,29 @@ function FileRow({
           let nextPath = path;
           let nextMime = mime;
           let nextUri = uri;
-          if (!nextPath || !meshPreviewMimeAllowed(nextMime) || !nextUri) {
+          if (!nextPath || !nextUri) {
             const row = await readMeshMedia(peerIdHex, item.wire_id);
-            if (!row || !meshPreviewMimeAllowed(row.mime)) return;
+            if (!row) return;
             nextPath = row.path;
             nextMime = row.mime;
             nextUri = row.path.startsWith("file://") ? row.path : `file://${row.path}`;
             setName(row.file_name);
             setMime(row.mime);
             setPath(row.path);
-            setUri(nextUri);
+            if (meshPreviewMimeAllowed(row.mime)) setUri(nextUri);
           }
-          if (!nextPath || !nextUri || !meshPreviewMimeAllowed(nextMime)) return;
-          onOpenPreview?.(nextUri, nextMime, nextPath);
+          if (!nextPath || !nextUri) return;
+          if (meshPreviewMimeAllowed(nextMime)) {
+            onOpenPreview?.(nextUri, nextMime, nextPath);
+            return;
+          }
+          try {
+            const contentUri = await FileSystem.getContentUriAsync(nextUri);
+            await Linking.openURL(contentUri);
+          } catch {
+            logMeshFileFail("open");
+            Alert.alert(t("chat.meshFileOpenFailed"));
+          }
         })();
       }}
     />

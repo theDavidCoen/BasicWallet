@@ -1,4 +1,5 @@
 import { Image, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useI18n } from "../../i18n";
 import { colors } from "../../theme/colors";
 
@@ -16,13 +17,15 @@ export function ChatImagePreview({
   onSave: () => void;
 }) {
   const { t } = useI18n();
+  const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} animationType="fade" onRequestClose={onClose} transparent={false}>
       <View style={styles.root}>
-        <View style={styles.bar}>
+        <View style={[styles.bar, { paddingTop: Math.max(insets.top, 24) + 12 }]}>
           <Pressable
             onPress={onClose}
-            hitSlop={8}
+            hitSlop={12}
+            style={styles.barBtn}
             accessibilityRole="button"
             accessibilityLabel={t("common.dialogClose")}
           >
@@ -31,11 +34,12 @@ export function ChatImagePreview({
           <Pressable
             onPress={onSave}
             disabled={saving || !uri}
-            hitSlop={8}
+            hitSlop={12}
+            style={styles.barBtn}
             accessibilityRole="button"
             accessibilityLabel={t("chat.imageSave")}
           >
-            <Text style={styles.barText}>{t("chat.imageSave")}</Text>
+            <Text style={styles.barText}>{saving ? t("chat.imageSaving") : t("chat.imageSave")}</Text>
           </Pressable>
         </View>
         {uri ? (
@@ -56,9 +60,15 @@ const styles = StyleSheet.create({
   bar: {
     flexDirection: "row",
     justifyContent: "space-between",
-    paddingHorizontal: 20,
-    paddingTop: 48,
+    alignItems: "center",
+    paddingHorizontal: 12,
     paddingBottom: 12,
+  },
+  barBtn: {
+    minWidth: 72,
+    minHeight: 44,
+    paddingHorizontal: 8,
+    justifyContent: "center",
   },
   barText: {
     fontFamily: "JetBrainsMono_700Bold",

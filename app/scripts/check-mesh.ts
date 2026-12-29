@@ -73,6 +73,8 @@ import {
   gallerySavePermissionForApi,
 } from "../src/media/galleryPermissionPolicy";
 import { previewSaveKeepsRoute } from "../src/components/chat/chatPreviewSaveGuard";
+import { meshFileFailCode } from "../src/mesh/meshFileLog";
+import { resolveMeshSendMime, sanitizeChatMime } from "../src/mesh/meshFileSanitize";
 import {
   meshCanonicalInsideRoot,
   meshRawPrefixWouldRejectAlias,
@@ -801,6 +803,11 @@ async function main() {
     "meshPaySentLine",
     "meshPayCorruptDest",
     "meshPayWalletNotReady",
+    "imageSave",
+    "imageSaving",
+    "imageSaved",
+    "imageSaveFailed",
+    "meshFileOpenFailed",
   ];
   for (const loc of ["en", "it", "pt"] as const) {
     const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
@@ -3305,9 +3312,43 @@ async function main() {
     "mesh preview save does not navigate",
     saveBlock.includes("previewSaveKeepsRoute") &&
       saveBlock.includes("saveImageToGallery") &&
+      saveBlock.includes("logPreviewSaveSkip") &&
+      saveBlock.includes("chat.imageSaved") &&
+      saveBlock.includes('"no_preview"') &&
+      saveBlock.includes('"route_changed"') &&
+      saveBlock.includes('"permission"') &&
+      saveBlock.includes('"missing"') &&
+      saveBlock.includes('"busy"') &&
       !saveBlock.includes("navigate(") &&
       meshScreen.includes("onContentSizeChange") &&
       meshScreen.includes("atBottomRef.current"),
+  );
+  const flushFiles = read("app/src/mesh/meshDmRuntime.ts");
+  const sendFileSrc = read("app/src/screens/meshDmSend.ts");
+  const pickSrc = read("app/src/screens/MeshDmThreadScreen.tsx");
+  assert(
+    "mesh preview save logs a reason code and confirms a completed save",
+    saveBlock.includes('logPreviewSaveSkip("no_preview")') &&
+      saveBlock.includes('logPreviewSaveSkip("route_changed")') &&
+      saveBlock.includes('logPreviewSaveSkip("permission")') &&
+      meshFileFailCode({ code: "PATH_JAIL", message: "/data/user/0/secret" }) === "jail" &&
+      meshFileFailCode(new Error("/data/user/0/secret")) === "unknown",
+  );
+  assert(
+    "mesh file send infers a missing document MIME, retries an undelivered file, and logs a reason code",
+    sanitizeChatMime("image/jpg") === "image/jpeg" &&
+      resolveMeshSendMime(null, "photo.JPG") === "image/jpeg" &&
+      resolveMeshSendMime("application/octet-stream", "note.pdf") === "application/pdf" &&
+      pickSrc.includes("resolveMeshSendMime") &&
+      pickSrc.includes("logMeshFileFail") &&
+      sendFileSrc.includes("notifyMeshDm()") &&
+      sendFileSrc.includes("noteMeshFileTransfer") &&
+      sendFileSrc.includes("logMeshFileFail") &&
+      flushFiles.includes('row.status !== "sent"') &&
+      flushFiles.includes("noteMeshFileTransfer") &&
+      flushFiles.includes('logMeshFileFail("persist")') &&
+      flushFiles.includes('logMeshFileFail("transfer")') &&
+      pickSrc.includes("getContentUriAsync"),
   );
   const mediaJail = read("app/src/mesh/meshMediaStore.ts");
   assert(

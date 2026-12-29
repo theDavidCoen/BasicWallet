@@ -1,7 +1,8 @@
 /** Outbound mesh DM text and files. Payment JSON is sent only after the Basic gate. */
 
 import { meshNativeModule } from "../mesh/meshNative";
-import { notifyMeshDm } from "../mesh/meshDmRuntime";
+import { noteMeshFileTransfer, notifyMeshDm } from "../mesh/meshDmRuntime";
+import { logMeshFileFail, meshFileFailCode } from "../mesh/meshFileLog";
 import {
   insertMeshDmMessage,
   insertMeshMedia,
@@ -90,12 +91,16 @@ export async function sendMeshDmFile(opts: {
   const peer = opts.peerIdHex.trim().toLowerCase();
   const messageId = opts.messageId;
   if (!meshPeerIdOk(peer) || !meshMessageIdOk(messageId)) {
+    logMeshFileFail("bad_id");
     return { ok: false, message: "Invalid message id." };
   }
   const fileName = sanitizeChatFileName(opts.fileName);
   const mime = sanitizeChatMime(opts.mime);
   const mod = meshNativeModule();
-  if (!mod?.sendPrivateFile) return { ok: false, message: "Mesh native module is unavailable." };
+  if (!mod?.sendPrivateFile) {
+    logMeshFileFail("unavailable");
+    return { ok: false, message: "Mesh native module is unavailable." };
+  }
   await insertMeshDmMessage({
     id: `${peer}:${messageId}`,
     peer_id_hex: peer,
@@ -125,6 +130,7 @@ export async function sendMeshDmFile(opts: {
     sha256_hex: null,
     direction: "out",
   });
+  notifyMeshDm();
   try {
     const result = await mod.sendPrivateFile(
       peer,
@@ -134,9 +140,12 @@ export async function sendMeshDmFile(opts: {
       mime,
       opts.plaintextConsent,
     );
+    if (result.transferId) noteMeshFileTransfer(result.transferId, peer, messageId);
     return { ok: true, transferId: result.transferId, messageId };
   } catch (e) {
-    await updateMeshDmMessage(`${peer}:${messageId}`, { status: "failed" });
+    await updateMeshDmMessage(`${peer}:${messageId}`, { status: "pending" });
+    logMeshFileFail(meshFileFailCode(e));
+    notifyMeshDm();
     return { ok: false, message: e instanceof Error ? e.message : "File send failed." };
   }
 }

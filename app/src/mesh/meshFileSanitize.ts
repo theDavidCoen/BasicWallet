@@ -35,11 +35,25 @@ export function sanitizeChatMime(raw: string): string {
   let mime = raw.trim().toLowerCase();
   const semi = mime.indexOf(";");
   if (semi >= 0) mime = mime.slice(0, semi).trim();
+  if (mime === "image/jpg") mime = "image/jpeg";
   if (mime.length > 127) mime = mime.slice(0, 127);
   if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(mime)) {
     return "application/octet-stream";
   }
   return mime;
+}
+
+/** Document pickers often omit the MIME type. Infer a sendable type from the name. */
+export function resolveMeshSendMime(mime: string | null | undefined, fileName: string): string {
+  const sanitized = sanitizeChatMime(mime ?? "");
+  if (sanitized !== "application/octet-stream") return sanitized;
+  const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".txt")) return "text/plain";
+  return "application/octet-stream";
 }
 
 export function meshSendMimeAllowed(mime: string): boolean {
