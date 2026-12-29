@@ -1,5 +1,6 @@
 import { NativeModules, Platform } from "react-native";
 import { normalizeGalleryMime, stripGalleryFileScheme } from "./gallerySavePath";
+import { logGallerySaveFail } from "./gallerySaveLog";
 
 type GallerySaveNative = {
   saveImage: (path: string, mime: string, attachmentId: string) => Promise<boolean>;
@@ -10,16 +11,21 @@ export async function saveImageToGallery(
   mime: string,
   attachmentId: string,
 ): Promise<void> {
-  if (Platform.OS !== "android") {
-    throw new Error("Gallery save is Android only.");
+  try {
+    if (Platform.OS !== "android") {
+      throw new Error("android_only");
+    }
+    const mod = NativeModules.GallerySave as GallerySaveNative | undefined;
+    if (!mod?.saveImage) {
+      throw new Error("unavailable");
+    }
+    const normalized = normalizeGalleryMime(mime);
+    if (!normalized) {
+      throw new Error("mime");
+    }
+    await mod.saveImage(stripGalleryFileScheme(path), normalized, attachmentId);
+  } catch (error) {
+    logGallerySaveFail(error);
+    throw error;
   }
-  const mod = NativeModules.GallerySave as GallerySaveNative | undefined;
-  if (!mod?.saveImage) {
-    throw new Error("Gallery save is unavailable.");
-  }
-  const normalized = normalizeGalleryMime(mime);
-  if (!normalized) {
-    throw new Error("Gallery save mime is not a jpeg, png, or webp.");
-  }
-  await mod.saveImage(stripGalleryFileScheme(path), normalized, attachmentId);
 }

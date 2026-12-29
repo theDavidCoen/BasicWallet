@@ -24,6 +24,10 @@ import { midEllipsis } from "../nostr/keys";
 import { ChatImagePreview } from "../components/chat/ChatImagePreview";
 import { previewSaveKeepsRoute } from "../components/chat/chatPreviewSaveGuard";
 import { saveImageToGallery } from "../media/saveImageToGallery";
+import {
+  ensureGalleryReadPermission,
+  ensureGallerySavePermission,
+} from "../media/galleryPermission";
 import { beginOsPickerLatch, endOsPickerLatch } from "../security/osPickerLatch";
 import { ScreenChrome } from "../components/ScreenChrome";
 import { MeshFileBubble } from "../components/mesh/MeshFileBubble";
@@ -379,6 +383,12 @@ export function MeshDmThreadScreen() {
         setCompressOffer({ path: copied.path, name: copied.fileName, mime });
         Alert.alert(t("chat.meshDmFileCap"), undefined, [
           {
+            text: t("chat.meshDmCompressResend"),
+            onPress: () => {
+              void onCompress(copied.path, copied.fileName);
+            },
+          },
+          {
             text: t("chat.cancel"),
             style: "cancel",
             onPress: () => {
@@ -414,6 +424,7 @@ export function MeshDmThreadScreen() {
   async function onPickImage() {
     beginOsPickerLatch();
     try {
+      if (!(await ensureGalleryReadPermission())) return;
       const picked = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images"],
         quality: 1,
@@ -429,6 +440,7 @@ export function MeshDmThreadScreen() {
   async function onPickFile() {
     beginOsPickerLatch();
     try {
+      if (!(await ensureGalleryReadPermission())) return;
       const picked = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
       if (picked.canceled || !picked.assets?.[0]) return;
       const asset = picked.assets[0];
@@ -487,8 +499,13 @@ export function MeshDmThreadScreen() {
     const cap = await activeWireCap();
     compressReadingRef.current = path;
     try {
+      const sourceUri = path.startsWith("file://") ? path : `file://${path}`;
+      const before = await pickerFileSize(sourceUri);
       const compressed = await meshNativeModule()?.compressMeshImage?.(path, cap);
-      if (!compressed) return;
+      if (!compressed || compressed.size <= 0 || compressed.size > cap || (before > 0 && compressed.size >= before)) {
+        Alert.alert(t("chat.meshDmFileCap"));
+        return;
+      }
       if (!threadAliveRef.current || pendingOverCapDeleteRef.current === path) {
         await deleteCompressTemp(compressed.path);
         return;
@@ -923,6 +940,7 @@ export function MeshDmThreadScreen() {
               if (!previewSaveKeepsRoute(previewRouteKeyRef.current, route.key)) return;
               setPreviewSaving(true);
               try {
+                if (!(await ensureGallerySavePermission())) return;
                 await saveImageToGallery(preview.path, preview.mime, "");
               } catch {
                 Alert.alert(t("chat.imageSaveFailed"));

@@ -67,6 +67,11 @@ import {
   stripGalleryFileScheme,
   symlinkComponentRejectsSave,
 } from "../src/media/gallerySavePath";
+import { gallerySaveFailCode } from "../src/media/gallerySaveLog";
+import {
+  galleryReadPermissionForApi,
+  gallerySavePermissionForApi,
+} from "../src/media/galleryPermissionPolicy";
 import { previewSaveKeepsRoute } from "../src/components/chat/chatPreviewSaveGuard";
 import {
   meshCanonicalInsideRoot,
@@ -3326,6 +3331,47 @@ async function main() {
       galleryKtAfter.includes("canonicalFile") &&
       galleryKtAfter.includes("/data/user/0") &&
       !galleryKtAfter.includes("if (hasSymlink(original))"),
+  );
+  const gallerySaveJs = read("app/src/media/saveImageToGallery.ts");
+  const galleryPermissionJs = read("app/src/media/galleryPermission.ts");
+  const meshPick = read("app/src/screens/MeshDmThreadScreen.tsx");
+  const compressAlert = meshPick.slice(
+    meshPick.indexOf("chat.meshDmFileCap"),
+    meshPick.indexOf("chat.meshDmFileCap") + 700,
+  );
+  assert(
+    "GallerySave publishes Pictures/Basic, scans the legacy public directory, and logs only the error code",
+    galleryKtAfter.includes("Pictures/Basic/") &&
+      galleryKtAfter.includes("RELATIVE_PATH") &&
+      galleryKtAfter.includes("IS_PENDING") &&
+      galleryKtAfter.includes("publish") &&
+      galleryKtAfter.includes("insertLegacy") &&
+      galleryKtAfter.includes("MediaScannerConnection") &&
+      galleryKtAfter.includes("Log.w(TAG, \"fail $code\")") &&
+      !galleryKtAfter.includes("e.message") &&
+      gallerySaveJs.includes("logGallerySaveFail") &&
+      gallerySaveFailCode({ code: "GALLERY_SAVE", message: "publish" }) === "publish" &&
+      gallerySaveFailCode(new Error("/data/user/0/secret")) === "unknown",
+  );
+  assert(
+    "over-cap image alert offers Compress and resend, and compression must shrink the file",
+    compressAlert.includes("chat.meshDmCompressResend") &&
+      compressAlert.includes("onCompress(copied.path") &&
+      meshPick.includes("compressed.size >= before") &&
+      meshPick.includes("compressed.size > cap"),
+  );
+  assert(
+    "gallery permission is requested only when the platform API needs it",
+    galleryReadPermissionForApi(36) === null &&
+      galleryReadPermissionForApi(33) === null &&
+      galleryReadPermissionForApi(32) === "READ_EXTERNAL_STORAGE" &&
+      gallerySavePermissionForApi(29) === null &&
+      gallerySavePermissionForApi(28) === "WRITE_EXTERNAL_STORAGE" &&
+      galleryPermissionJs.includes("beginOsPickerLatch") &&
+      galleryPermissionJs.includes("Linking.openSettings") &&
+      meshPick.includes("ensureGalleryReadPermission") &&
+      meshPick.slice(meshPick.indexOf("async function onPickImage")).indexOf("beginOsPickerLatch") <
+        meshPick.slice(meshPick.indexOf("async function onPickImage")).indexOf("ensureGalleryReadPermission"),
   );
   const splashAppJson = read("app/app.json");
   const releaseShSplash = read("scripts/build-release-apk.sh");

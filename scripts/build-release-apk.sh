@@ -527,6 +527,8 @@ for line in dump.splitlines():
 if any(name == "android.permission.RECORD_AUDIO" for name, _ in perms):
     fail("APK permission list contains android.permission.RECORD_AUDIO")
 
+# Unchanged set. Photo Picker and API 29+ MediaStore insert need no new permission.
+# Runtime requests use READ_EXTERNAL_STORAGE and WRITE_EXTERNAL_STORAGE already merged here.
 storage_names = {
     "android.permission.READ_EXTERNAL_STORAGE",
     "android.permission.WRITE_EXTERNAL_STORAGE",

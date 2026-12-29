@@ -22,6 +22,8 @@ import {
   deleteNostrGalleryTemp,
   writeNostrGalleryTemp,
 } from "../../media/nostrGalleryTemp";
+import { ensureGallerySavePermission } from "../../media/galleryPermission";
+import { logGallerySaveFail } from "../../media/gallerySaveLog";
 import { saveImageToGallery } from "../../media/saveImageToGallery";
 
 const IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -151,15 +153,18 @@ export function ChatFileBubble({
     if (!attachmentId || saving) return;
     const att = getChatAttachment(attachmentId);
     if (!att || att.bytes.length === 0) {
+      logGallerySaveFail(new Error("missing"));
       Alert.alert(t("chat.imageSaveFailed"));
       return;
     }
     setSaving(true);
     try {
+      if (!(await ensureGallerySavePermission())) return;
       const uri = await writeNostrGalleryTemp(attachmentId, mime, att.bytes);
       tempHeldRef.current = true;
       await saveImageToGallery(uri, mime, attachmentId);
-    } catch {
+    } catch (error) {
+      logGallerySaveFail(error);
       Alert.alert(t("chat.imageSaveFailed"));
     } finally {
       await deleteNostrGalleryTemp(attachmentId, mime);

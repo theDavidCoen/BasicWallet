@@ -297,5 +297,8 @@
   "meshPayCorruptDest": "Nao foi possivel ler o destino deste pagamento.",
   "meshPayWalletNotReady": "A carteira Arkade selecionada ainda nao esta pronta.",
   "imageSave": "Salvar",
-  "imageSaveFailed": "Nao foi possivel salvar esta imagem."
+  "imageSaveFailed": "Nao foi possivel salvar esta imagem.",
+  "galleryPermissionDenied": "O acesso a galeria foi negado. Permita em Configuracoes para escolher uma foto ou um arquivo.",
+  "gallerySavePermissionDenied": "O acesso ao armazenamento foi negado. Permita em Configuracoes para salvar esta imagem.",
+  "galleryPermissionSettings": "Abrir configuracoes"
 }

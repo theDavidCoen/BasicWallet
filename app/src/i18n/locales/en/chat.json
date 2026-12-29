@@ -297,5 +297,8 @@
   "meshPayCorruptDest": "This payment destination could not be read.",
   "meshPayWalletNotReady": "The selected Arkade wallet is not ready yet.",
   "imageSave": "Save",
-  "imageSaveFailed": "Could not save this image."
+  "imageSaveFailed": "Could not save this image.",
+  "galleryPermissionDenied": "Gallery access was denied. Allow it in Settings to choose a photo or file.",
+  "gallerySavePermissionDenied": "Storage access was denied. Allow it in Settings to save this image.",
+  "galleryPermissionSettings": "Open settings"
 }

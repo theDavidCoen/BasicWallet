@@ -115,6 +115,11 @@ Release and offline builders install from the committed lockfile only
 (`npm ci` or the repo install). Do not run `npx expo install` on the offline
 builder. These modules use the Android photo picker and the Storage Access
 Framework. `app.json` does not add `READ_MEDIA_*` or `READ_EXTERNAL_STORAGE`.
+On API 33+ the photo picker needs no gallery permission. On API 32 and below
+the app asks for `READ_EXTERNAL_STORAGE` when the picker opens. Save asks for
+`WRITE_EXTERNAL_STORAGE` only on API 28 and below. The release permission
+assert still expects `READ_EXTERNAL_STORAGE` maxSdk 32,
+`WRITE_EXTERNAL_STORAGE` maxSdk 32, and `READ_MEDIA_IMAGES` maxSdk 33.
 
 ## Icon
 
