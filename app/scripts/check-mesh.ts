@@ -3330,16 +3330,22 @@ async function main() {
   const splashAppJson = read("app/app.json");
   const releaseShSplash = read("scripts/build-release-apk.sh");
   const splashPatch = read("app/scripts/patch-splash-icon.sh");
+  const iconSync = read("scripts/sync-android-icons.sh");
   assert(
     "splash config keeps a square contain icon and the release script patches the Android 12 icon",
     splashAppJson.includes('"imageWidth": 200') &&
       splashAppJson.includes('"resizeMode": "contain"') &&
       splashAppJson.includes("./assets/splash.png") &&
       releaseShSplash.includes("patch-splash-icon.sh") &&
-      releaseShSplash.indexOf("expo prebuild") < releaseShSplash.indexOf("patch-splash-icon.sh") &&
+      releaseShSplash.indexOf("expo prebuild") < releaseShSplash.indexOf("sync-android-icons.sh") &&
+      releaseShSplash.indexOf("sync-android-icons.sh") < releaseShSplash.indexOf("patch-splash-icon.sh") &&
       splashPatch.includes('android:width="288dp"') &&
       splashPatch.includes('android:height="288dp"') &&
-      splashPatch.includes("splashscreen_icon"),
+      splashPatch.includes("splashscreen_icon") &&
+      splashPatch.includes("removed stale splash files") &&
+      splashPatch.includes("drawable-night") === false &&
+      !iconSync.includes("splashscreen_logo-$dens.png") &&
+      iconSync.includes("kept prebuild splash logos"),
   );
   const fileBubbleHeight = read("app/src/components/chat/ChatFileBubble.tsx");
   assert(

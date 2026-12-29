@@ -133,13 +133,17 @@ byte-copying approved store masters; do not re-encode in CI.
 | Android 13+ monochrome | `app/assets/android-icon-monochrome.png` (`1024×1024` RGBA, black silhouette) |
 | Status-bar notification small icon | `app/assets/notification-icon.png` (`96×96` RGBA white on transparent) |
 | Expo splash | `app/assets/splash.png` (`1284×1284` RGB) |
-| Per-density splash logos | `app/assets/android-splash/splashscreen_logo-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}.png` |
+| Legacy full-screen splash masters | `app/assets/android-splash/splashscreen_logo-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}.png` (portrait; not copied into the Android 12 splash icon) |
 
 `expo-notifications` in `app/app.json` points at `./assets/notification-icon.png`
 with `"color": "#FFFFFF"`. After `expo prebuild`, run `scripts/sync-android-icons.sh`
-(ImageMagick `magick`) to push masters into gitignored `app/android/.../res`
-(`mipmap-*/ic_launcher*.webp`, `drawable-*/splashscreen_logo.png`,
-`drawable-*/notification_icon.png` at 24–96 px).
+(ImageMagick `magick`) to push launcher and notification masters into gitignored
+`app/android/.../res` (`mipmap-*/ic_launcher*.webp`,
+`drawable-*/notification_icon.png` at 24–96 px). Prebuild writes the square
+Android 12 splash icon from `app/assets/splash.png` into
+`drawable-*/splashscreen_logo.png`. The sync script leaves those prebuild logos
+in place. `app/scripts/patch-splash-icon.sh` then removes stale splash files and
+checks that the density logos the splash theme uses are square.
 
 **Legacy vector sources** (kept in-tree, not used for store PNGs):
 
