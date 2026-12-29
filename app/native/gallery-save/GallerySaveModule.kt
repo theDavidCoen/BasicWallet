@@ -14,6 +14,8 @@ import java.nio.file.Files
 /**
  * MediaStore insert for one already-local chat image.
  * Accepts only the mesh-media jail or the one Nostr gallery temp file.
+ * The Android app-data alias /data/user/0 is a symlink to /data/data.
+ * That alias sits above the jail and is not a rejected symlink.
  */
 class GallerySaveModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
@@ -23,7 +25,8 @@ class GallerySaveModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   fun saveImage(path: String, mime: String, attachmentId: String, promise: Promise) {
     try {
-      if (mime != "image/jpeg" && mime != "image/png" && mime != "image/webp") {
+      val normalizedMime = normalizeMime(mime)
+      if (normalizedMime == null) {
         promise.reject("GALLERY_SAVE", "mime")
         return
       }
@@ -33,20 +36,18 @@ class GallerySaveModule(private val reactContext: ReactApplicationContext) :
         return
       }
       val original = File(raw)
-      if (hasSymlink(original)) {
-        promise.reject("GALLERY_SAVE", "symlink")
-        return
-      }
       val canonical = original.canonicalFile
-      if (hasSymlink(canonical)) {
-        promise.reject("GALLERY_SAVE", "symlink")
-        return
-      }
       val meshRoot = File(reactContext.filesDir, "mesh-media").canonicalFile
-      val nostrOk = isNostrTemp(canonical, attachmentId, mime)
+      val nostrRoot = File(reactContext.cacheDir, "nostr-gallery-save").canonicalFile
+      val nostrOk = isNostrTemp(canonical, attachmentId, normalizedMime)
       val meshOk = isInside(canonical, meshRoot)
       if (!meshOk && !nostrOk) {
         promise.reject("GALLERY_SAVE", "jail")
+        return
+      }
+      val jail = if (meshOk) meshRoot else nostrRoot
+      if (symlinkInsideJail(original, jail)) {
+        promise.reject("GALLERY_SAVE", "symlink")
         return
       }
       if (!canonical.isFile) {
@@ -57,7 +58,7 @@ class GallerySaveModule(private val reactContext: ReactApplicationContext) :
         promise.reject("GALLERY_SAVE", "api")
         return
       }
-      insertMediaStore(canonical, mime)
+      insertMediaStore(canonical, normalizedMime)
       promise.resolve(true)
     } catch (e: Exception) {
       promise.reject("GALLERY_SAVE", e.message, e)
@@ -70,10 +71,26 @@ class GallerySaveModule(private val reactContext: ReactApplicationContext) :
   private fun containsForbidden(path: String): Boolean =
     path.contains("..") || path.contains("\\") || path.contains("\u0000")
 
-  private fun hasSymlink(file: File): Boolean {
-    var cursor: File? = file
+  private fun normalizeMime(mime: String): String? {
+    val bare = mime.trim().lowercase().substringBefore(";").trim()
+    return when (bare) {
+      "image/jpg", "image/jpeg" -> "image/jpeg"
+      "image/png" -> "image/png"
+      "image/webp" -> "image/webp"
+      else -> null
+    }
+  }
+
+  private fun symlinkInsideJail(original: File, jailCanonical: File): Boolean {
+    var cursor: File? = original
     while (cursor != null) {
-      if (Files.isSymbolicLink(cursor.toPath())) return true
+      if (Files.isSymbolicLink(cursor.toPath())) {
+        val componentCanonical = cursor.canonicalFile.path
+        val jail = jailCanonical.path
+        val inside = componentCanonical == jail || componentCanonical.startsWith(jail + File.separator)
+        val ancestor = jail == componentCanonical || jail.startsWith(componentCanonical + File.separator)
+        if (inside || !ancestor) return true
+      }
       cursor = cursor.parentFile
     }
     return false

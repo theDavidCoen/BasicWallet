@@ -8,6 +8,7 @@ import {
   sanitizeChatMime,
 } from "./meshFileSanitize";
 import { meshNativeModule } from "./meshNative";
+import { meshCanonicalInsideRoot, meshPathHasForbiddenChars } from "./meshPathJail";
 
 export const MESH_PICKER_MAX_BYTES = 30 * 1024 * 1024;
 export const MESH_NOISE_FILE_CAP = 1_048_576;
@@ -36,10 +37,7 @@ export function toNativePath(uri: string): string {
 function textualJail(uri: string, root: string): void {
   const path = toNativePath(uri);
   const base = toNativePath(root);
-  if (path.includes("..") || path.includes("\\") || path.includes("\0")) {
-    throw new Error("PATH_JAIL");
-  }
-  if (path !== base.replace(/\/$/, "") && !path.startsWith(base)) {
+  if (meshPathHasForbiddenChars(path) || meshPathHasForbiddenChars(base)) {
     throw new Error("PATH_JAIL");
   }
 }
@@ -57,8 +55,7 @@ async function assertCanonicalInside(uri: string, root: string): Promise<string>
   const rootInfo = await canonicalizePath(root);
   const pathInfo = await canonicalizePath(uri);
   if (rootInfo.symlink || pathInfo.symlink) throw new Error("PATH_JAIL");
-  const base = rootInfo.canonical.replace(/\/$/, "");
-  if (pathInfo.canonical !== base && !pathInfo.canonical.startsWith(`${base}/`)) {
+  if (!meshCanonicalInsideRoot(pathInfo.canonical, rootInfo.canonical)) {
     throw new Error("PATH_JAIL");
   }
   return pathInfo.canonical;

@@ -196,6 +196,12 @@ fi
 if [[ -x "$APP/scripts/patch-gallery-save.sh" ]]; then
   bash "$APP/scripts/patch-gallery-save.sh"
 fi
+if [[ -x "$APP/scripts/patch-splash-icon.sh" ]]; then
+  bash "$APP/scripts/patch-splash-icon.sh"
+else
+  echo "missing app/scripts/patch-splash-icon.sh" >&2
+  exit 1
+fi
 # Android 12+ BLE runtime perms (android/ is gitignored; app.json alone may not land).
 if [[ -x "$APP/scripts/patch-android-ble-permissions.sh" ]]; then
   bash "$APP/scripts/patch-android-ble-permissions.sh"

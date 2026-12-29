@@ -22,6 +22,7 @@ import * as ImagePicker from "expo-image-picker";
 import { npubEncode } from "nostr-tools/nip19";
 import { midEllipsis } from "../nostr/keys";
 import { ChatImagePreview } from "../components/chat/ChatImagePreview";
+import { previewSaveKeepsRoute } from "../components/chat/chatPreviewSaveGuard";
 import { saveImageToGallery } from "../media/saveImageToGallery";
 import { beginOsPickerLatch, endOsPickerLatch } from "../security/osPickerLatch";
 import { ScreenChrome } from "../components/ScreenChrome";
@@ -128,6 +129,7 @@ export function MeshDmThreadScreen() {
     mime: string;
     path: string;
   } | null>(null);
+  const previewRouteKeyRef = useRef(route.key);
   const [previewSaving, setPreviewSaving] = useState(false);
   const peer = snap.peers.find((row) => row.peerIdHex.toLowerCase() === peerIdHex);
   const badge = meshPeerDisplayBadge({
@@ -686,7 +688,10 @@ export function MeshDmThreadScreen() {
             peerIdHex={peerIdHex}
             item={item}
             onLongPress={() => confirmDeleteMeshMessage(item)}
-            onOpenPreview={(uri, mime, path) => setPreview({ uri, mime, path })}
+            onOpenPreview={(uri, mime, path) => {
+              previewRouteKeyRef.current = route.key;
+              setPreview({ uri, mime, path });
+            }}
           />
           {outgoing ? <Text style={styles.receipt}>{receiptLabel(item)}</Text> : null}
         </View>
@@ -843,6 +848,10 @@ export function MeshDmThreadScreen() {
             if (!didInitialScrollRef.current && rows.length > 0) {
               didInitialScrollRef.current = true;
               listRef.current?.scrollToEnd({ animated: false });
+              return;
+            }
+            if (atBottomRef.current) {
+              listRef.current?.scrollToEnd({ animated: false });
             }
           }}
           renderItem={({ item }) => renderBody(item)}
@@ -911,6 +920,7 @@ export function MeshDmThreadScreen() {
           onSave={() => {
             void (async () => {
               if (!preview) return;
+              if (!previewSaveKeepsRoute(previewRouteKeyRef.current, route.key)) return;
               setPreviewSaving(true);
               try {
                 await saveImageToGallery(preview.path, preview.mime, "");
@@ -982,18 +992,32 @@ function FileRow({
       if (meshPreviewMimeAllowed(row.mime)) setUri(row.path.startsWith("file://") ? row.path : `file://${row.path}`);
     });
   }, [item.wire_id, peerIdHex]);
-  const canPreview = meshPreviewMimeAllowed(mime) && !!uri && !!path;
   return (
     <MeshFileBubble
       fileName={name}
       mime={mime}
       uri={uri}
       onLongPress={onLongPress}
-      onPress={
-        canPreview
-          ? () => onOpenPreview?.(uri!, mime, path!)
-          : undefined
-      }
+      onPress={() => {
+        void (async () => {
+          let nextPath = path;
+          let nextMime = mime;
+          let nextUri = uri;
+          if (!nextPath || !meshPreviewMimeAllowed(nextMime) || !nextUri) {
+            const row = await readMeshMedia(peerIdHex, item.wire_id);
+            if (!row || !meshPreviewMimeAllowed(row.mime)) return;
+            nextPath = row.path;
+            nextMime = row.mime;
+            nextUri = row.path.startsWith("file://") ? row.path : `file://${row.path}`;
+            setName(row.file_name);
+            setMime(row.mime);
+            setPath(row.path);
+            setUri(nextUri);
+          }
+          if (!nextPath || !nextUri || !meshPreviewMimeAllowed(nextMime)) return;
+          onOpenPreview?.(nextUri, nextMime, nextPath);
+        })();
+      }}
     />
   );
 }

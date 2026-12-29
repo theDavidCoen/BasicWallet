@@ -245,8 +245,12 @@ export function ChatFileBubble({
         accessibilityLabel={name}
       >
         <View style={[styles.wrap, outgoing ? styles.out : styles.in]}>
-          {previewUri ? (
-            <Image source={{ uri: previewUri }} style={styles.preview} resizeMode="cover" />
+          {IMAGE_MIME.has(mime) && localStatus === "ready" && (fileSize ?? 0) <= MAX_PREVIEW_BYTES ? (
+            <View style={styles.preview}>
+              {previewUri ? (
+                <Image source={{ uri: previewUri }} style={styles.previewImage} resizeMode="cover" />
+              ) : null}
+            </View>
           ) : null}
           <Text style={[styles.name, outgoing ? styles.nameOut : styles.nameIn]}>{name}</Text>
           <Text style={[styles.meta, outgoing && styles.metaOut]}>
@@ -294,6 +298,12 @@ const styles = StyleSheet.create({
     height: 180,
     borderRadius: 8,
     marginBottom: 8,
+    overflow: "hidden",
+    backgroundColor: "#0a0a0a",
+  },
+  previewImage: {
+    width: 180,
+    height: 180,
   },
   name: {
     fontFamily: "JetBrainsMono_700Bold",

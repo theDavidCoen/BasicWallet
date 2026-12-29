@@ -59,6 +59,19 @@ import {
   resetPayHubChatFilter,
   setPayHubChatFilter,
 } from "../src/navigation/payHubChatFilterStore";
+import {
+  canonicalPathInsideRoot,
+  galleryPathHasForbiddenChars,
+  gallerySavePathAccepted,
+  normalizeGalleryMime,
+  stripGalleryFileScheme,
+  symlinkComponentRejectsSave,
+} from "../src/media/gallerySavePath";
+import { previewSaveKeepsRoute } from "../src/components/chat/chatPreviewSaveGuard";
+import {
+  meshCanonicalInsideRoot,
+  meshRawPrefixWouldRejectAlias,
+} from "../src/mesh/meshPathJail";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = join(here, "..");
@@ -3234,6 +3247,106 @@ async function main() {
       fileBubble.includes("ChatImagePreview") &&
       fileBubble.includes("MAX_PREVIEW_BYTES") &&
       fileBubble.includes('localStatus === "ready"'),
+  );
+  assert(
+    "gallery save accepts the Android app-data alias and rejects a jail escape",
+    stripGalleryFileScheme("file:///data/user/0/app.basic.wallet/files/mesh-media/peer/a.png") ===
+      "/data/user/0/app.basic.wallet/files/mesh-media/peer/a.png" &&
+      !galleryPathHasForbiddenChars("/data/user/0/app.basic.wallet/files/mesh-media/peer/a.png") &&
+      galleryPathHasForbiddenChars("/data/user/0/app.basic.wallet/files/mesh-media/../secret") &&
+      normalizeGalleryMime("image/jpg") === "image/jpeg" &&
+      normalizeGalleryMime("image/png") === "image/png" &&
+      normalizeGalleryMime("application/pdf") === null &&
+      canonicalPathInsideRoot(
+        "/data/data/app.basic.wallet/files/mesh-media/peer/a.png",
+        "/data/data/app.basic.wallet/files/mesh-media",
+      ) &&
+      !canonicalPathInsideRoot(
+        "/data/data/app.basic.wallet/cache/other.png",
+        "/data/data/app.basic.wallet/files/mesh-media",
+      ) &&
+      !symlinkComponentRejectsSave({
+        componentIsSymlink: true,
+        componentCanonical: "/data/data",
+        jailCanonical: "/data/data/app.basic.wallet/files/mesh-media",
+      }) &&
+      symlinkComponentRejectsSave({
+        componentIsSymlink: true,
+        componentCanonical: "/data/data/app.basic.wallet/files/mesh-media/peer/link.png",
+        jailCanonical: "/data/data/app.basic.wallet/files/mesh-media",
+      }) &&
+      gallerySavePathAccepted({
+        rawPath: "file:///data/user/0/app.basic.wallet/files/mesh-media/peer/a.png",
+        canonicalPath: "/data/data/app.basic.wallet/files/mesh-media/peer/a.png",
+        jailCanonical: "/data/data/app.basic.wallet/files/mesh-media",
+        symlinkInsideJail: false,
+      }) &&
+      !gallerySavePathAccepted({
+        rawPath: "/data/user/0/app.basic.wallet/cache/nostr-gallery-save/att_a_b.jpg",
+        canonicalPath: "/sdcard/att_a_b.jpg",
+        jailCanonical: "/data/data/app.basic.wallet/cache/nostr-gallery-save",
+        symlinkInsideJail: false,
+      }),
+  );
+  assert(
+    "preview save keeps the route that opened the preview",
+    previewSaveKeepsRoute("MeshDmThread-1", "MeshDmThread-1") &&
+      !previewSaveKeepsRoute("MeshDmThread-1", "ChatThread-2") &&
+      !previewSaveKeepsRoute("", "MeshDmThread-1"),
+  );
+  const meshScreen = read("app/src/screens/MeshDmThreadScreen.tsx");
+  const saveBlock = meshScreen.slice(meshScreen.indexOf("onSave={() => {"), meshScreen.indexOf("setPreviewSaving(false);"));
+  assert(
+    "mesh preview save does not navigate",
+    saveBlock.includes("previewSaveKeepsRoute") &&
+      saveBlock.includes("saveImageToGallery") &&
+      !saveBlock.includes("navigate(") &&
+      meshScreen.includes("onContentSizeChange") &&
+      meshScreen.includes("atBottomRef.current"),
+  );
+  const mediaJail = read("app/src/mesh/meshMediaStore.ts");
+  assert(
+    "mesh inbound jail compares canonical paths, including the Android data alias",
+    mediaJail.includes("meshCanonicalInsideRoot") &&
+      mediaJail.includes("canonicalizePath(uri)") &&
+      !mediaJail.includes("path.startsWith(base)") &&
+      meshCanonicalInsideRoot(
+        "/data/data/app.basic.wallet/cache/mesh-inbox/ab.bin",
+        "/data/data/app.basic.wallet/cache/mesh-inbox",
+      ) &&
+      meshRawPrefixWouldRejectAlias(
+        "/data/data/app.basic.wallet/cache/mesh-inbox/ab.bin",
+        "/data/user/0/app.basic.wallet/cache/mesh-inbox/",
+      ),
+  );
+  const galleryKtAfter = read("app/native/gallery-save/GallerySaveModule.kt");
+  assert(
+    "GallerySave rejects symlinks inside the jail and allows the platform data alias",
+    galleryKtAfter.includes("symlinkInsideJail") &&
+      galleryKtAfter.includes("canonicalFile") &&
+      galleryKtAfter.includes("/data/user/0") &&
+      !galleryKtAfter.includes("if (hasSymlink(original))"),
+  );
+  const splashAppJson = read("app/app.json");
+  const releaseShSplash = read("scripts/build-release-apk.sh");
+  const splashPatch = read("app/scripts/patch-splash-icon.sh");
+  assert(
+    "splash config keeps a square contain icon and the release script patches the Android 12 icon",
+    splashAppJson.includes('"imageWidth": 200') &&
+      splashAppJson.includes('"resizeMode": "contain"') &&
+      splashAppJson.includes("./assets/splash.png") &&
+      releaseShSplash.includes("patch-splash-icon.sh") &&
+      releaseShSplash.indexOf("expo prebuild") < releaseShSplash.indexOf("patch-splash-icon.sh") &&
+      splashPatch.includes('android:width="288dp"') &&
+      splashPatch.includes('android:height="288dp"') &&
+      splashPatch.includes("splashscreen_icon"),
+  );
+  const fileBubbleHeight = read("app/src/components/chat/ChatFileBubble.tsx");
+  assert(
+    "Nostr image bubble reserves its preview height before the bitmap paints",
+    fileBubbleHeight.includes("styles.preview") &&
+      fileBubbleHeight.includes("MAX_PREVIEW_BYTES") &&
+      fileBubbleHeight.includes('localStatus === "ready"'),
   );
   const scanRoots = [
     join(repoRoot, "app/src"),
