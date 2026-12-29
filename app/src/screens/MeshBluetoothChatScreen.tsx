@@ -47,6 +47,12 @@ import { pulseConfirmSuccess, pulseLongPressSurface } from "../ui/haptics";
 import * as Clipboard from "expo-clipboard";
 import { requestMainTab } from "../navigation/mainTabsStore";
 import { setPayHubChatFilter } from "../navigation/payHubChatFilterStore";
+import { setMeshPublicChatFocused } from "../mesh/meshPublicChatFocus";
+import {
+  insertMeshMention,
+  meshMentionCandidates,
+  meshMentionQuery,
+} from "../mesh/meshMentions";
 import type { RootNav, RootStackParamList } from "../navigation/types";
 import { colors } from "../theme/colors";
 import { fonts } from "../theme/typography";
@@ -182,7 +188,9 @@ export function MeshBluetoothChatScreen() {
     useCallback(() => {
       reloadBlocked();
       void setMeshChannelsVisible(true);
+      setMeshPublicChatFocused(true);
       return () => {
+        setMeshPublicChatFocused(false);
         void setMeshChannelsVisible(false);
       };
     }, [reloadBlocked]),
@@ -373,14 +381,26 @@ export function MeshBluetoothChatScreen() {
               return (
                 <View style={styles.msgBlock}>
                   {!outgoing ? (
-                    <Text style={styles.sender}>
-                      {item.nickname || item.peer_id_hex}
-                    </Text>
+                    <Pressable
+                      onPress={() => {
+                        const nick = (item.nickname || "").trim();
+                        if (!nick) return;
+                        setComposer((prev) => `${prev}@${nick} `);
+                      }}
+                    >
+                      <Text style={styles.sender}>
+                        {item.nickname || item.peer_id_hex}
+                      </Text>
+                    </Pressable>
                   ) : null}
                   <ChatTextBubble
                     body={item.body}
                     outgoing={outgoing}
                     timeLabel={formatTime(item.timestamp_ms)}
+                    mentionHighlight={{
+                      localNickname: snap.nickname ?? "",
+                      peerNicknames: snap.peers.map((peer) => peer.nickname).filter(Boolean),
+                    }}
                     onLongPress={() => {
                       pulseLongPressSurface();
                       const canBlock = isBlockableMeshPeerId(
@@ -441,6 +461,29 @@ export function MeshBluetoothChatScreen() {
         )}
 
         {sendError ? <Text style={styles.error}>{sendError}</Text> : null}
+
+        {(() => {
+          const query = meshMentionQuery(composer);
+          if (query == null) return null;
+          const suggestions = meshMentionCandidates(
+            query,
+            snap.peers.map((peer) => peer.nickname),
+            { selfNickname: snap.nickname },
+          );
+          if (suggestions.length === 0) return null;
+          return (
+            <View accessibilityLabel={t("chat.meshMentionSuggestionsA11y")}>
+              {suggestions.map((nick) => (
+                <Pressable
+                  key={nick}
+                  onPress={() => setComposer((prev) => insertMeshMention(prev, nick))}
+                >
+                  <Text style={styles.sender}>@{nick}</Text>
+                </Pressable>
+              ))}
+            </View>
+          );
+        })()}
 
         <View style={styles.composerRow}>
           <TextInput

@@ -51,6 +51,15 @@ object BitchatMeshNative {
     fileName: String,
     mime: String,
     plaintextConsent: Boolean,
+    basicPeer: Boolean,
+  ): String
+  @JvmStatic external fun nativePlanNoiseFileBudget(
+    peerIdHex: String,
+    messageId: String,
+    fileName: String,
+    mime: String,
+    contentLen: Int,
+    basicPeer: Boolean,
   ): String
   @JvmStatic external fun nativeDropSessions(): String
   @JvmStatic external fun nativeResetPeerSession(peerIdHex: String): String

@@ -1,5 +1,5 @@
 import * as Clipboard from "expo-clipboard";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Alert } from "../../ui/basicAlert";
 import {
   Linking,
@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import { colors } from "../../theme/colors";
 import { useI18n } from "../../i18n";
+import { findMeshMentions } from "../../mesh/meshMentions";
 
 const HTTPS_URL_RE = /https:\/\/[^\s<>"'）)\]]+/gi;
 /** `PIN: CODE` or `PIN: CODE https://…` (deeplink attached to PIN value). */
@@ -90,12 +91,14 @@ export function ChatTextBubble({
   status,
   timeLabel,
   onLongPress,
+  mentionHighlight,
 }: {
   body: string;
   outgoing: boolean;
   status?: string | null;
   timeLabel?: string;
   onLongPress?: () => void;
+  mentionHighlight?: { localNickname: string; peerNicknames: readonly string[] };
 }) {
   const { t } = useI18n();
   const parts = useMemo(() => splitBodyWithLinks(body), [body]);
@@ -175,6 +178,10 @@ export function ChatTextBubble({
               >
                 {p.label}
               </Text>
+            ) : mentionHighlight ? (
+              <Text key={`t-${i}`}>
+                {renderMentionText(p.value, mentionHighlight, outgoing)}
+              </Text>
             ) : (
               <Text key={`t-${i}`}>{p.value}</Text>
             ),
@@ -201,6 +208,31 @@ export function ChatTextBubble({
       </View>
     </Pressable>
   );
+}
+
+function renderMentionText(
+  value: string,
+  highlight: { localNickname: string; peerNicknames: readonly string[] },
+  outgoing: boolean,
+) {
+  const spans = findMeshMentions(value, highlight.localNickname, highlight.peerNicknames);
+  if (spans.length === 0) return value;
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  spans.forEach((span, index) => {
+    if (span.start > last) nodes.push(value.slice(last, span.start));
+    nodes.push(
+      <Text
+        key={`m-${index}`}
+        style={span.local ? (outgoing ? styles.mentionLocalOut : styles.mentionLocalIn) : styles.mention}
+      >
+        {value.slice(span.start, span.end)}
+      </Text>,
+    );
+    last = span.end;
+  });
+  if (last < value.length) nodes.push(value.slice(last));
+  return nodes;
 }
 
 const styles = StyleSheet.create({
@@ -235,6 +267,9 @@ const styles = StyleSheet.create({
   },
   linkOut: { color: "#0A5" },
   linkIn: { color: "#7EC8FF" },
+  mention: { fontFamily: "JetBrainsMono_700Bold" },
+  mentionLocalIn: { fontFamily: "JetBrainsMono_700Bold", color: "#F5C542" },
+  mentionLocalOut: { fontFamily: "JetBrainsMono_700Bold", color: "#0A5" },
   meta: {
     marginTop: 4,
     flexDirection: "row",

@@ -825,6 +825,14 @@ async function main() {
     "meshFileProgressA11y",
     "meshFileProgressWaitingA11y",
     "meshFileProgressFailedA11y",
+    "meshFavoriteAdded",
+    "meshFavoriteRemoved",
+    "meshImageCompressedNotice",
+    "meshFileFragmentBudget",
+    "meshFileMissingMedia",
+    "meshMentionNotifyBody",
+    "meshMentionSuggestionsA11y",
+    "meshFileQueued",
   ];
   for (const loc of ["en", "it", "pt"] as const) {
     const chat = JSON.parse(read(`app/src/i18n/locales/${loc}/chat.json`)) as Record<string, string>;
@@ -1039,7 +1047,7 @@ async function main() {
     "nickname prefers saved value, then Nostr displayName, then mesh-xxxx",
     defaultMeshNickname("saved", "nostr", "abcd1234") === "saved" &&
       defaultMeshNickname("", "nostr", "abcd1234") === "nostr" &&
-      defaultMeshNickname("", "", "abcd1234") === "mesh-abcd",
+      defaultMeshNickname("", "", "abcd1234") === "mesh_abcd",
   );
 
   const retentionSrc = read("app/src/mesh/meshRetention.ts");
@@ -1607,7 +1615,7 @@ async function main() {
     "flushPendingMeshDm retries undelivered sent DMs until a receipt or retries exhaust",
     flushSrc.includes("listRetryableOutboundMeshDm") &&
       flushSrc.includes("MESH_DM_RETRY_MAX") &&
-      flushSrc.includes("delivered") &&
+      (flushSrc.includes("delivered") || flushSrc.includes("applyMeshDmReceipt")) &&
       !flushSrc.includes('if (row.status === "sent") continue'),
   );
   assert(
@@ -1630,10 +1638,7 @@ async function main() {
     "mesh DM schema persists split_part_count for existing databases",
     meshDbSrc.includes("split_part_count") && meshDbSrc.includes("ALTER TABLE mesh_dm_message"),
   );
-  const inboundDmFn = runtimeSrc.slice(
-    runtimeSrc.indexOf("async function handleInboundDm"),
-    runtimeSrc.indexOf("async function handleInboundFile"),
-  );
+  const inboundDmFn = read("app/src/mesh/meshDmInbound.ts");
   const inboundFileFn = runtimeSrc.slice(
     runtimeSrc.indexOf("async function handleInboundFile"),
     runtimeSrc.indexOf("function retryBackoffMs"),
@@ -1641,8 +1646,8 @@ async function main() {
   assert(
     "duplicate inbound DM text re-sends delivered and focused read receipts",
     inboundDmFn.includes("if (!inserted)") &&
-      inboundDmFn.includes("sendDeliveredIfAllowed") &&
-      inboundDmFn.includes("sendMeshReadIfAllowed") &&
+      inboundDmFn.includes("sendDelivered") &&
+      inboundDmFn.includes("sendReadIfFocused") &&
       !/if \(!inserted\) return;/.test(inboundDmFn),
   );
   assert(

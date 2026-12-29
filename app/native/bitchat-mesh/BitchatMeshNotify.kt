@@ -51,4 +51,37 @@ object BitchatMeshNotify {
       .build()
     mgr.notify(notificationId(peerIdHex), notification)
   }
+
+  fun showPublicChat(context: Context, title: String, body: String) {
+    val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      mgr.createNotificationChannel(
+        NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_DEFAULT),
+      )
+    }
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+      ?: Intent()
+    launch.putExtra("meshPublicChat", "1")
+    launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    val pending = PendingIntent.getActivity(
+      context,
+      7105,
+      launch,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Notification.Builder(context, CHANNEL)
+    } else {
+      @Suppress("DEPRECATION")
+      Notification.Builder(context)
+    }
+    val notification = builder
+      .setSmallIcon(android.R.drawable.stat_notify_chat)
+      .setContentTitle(title)
+      .setContentText(body)
+      .setContentIntent(pending)
+      .setAutoCancel(true)
+      .build()
+    mgr.notify(7105, notification)
+  }
 }

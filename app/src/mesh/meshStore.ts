@@ -30,6 +30,11 @@ export async function writeMeshSetting(key: string, value: string): Promise<void
   db.runSync("INSERT OR REPLACE INTO mesh_settings (k, v) VALUES (?, ?)", [key, value]);
 }
 
+export async function deleteMeshSetting(key: string): Promise<void> {
+  const db = await openMeshDatabase();
+  db.runSync("DELETE FROM mesh_settings WHERE k = ?", [key]);
+}
+
 export async function readMeshEnabled(): Promise<boolean> {
   return (await readMeshSetting("enabled")) === "1";
 }

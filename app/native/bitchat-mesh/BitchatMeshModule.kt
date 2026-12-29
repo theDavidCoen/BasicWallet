@@ -56,6 +56,9 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
         map.putString("peerIdHex", peer)
         emit("BasicBitchatMesh_onMeshDmOpen", map)
       }
+      if (intent.getStringExtra("meshPublicChat") == "1") {
+        emit("BasicBitchatMesh_onMeshPublicChatOpen", Arguments.createMap())
+      }
     } catch (_: Exception) {
     }
   }
@@ -622,6 +625,7 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
     fileName: String,
     mime: String,
     plaintextConsent: Boolean,
+    basicPeer: Boolean,
     promise: Promise,
   ) {
     executor.execute {
@@ -635,6 +639,7 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
             fileName,
             mime,
             plaintextConsent,
+            basicPeer,
           ),
         )
         if (obj == null || !obj.optBoolean("ok")) {
@@ -642,11 +647,55 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
           return@execute
         }
         txReturnedFrames(obj)
+        val actions = obj.optJSONArray("actions")
+        if (actions != null) {
+          for (i in 0 until actions.length()) {
+            emitNativeAction(actions.getJSONObject(i))
+          }
+        }
         val map = Arguments.createMap()
         map.putString("transferId", obj.optString("transferId"))
         promise.resolve(map)
       } catch (e: IllegalArgumentException) {
         promise.reject("PATH_JAIL", e.message, e)
+      } catch (e: Exception) {
+        promise.reject("INTERNAL", e.message, e)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun planNoiseFileBudget(
+    peerIdHex: String,
+    messageId: String,
+    fileName: String,
+    mime: String,
+    contentLen: Int,
+    basicPeer: Boolean,
+    promise: Promise,
+  ) {
+    executor.execute {
+      try {
+        val obj = parseOrReject(
+          BitchatMeshNative.nativePlanNoiseFileBudget(
+            peerIdHex,
+            messageId,
+            fileName,
+            mime,
+            contentLen,
+            basicPeer,
+          ),
+          promise,
+        ) ?: return@execute
+        val map = Arguments.createMap()
+        map.putInt("fragments", obj.optInt("fragments"))
+        map.putInt("chunk", obj.optInt("chunk"))
+        map.putInt("minReadyCap", obj.optInt("minReadyCap"))
+        map.putInt("maxContentBytes", obj.optInt("maxContentBytes"))
+        map.putInt("emitMax", obj.optInt("emitMax"))
+        map.putBoolean("include05", obj.optBoolean("include05"))
+        map.putInt("minMtu", obj.optInt("minMtu"))
+        promise.resolve(map)
       } catch (e: Exception) {
         promise.reject("INTERNAL", e.message, e)
       }
@@ -799,6 +848,32 @@ class BitchatMeshModule(private val reactContext: ReactApplicationContext) :
         activity.intent?.removeExtra("meshDmPeerId")
       }
       promise.resolve(peer)
+    } catch (e: Exception) {
+      promise.reject("INTERNAL", e.message, e)
+    }
+  }
+
+  @ReactMethod
+  fun showMeshPublicChatNotification(title: String, body: String, promise: Promise) {
+    try {
+      BitchatMeshNotify.showPublicChat(reactContext, title, body)
+      promise.resolve(true)
+    } catch (e: Exception) {
+      promise.reject("INTERNAL", e.message, e)
+    }
+  }
+
+  @ReactMethod
+  fun consumeMeshPublicChat(promise: Promise) {
+    try {
+      val activity = reactContext.currentActivity
+      val flag = activity?.intent?.getStringExtra("meshPublicChat")
+      if (flag == "1") {
+        activity.intent?.removeExtra("meshPublicChat")
+        promise.resolve(true)
+      } else {
+        promise.resolve(false)
+      }
     } catch (e: Exception) {
       promise.reject("INTERNAL", e.message, e)
     }

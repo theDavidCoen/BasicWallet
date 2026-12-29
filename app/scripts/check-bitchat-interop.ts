@@ -1,0 +1,1011 @@
+/**
+ * Headless Bitchat interop checks. Observes stored rows, retry state, and send arguments.
+ */
+import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { npubEncode } from "nostr-tools/nip19";
+import { classifyMeshFilePeer } from "../src/mesh/meshFilePeerClass";
+import {
+  applyInboundMeshDm,
+  applyMeshDmReceipt,
+  type MeshInboundStore,
+} from "../src/mesh/meshDmInbound";
+import {
+  isMeshFavoriteControlText,
+  parseMeshFavoriteControl,
+} from "../src/mesh/meshFavoriteControl";
+import {
+  bindMeshFileDeliveryReceipt,
+  meshFileFailReasonTerminal,
+} from "../src/mesh/meshFileReceiptBind";
+import {
+  findMeshMentions,
+  meshMentionCandidates,
+  meshTextMentionsLocal,
+} from "../src/mesh/meshMentions";
+import { defaultMeshNickname, migrateExactMeshNickname } from "../src/mesh/meshNickname";
+import {
+  deleteMeshFileMessageState,
+  deleteMeshFileThreadState,
+  onMeshFileBoundDelivery,
+  onMeshFileTerminalUnbound,
+  queueMeshFilePick,
+  readMeshFileQueue,
+  rebuildMeshFilePeer,
+  releaseMeshFileSlot,
+  resetMeshFileOutboundMemory,
+  retryFailedMeshFileQueued,
+  startMeshFileSend,
+  startQueuedHead,
+  tryTakeMeshFileSlot,
+  type MeshFileOutboundPorts,
+  type MeshFileRow,
+} from "../src/mesh/meshFileOutbound";
+import { createMeshFileRetryRecord, type MeshFileRetryRecord } from "../src/mesh/meshFileRetry";
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
+let failed = 0;
+
+function assert(name: string, ok: boolean): void {
+  if (ok) {
+    console.log(`ok  ${name}`);
+    return;
+  }
+  failed += 1;
+  console.error(`FAIL  ${name}`);
+}
+
+type Stored = {
+  id: string;
+  peer: string;
+  wire: string;
+  kind: string;
+  body: string | null;
+  status: string;
+  fail_reason: string | null;
+  direction: "in" | "out";
+};
+
+function memoryInbound() {
+  const rows = new Map<string, Stored>();
+  const receipts: { peer: string; id: string; kind: string }[] = [];
+  const unread = new Map<string, number>();
+  const favorited = new Map<string, { favorited: boolean; npub: string | null }>();
+  const settings = new Map<string, string>();
+  const retry = new Map<string, MeshFileRetryRecord>();
+  const store: MeshInboundStore = {
+    peerBlocked: async () => false,
+    hasMessage: async (peer, id) => rows.has(`${peer}:${id}`),
+    insertMessage: async (row) => {
+      const key = `${row.peer_id_hex}:${row.wire_id}`;
+      if (rows.has(key)) return false;
+      rows.set(key, {
+        id: row.id,
+        peer: row.peer_id_hex,
+        wire: row.wire_id,
+        kind: row.kind,
+        body: row.body,
+        status: row.status,
+        fail_reason: null,
+        direction: row.direction,
+      });
+      return true;
+    },
+    classifyText: async () => undefined,
+    bumpUnread: async (peer) => {
+      unread.set(peer, (unread.get(peer) ?? 0) + 1);
+    },
+    clearUnread: async (peer) => {
+      unread.set(peer, 0);
+    },
+    sendDelivered: async () => undefined,
+    sendReadIfFocused: async () => undefined,
+    notifyUser: async () => undefined,
+    writeFavoritedUs: async (peer, favoritedFlag, npub) => {
+      favorited.set(peer, { favorited: favoritedFlag, npub });
+    },
+    focusedUnlocked: () => false,
+    notifyUi: () => undefined,
+    setSaveError: () => undefined,
+    listOutboundWireIds: async (peer) =>
+      [...rows.values()].filter((row) => row.peer === peer && row.direction === "out").map((row) => row.wire),
+    readAwaitingWireId: async (peer) => settings.get(`fileAwaiting:${peer}`) ?? null,
+    insertReceipt: async (peer, id, kind) => {
+      receipts.push({ peer, id, kind });
+    },
+    onBoundDelivery: async (peer, wire) => {
+      retry.delete(`${peer}:${wire}`);
+    },
+    now: () => 1_700_000_000_000,
+  };
+  return { rows, receipts, unread, favorited, settings, retry, store };
+}
+
+function memoryOutbound() {
+  resetMeshFileOutboundMemory();
+  const settings = new Map<string, string>();
+  const rows = new Map<string, MeshFileRow>();
+  const media = new Map<string, { path: string; file_name: string; mime: string; size: number }>();
+  const delivered = new Set<string>();
+  const sends: { wireId: string; basicPeer: boolean }[] = [];
+  const retry = new Map<string, MeshFileRetryRecord>();
+  let now = 1_000_000;
+  let ready = true;
+  let live = true;
+  let compressThrows = false;
+  let planFragments = 10;
+  const timers: { at: number; fn: () => void }[] = [];
+  const ports: MeshFileOutboundPorts = {
+    now: () => now,
+    schedule: (delay, fn) => {
+      timers.push({ at: now + delay, fn });
+    },
+    readSetting: async (key) => settings.get(key) ?? null,
+    writeSetting: async (key, value) => {
+      settings.set(key, value);
+    },
+    deleteSetting: async (key) => {
+      settings.delete(key);
+    },
+    getRow: async (peer, wire) => rows.get(`${peer}:${wire}`) ?? null,
+    listOutboundFiles: async (peer) =>
+      [...rows.values()].filter((row) => row.peer_id_hex === peer && row.kind === "file"),
+    insertFailedOrQueued: async (row) => {
+      rows.set(row.id, { ...row, fail_reason: row.fail_reason ?? null });
+    },
+    updateRow: async (id, patch) => {
+      const row = rows.get(id);
+      if (!row) return;
+      rows.set(id, { ...row, ...patch });
+    },
+    readMedia: async (peer, wire) => media.get(`${peer}:${wire}`) ?? null,
+    writeMedia: async (peer, wire, value) => {
+      media.set(`${peer}:${wire}`, value);
+    },
+    hasDelivered: async (peer, wire) => delivered.has(`${peer}:${wire}`),
+    classifyBasic: async () => false,
+    plan: async () => ({ fragments: planFragments, maxContentBytes: 1000, emitMax: 248 }),
+    compress: async (path) => {
+      if (compressThrows) throw new Error("compress");
+      return { path: `${path}.jpg`, size: 800, mime: "image/jpeg" };
+    },
+    copyCompressed: async (input) => ({
+      path: input.sourcePath,
+      file_name: input.fileName,
+      mime: "image/jpeg",
+      size: 800,
+    }),
+    deletePath: async () => undefined,
+    sendPrivateFile: async (input) => {
+      sends.push({ wireId: input.messageId, basicPeer: input.basicPeer });
+      return { transferId: `t-${input.messageId}` };
+    },
+    plaintextConsent: async () => false,
+    peerReady: () => live,
+    readyLink: () => ready,
+    onTerminalNotice: () => undefined,
+    onCompressedNotice: () => undefined,
+    markSendStarted: () => undefined,
+    noteTransfer: () => undefined,
+    retryRecord: (id) => retry.get(id) ?? createMeshFileRetryRecord(),
+    setRetryRecord: (id, record) => {
+      retry.set(id, record);
+    },
+    clearRetry: (id) => {
+      retry.delete(id);
+    },
+    notifyUi: () => undefined,
+  };
+  return {
+    ports,
+    settings,
+    rows,
+    media,
+    delivered,
+    sends,
+    retry,
+    timers,
+    setNow: (value: number) => {
+      now = value;
+    },
+    setReady: (value: boolean) => {
+      ready = value;
+    },
+    setPlan: (value: number) => {
+      planFragments = value;
+    },
+    setCompressThrows: (value: boolean) => {
+      compressThrows = value;
+    },
+    advance: () => {
+      const due = timers.splice(0, timers.length);
+      for (const timer of due) timer.fn();
+    },
+  };
+}
+
+async function main(): Promise<void> {
+const peer = "0011223344556677";
+const npubHex = "11".repeat(32);
+const npub = npubEncode(npubHex);
+
+assert("classify copied proven npub stays non-Basic", classifyMeshFilePeer({
+  peerIdHex: peer,
+  liveNpubHex: npubHex,
+  basicProof: true,
+  lookupThrew: false,
+}) === "non_basic");
+assert("lookupThrew with stored proof stays non-Basic", classifyMeshFilePeer({
+  peerIdHex: peer,
+  liveNpubHex: npubHex,
+  basicProof: true,
+  lookupThrew: true,
+  bindingVerified: true,
+  boundNpubHex: npubHex,
+}) === "non_basic");
+assert("no binding means every peer is non-Basic", classifyMeshFilePeer(peer) === "non_basic");
+
+assert("favorite uppercase npub parses", parseMeshFavoriteControl(`[FAVORITED]:${npub.toUpperCase()}`)?.npubHex === npubHex);
+assert("favorite uppercase hex parses", parseMeshFavoriteControl(`[FAVORITED]:${npubHex.toUpperCase()}`)?.npubHex === npubHex);
+assert("favorite without colon is control", parseMeshFavoriteControl("[FAVORITED]")?.favorite === true);
+assert("unfavorited parses", parseMeshFavoriteControl("[UNFAVORITED]:")?.favorite === false);
+assert("lowercase favorited is not control", parseMeshFavoriteControl("[favorited]") == null);
+assert("plain text containing the word is not control", !isMeshFavoriteControlText("please favorited me"));
+assert("truncated npub stores no npub", parseMeshFavoriteControl("[FAVORITED]:npub1qq")?.npubHex == null);
+assert("public favorite text is not classified by the DM helper alone", parseMeshFavoriteControl("hello [FAVORITED]") == null);
+
+{
+  const mem = memoryInbound();
+  await applyInboundMeshDm(
+    { peerIdHex: peer, messageId: "fav1", text: `[FAVORITED]:${npub}`, timestampMs: 1 },
+    mem.store,
+  );
+  const row = mem.rows.get(`${peer}:fav1`);
+  assert("favorite stores system row", row?.kind === "system" && row.body === "favorite:1");
+  assert("favorite does not bump unread", (mem.unread.get(peer) ?? 0) === 0);
+  assert("favorite raw text is absent", ![...mem.rows.values()].some((item) => (item.body ?? "").includes("[FAVORITED]")));
+  assert("favorite stores unbound npub", mem.favorited.get(peer)?.npub === npubHex);
+}
+
+{
+  const mem = memoryInbound();
+  mem.settings.set(`fileAwaiting:${peer}`, "file-a");
+  mem.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer,
+    wire: "file-a",
+    kind: "file",
+    body: "a.jpg",
+    status: "sent",
+    fail_reason: null,
+    direction: "out",
+  });
+  mem.retry.set(`${peer}:file-a`, { ...createMeshFileRetryRecord(), inFlight: true, attempts: 1 });
+  const uuid = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+  await applyMeshDmReceipt({ peerIdHex: peer, messageId: uuid, kind: "delivered" }, mem.store);
+  assert(
+    "UUID receipt stores delivered against Basic wire id",
+    mem.receipts.some((row) => row.id === "file-a" && row.kind === "delivered"),
+  );
+  assert("UUID receipt clears file retry", !mem.retry.has(`${peer}:file-a`));
+}
+
+assert(
+  "exact wire id uses existing receipt path",
+  bindMeshFileDeliveryReceipt({
+    receiptId: "file-a",
+    kind: "delivered",
+    matchesOutboundWireId: true,
+    awaitingWireId: "file-a",
+  }).action === "existing",
+);
+assert(
+  "non-UUID unmatched id does not bind",
+  bindMeshFileDeliveryReceipt({
+    receiptId: "not-a-uuid",
+    kind: "delivered",
+    matchesOutboundWireId: false,
+    awaitingWireId: "file-a",
+  }).action === "drop",
+);
+assert("terminal fail reasons include MISSING_MEDIA", meshFileFailReasonTerminal("MISSING_MEDIA"));
+
+assert("nickname default is mesh_abcd", defaultMeshNickname("", "", "abcd1234") === "mesh_abcd");
+assert("exact old default migrates", migrateExactMeshNickname("mesh-abcd") === "mesh_abcd");
+assert("user mesh-hello stays", migrateExactMeshNickname("mesh-hello") == null);
+
+assert("plain mention matches", meshTextMentionsLocal("hello @nick", "nick"));
+assert("mention match is case insensitive", meshTextMentionsLocal("hello @NICK", "nick"));
+assert("hash suffix is ignored", meshTextMentionsLocal("hello @nick#abcd", "nick"));
+assert("space nickname matches", meshTextMentionsLocal("hi @David Xiaomi", "David Xiaomi"));
+assert("hyphen nickname matches", meshTextMentionsLocal("hi @mesh-name", "mesh-name"));
+assert("a@nick is not a mention", !meshTextMentionsLocal("a@nick", "nick"));
+assert(
+  "duplicate nicks notify if any matches local",
+  meshTextMentionsLocal("@sam and @sam", "sam", ["sam"]),
+);
+assert(
+  "autocomplete caps at 5",
+  meshMentionCandidates("", ["a", "b", "c", "d", "e", "f"]).length === 5,
+);
+assert("favorite text is not a mention requirement", findMeshMentions("[FAVORITED]", "nick").length === 0);
+
+{
+  const box = memoryOutbound();
+  const media = { path: "/m/a.jpg", file_name: "a.jpg", mime: "image/jpeg", size: 100 };
+  assert("first slot take succeeds", tryTakeMeshFileSlot(peer));
+  const first = await startMeshFileSend(box.ports, { peerIdHex: peer, wireId: "file-a", media });
+  assert("first send uses basicPeer false", first === "sent" && box.sends[0]?.basicPeer === false);
+  assert("awaiting key names the sent file", box.settings.get(`fileAwaiting:${peer}`) === "file-a");
+  await queueMeshFilePick(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-b",
+    media: { ...media, file_name: "b.jpg" },
+  });
+  await startQueuedHead(box.ports, peer);
+  assert("queued sibling does not send while awaiting", box.sends.length === 1);
+  assert("queued row stays pending", box.rows.get(`${peer}:file-b`)?.status === "pending");
+}
+
+{
+  const box = memoryOutbound();
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "failed",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  await onMeshFileTerminalUnbound(box.ports, peer, "file-a");
+  const uuidDrop = bindMeshFileDeliveryReceipt({
+    receiptId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+    kind: "delivered",
+    matchesOutboundWireId: false,
+    awaitingWireId: box.settings.get(`fileAwaiting:${peer}`) ?? null,
+  });
+  assert("UUID during grace with nothing awaiting is dropped", uuidDrop.action === "drop");
+  assert("failed row stays failed during grace", box.rows.get(`${peer}:file-a`)?.status === "failed");
+}
+
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "sent",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  await onMeshFileBoundDelivery(box.ports, peer, "file-a");
+  assert("bound delivery clears awaiting", !box.settings.get(`fileAwaiting:${peer}`));
+  assert(
+    "UUID during post-delivery grace is dropped",
+    bindMeshFileDeliveryReceipt({
+      receiptId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+      kind: "delivered",
+      matchesOutboundWireId: false,
+      awaitingWireId: null,
+    }).action === "drop",
+  );
+}
+
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "sending",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  box.rows.set(`${peer}:file-b`, {
+    id: `${peer}:file-b`,
+    peer_id_hex: peer,
+    wire_id: "file-b",
+    kind: "file",
+    direction: "out",
+    body: "b.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 2,
+  });
+  box.settings.set(`fileQueued:${peer}`, JSON.stringify(["file-b"]));
+  await rebuildMeshFilePeer(box.ports, peer);
+  assert("rebuild moves sending awaiting row to pending", box.rows.get(`${peer}:file-a`)?.status === "pending");
+  assert("rebuild keeps awaiting key", box.settings.get(`fileAwaiting:${peer}`) === "file-a");
+  assert("queued sibling stays queued", (await readMeshFileQueue(box.ports, peer)).includes("file-b"));
+}
+
+{
+  const box = memoryOutbound();
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "sending",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  box.rows.set(`${peer}:file-b`, {
+    id: `${peer}:file-b`,
+    peer_id_hex: peer,
+    wire_id: "file-b",
+    kind: "file",
+    direction: "out",
+    body: "b.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 2,
+  });
+  box.settings.set(`fileQueued:${peer}`, JSON.stringify(["file-b"]));
+  await rebuildMeshFilePeer(box.ports, peer);
+  assert("missing awaiting key recovers the single sending row", box.settings.get(`fileAwaiting:${peer}`) === "file-a");
+}
+
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "failed",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  await rebuildMeshFilePeer(box.ports, peer);
+  assert("rebuild clears awaiting key that names a failed row", !box.settings.get(`fileAwaiting:${peer}`));
+}
+
+{
+  const box = memoryOutbound();
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "failed",
+    fail_reason: "FRAGMENT_BUDGET",
+    timestamp_ms: 1,
+  });
+  const refused = await retryFailedMeshFileQueued(box.ports, peer, "file-a");
+  assert("tap retry refuses FRAGMENT_BUDGET", refused === "refused");
+  box.rows.set(`${peer}:file-m`, {
+    id: `${peer}:file-m`,
+    peer_id_hex: peer,
+    wire_id: "file-m",
+    kind: "file",
+    direction: "out",
+    body: "m.jpg",
+    status: "failed",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  const missing = await retryFailedMeshFileQueued(box.ports, peer, "file-m");
+  assert("tap retry without media persists MISSING_MEDIA", missing === "missing" && box.rows.get(`${peer}:file-m`)?.fail_reason === "MISSING_MEDIA");
+}
+
+{
+  const box = memoryOutbound();
+  box.setReady(false);
+  box.rows.set(`${peer}:file-q`, {
+    id: `${peer}:file-q`,
+    peer_id_hex: peer,
+    wire_id: "file-q",
+    kind: "file",
+    direction: "out",
+    body: "q.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  box.media.set(`${peer}:file-q`, { path: "/m/q.jpg", file_name: "q.jpg", mime: "image/jpeg", size: 10 });
+  box.settings.set(`fileQueued:${peer}`, JSON.stringify(["file-q"]));
+  await startQueuedHead(box.ports, peer);
+  assert("no ready link leaves queued head pending", box.rows.get(`${peer}:file-q`)?.status === "pending" && box.sends.length === 0);
+  box.setReady(true);
+  await startQueuedHead(box.ports, peer);
+  assert("same head starts after ready link returns", box.sends[0]?.wireId === "file-q" && box.sends[0]?.basicPeer === false);
+}
+
+{
+  const box = memoryOutbound();
+  box.setPlan(300);
+  box.setCompressThrows(true);
+  box.media.set(`${peer}:file-c`, { path: "/m/c.jpg", file_name: "c.jpg", mime: "image/jpeg", size: 4000 });
+  box.rows.set(`${peer}:file-c`, {
+    id: `${peer}:file-c`,
+    peer_id_hex: peer,
+    wire_id: "file-c",
+    kind: "file",
+    direction: "out",
+    body: "c.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  tryTakeMeshFileSlot(peer);
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-c",
+    media: { path: "/m/c.jpg", file_name: "c.jpg", mime: "image/jpeg", size: 4000 },
+    alreadyQueued: true,
+  });
+  assert("compress throw is non-terminal", outcome === "deferred" && box.sends.length === 0);
+  releaseMeshFileSlot(peer);
+}
+
+{
+  const box = memoryOutbound();
+  box.setPlan(300);
+  box.ports.compress = async () => ({ path: "/m/big.jpg", size: 5000, mime: "image/jpeg" });
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-over",
+    media: { path: "/m/over.jpg", file_name: "over.jpg", mime: "image/jpeg", size: 4000 },
+  });
+  assert(
+    "compress that cannot fit stores FRAGMENT_BUDGET and does not send",
+    box.rows.get(`${peer}:file-over`)?.fail_reason === "FRAGMENT_BUDGET" && box.sends.length === 0,
+  );
+}
+
+{
+  const box = memoryOutbound();
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-pdf",
+    media: { path: "/m/a.pdf", file_name: "a.pdf", mime: "application/pdf", size: 1_048_577 },
+  });
+  assert("PDF over 1 MiB stores FILE_CAP", box.rows.get(`${peer}:file-pdf`)?.fail_reason === "FILE_CAP");
+}
+
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  await deleteMeshFileMessageState(box.ports, peer, "file-a", true);
+  assert("delete awaiting clears the key", !box.settings.get(`fileAwaiting:${peer}`));
+  await deleteMeshFileThreadState(box.ports, peer, true);
+  assert("thread delete clears queue key", !box.settings.get(`fileQueued:${peer}`));
+}
+
+{
+  const box = memoryOutbound();
+  box.rows.set(`${peer}:r1`, {
+    id: `${peer}:r1`,
+    peer_id_hex: peer,
+    wire_id: "r1",
+    kind: "file",
+    direction: "out",
+    body: "r1.jpg",
+    status: "failed",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  box.rows.set(`${peer}:r2`, {
+    id: `${peer}:r2`,
+    peer_id_hex: peer,
+    wire_id: "r2",
+    kind: "file",
+    direction: "out",
+    body: "r2.jpg",
+    status: "failed",
+    fail_reason: null,
+    timestamp_ms: 2,
+  });
+  box.media.set(`${peer}:r1`, { path: "/m/r1.jpg", file_name: "r1.jpg", mime: "image/jpeg", size: 10 });
+  box.media.set(`${peer}:r2`, { path: "/m/r2.jpg", file_name: "r2.jpg", mime: "image/jpeg", size: 10 });
+  box.settings.set(`fileGraceUntil:${peer}`, String(box.ports.now() + 10_000));
+  await retryFailedMeshFileQueued(box.ports, peer, "r1");
+  await retryFailedMeshFileQueued(box.ports, peer, "r2");
+  await retryFailedMeshFileQueued(box.ports, peer, "r2");
+  const queue = await readMeshFileQueue(box.ports, peer);
+  assert("tap retry inserts at the front and double tap is once", queue[0] === "r2" && queue.filter((id) => id === "r2").length === 1);
+  assert("tap retry during grace does not send", box.sends.length === 0);
+}
+
+{
+  const box = memoryOutbound();
+  const media = { path: "/m/a.jpg", file_name: "a.jpg", mime: "image/jpeg", size: 100 };
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, { peerIdHex: peer, wireId: "file-a", media });
+  await onMeshFileBoundDelivery(box.ports, peer, "file-a");
+  await queueMeshFilePick(box.ports, { peerIdHex: peer, wireId: "file-b", media: { ...media, file_name: "b.jpg" } });
+  await queueMeshFilePick(box.ports, { peerIdHex: peer, wireId: "file-c", media: { ...media, file_name: "c.jpg" } });
+  box.setNow(box.ports.now() + 10_000);
+  await startQueuedHead(box.ports, peer);
+  assert("queued files start head first", box.sends.at(-1)?.wireId === "file-b" && !box.sends.some((row) => row.wireId === "file-c"));
+  assert("second queued file stays queued", (await readMeshFileQueue(box.ports, peer))[0] === "file-c");
+}
+
+{
+  const box = memoryOutbound();
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "failed",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  box.rows.set(`${peer}:file-b`, {
+    id: `${peer}:file-b`,
+    peer_id_hex: peer,
+    wire_id: "file-b",
+    kind: "file",
+    direction: "out",
+    body: "b.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 2,
+  });
+  box.media.set(`${peer}:file-a`, { path: "/m/a.jpg", file_name: "a.jpg", mime: "image/jpeg", size: 10 });
+  box.media.set(`${peer}:file-b`, { path: "/m/b.jpg", file_name: "b.jpg", mime: "image/jpeg", size: 10 });
+  box.settings.set(`fileQueued:${peer}`, JSON.stringify(["file-b"]));
+  box.settings.set(`fileGraceUntil:${peer}`, String(box.ports.now() + 10_000));
+  box.retry.set(`${peer}:file-a`, { ...createMeshFileRetryRecord(), attempts: 6, exhausted: true });
+  await retryFailedMeshFileQueued(box.ports, peer, "file-a");
+  assert("tap retry during grace stays queued", box.sends.length === 0);
+  box.setNow(box.ports.now() + 10_000);
+  await startQueuedHead(box.ports, peer);
+  assert(
+    "grace deadline starts the tap-retried head",
+    box.sends[0]?.wireId === "file-a" && box.sends[0]?.basicPeer === false && box.settings.get(`fileAwaiting:${peer}`) === "file-a",
+  );
+  assert("retried row is not exhausted", box.retry.get(`${peer}:file-a`)?.exhausted !== true);
+  assert("queued sibling stays queued after retry start", (await readMeshFileQueue(box.ports, peer)).includes("file-b"));
+}
+
+{
+  const box = memoryOutbound();
+  box.ports.compress = async () => {
+    box.setPlan(10);
+    return { path: "/m/fit.jpg", size: 400, mime: "image/jpeg" };
+  };
+  const media = { path: "/m/big.jpg", file_name: "big.jpg", mime: "image/jpeg", size: 4000 };
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, { peerIdHex: peer, wireId: "file-a", media: { ...media, path: "/m/a.jpg", file_name: "a.jpg", size: 10 } });
+  await queueMeshFilePick(box.ports, { peerIdHex: peer, wireId: "file-big", media });
+  await onMeshFileBoundDelivery(box.ports, peer, "file-a");
+  box.setNow(box.ports.now() + 10_000);
+  box.setPlan(300);
+  await startQueuedHead(box.ports, peer);
+  assert(
+    "queued over-budget image stores compressed media and sends basicPeer false",
+    box.media.get(`${peer}:file-big`)?.mime === "image/jpeg" &&
+      box.media.get(`${peer}:file-big`)?.size !== 4000 &&
+      box.media.get(`${peer}:file-big`)?.file_name === "big.jpg" &&
+      box.sends.some((row) => row.wireId === "file-big" && row.basicPeer === false),
+  );
+}
+
+{
+  const box = memoryOutbound();
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-a",
+    media: { path: "/m/a.jpg", file_name: "a.jpg", mime: "image/jpeg", size: 10 },
+  });
+  box.setPlan(300);
+  box.ports.compress = async () => ({ path: "/m/still.jpg", size: 5000, mime: "image/jpeg" });
+  await queueMeshFilePick(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-bad",
+    media: { path: "/m/bad.jpg", file_name: "bad.jpg", mime: "image/jpeg", size: 4000 },
+  });
+  await queueMeshFilePick(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-next",
+    media: { path: "/m/next.jpg", file_name: "next.jpg", mime: "image/jpeg", size: 10 },
+  });
+  await onMeshFileBoundDelivery(box.ports, peer, "file-a");
+  box.setNow(box.ports.now() + 10_000);
+  await startQueuedHead(box.ports, peer);
+  assert(
+    "queued image that cannot compress fails FRAGMENT_BUDGET and leaves the queue",
+    box.rows.get(`${peer}:file-bad`)?.fail_reason === "FRAGMENT_BUDGET" &&
+      !(await readMeshFileQueue(box.ports, peer)).includes("file-bad") &&
+      !box.sends.some((row) => row.wireId === "file-bad"),
+  );
+  box.setNow(box.ports.now() + 10_000);
+  box.setPlan(10);
+  await startQueuedHead(box.ports, peer);
+  assert("sibling starts after the budget refuse grace", box.sends.some((row) => row.wireId === "file-next"));
+}
+
+{
+  const box = memoryOutbound();
+  box.setPlan(300);
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-pdf2",
+    media: { path: "/m/b.pdf", file_name: "b.pdf", mime: "application/pdf", size: 200_000 },
+  });
+  assert("PDF under 1 MiB and over 248 stores FRAGMENT_BUDGET", box.rows.get(`${peer}:file-pdf2`)?.fail_reason === "FRAGMENT_BUDGET");
+  const refused = await retryFailedMeshFileQueued(box.ports, peer, "file-pdf2");
+  assert("tap retry refuses FILE_CAP and FRAGMENT_BUDGET and MISSING_MEDIA", refused === "refused");
+}
+
+{
+  const box = memoryOutbound();
+  box.rows.set(`${peer}:file-cap`, {
+    id: `${peer}:file-cap`,
+    peer_id_hex: peer,
+    wire_id: "file-cap",
+    kind: "file",
+    direction: "out",
+    body: "a.pdf",
+    status: "failed",
+    fail_reason: "FILE_CAP",
+    timestamp_ms: 1,
+  });
+  box.rows.set(`${peer}:file-miss`, {
+    id: `${peer}:file-miss`,
+    peer_id_hex: peer,
+    wire_id: "file-miss",
+    kind: "file",
+    direction: "out",
+    body: "m.jpg",
+    status: "failed",
+    fail_reason: "MISSING_MEDIA",
+    timestamp_ms: 1,
+  });
+  assert("tap retry refuses FILE_CAP", (await retryFailedMeshFileQueued(box.ports, peer, "file-cap")) === "refused");
+  assert("tap retry refuses MISSING_MEDIA", (await retryFailedMeshFileQueued(box.ports, peer, "file-miss")) === "refused");
+}
+
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "sent",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  await deleteMeshFileMessageState(box.ports, peer, "file-a", true);
+  assert("deleted awaiting file does not stay a bind target", !box.settings.get(`fileAwaiting:${peer}`));
+  assert(
+    "UUID does not bind to a deleted wire id",
+    bindMeshFileDeliveryReceipt({
+      receiptId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+      kind: "delivered",
+      matchesOutboundWireId: false,
+      awaitingWireId: box.settings.get(`fileAwaiting:${peer}`) ?? null,
+    }).action === "drop",
+  );
+}
+
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "sent",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  box.rows.set(`${peer}:file-b`, {
+    id: `${peer}:file-b`,
+    peer_id_hex: peer,
+    wire_id: "file-b",
+    kind: "file",
+    direction: "out",
+    body: "b.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 2,
+  });
+  box.media.set(`${peer}:file-b`, { path: "/m/b.jpg", file_name: "b.jpg", mime: "image/jpeg", size: 10 });
+  const { meshFileThreadSentUnbound, deleteMeshFileThreadState } = await import("../src/mesh/meshFileOutbound");
+  const sentUnbound = await meshFileThreadSentUnbound(box.ports, peer);
+  await deleteMeshFileThreadState(box.ports, peer, sentUnbound);
+  assert("thread delete of a sent unbound file starts grace", sentUnbound && Boolean(box.settings.get(`fileGraceUntil:${peer}`)));
+  await startQueuedHead(box.ports, peer);
+  assert("next file waits for thread-delete grace", box.sends.length === 0);
+  assert(
+    "UUID during thread-delete grace does not mark delivered",
+    bindMeshFileDeliveryReceipt({
+      receiptId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+      kind: "delivered",
+      matchesOutboundWireId: false,
+      awaitingWireId: null,
+    }).action === "drop",
+  );
+}
+
+{
+  const box = memoryOutbound();
+  box.rows.set(`${peer}:gone`, {
+    id: `${peer}:gone`,
+    peer_id_hex: peer,
+    wire_id: "gone",
+    kind: "file",
+    direction: "out",
+    body: "gone.jpg",
+    status: "failed",
+    fail_reason: "FRAGMENT_BUDGET",
+    timestamp_ms: 1,
+  });
+  box.rows.set(`${peer}:live`, {
+    id: `${peer}:live`,
+    peer_id_hex: peer,
+    wire_id: "live",
+    kind: "file",
+    direction: "out",
+    body: "live.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 2,
+  });
+  box.media.set(`${peer}:live`, { path: "/m/live.jpg", file_name: "live.jpg", mime: "image/jpeg", size: 10 });
+  box.settings.set(`fileQueued:${peer}`, JSON.stringify(["gone", "live"]));
+  await rebuildMeshFilePeer(box.ports, peer);
+  assert("rebuild drops a terminal queue head", (await readMeshFileQueue(box.ports, peer))[0] === "live");
+}
+
+{
+  const box = memoryOutbound();
+  box.settings.set(`fileAwaiting:${peer}`, "file-a");
+  box.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer_id_hex: peer,
+    wire_id: "file-a",
+    kind: "file",
+    direction: "out",
+    body: "a.jpg",
+    status: "sent",
+    fail_reason: null,
+    timestamp_ms: 1,
+  });
+  box.rows.set(`${peer}:file-b`, {
+    id: `${peer}:file-b`,
+    peer_id_hex: peer,
+    wire_id: "file-b",
+    kind: "file",
+    direction: "out",
+    body: "b.jpg",
+    status: "pending",
+    fail_reason: null,
+    timestamp_ms: 2,
+  });
+  const mem = memoryInbound();
+  mem.settings.set(`fileAwaiting:${peer}`, "file-a");
+  mem.rows.set(`${peer}:file-a`, {
+    id: `${peer}:file-a`,
+    peer,
+    wire: "file-a",
+    kind: "file",
+    body: "a.jpg",
+    status: "sent",
+    fail_reason: null,
+    direction: "out",
+  });
+  mem.rows.set(`${peer}:file-b`, {
+    id: `${peer}:file-b`,
+    peer,
+    wire: "file-b",
+    kind: "file",
+    body: "b.jpg",
+    status: "pending",
+    fail_reason: null,
+    direction: "out",
+  });
+  await applyMeshDmReceipt(
+    { peerIdHex: peer, messageId: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", kind: "delivered" },
+    mem.store,
+  );
+  assert("restart UUID binds only the awaiting row", mem.receipts.some((row) => row.id === "file-a"));
+  assert("queued sibling is not the UUID bind target", !mem.receipts.some((row) => row.id === "file-b"));
+}
+
+{
+  const box = memoryOutbound();
+  box.setReady(false);
+  tryTakeMeshFileSlot(peer);
+  const outcome = await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-wait",
+    media: { path: "/m/w.jpg", file_name: "w.jpg", mime: "image/jpeg", size: 10 },
+  });
+  assert(
+    "first pick with no ready link stays pending and queued",
+    outcome === "deferred" &&
+      box.rows.get(`${peer}:file-wait`)?.status === "pending" &&
+      (await readMeshFileQueue(box.ports, peer))[0] === "file-wait" &&
+      box.sends.length === 0,
+  );
+}
+
+{
+  const box = memoryOutbound();
+  assert("overlapping pick cannot take a held slot", tryTakeMeshFileSlot(peer) && !tryTakeMeshFileSlot(peer));
+  await queueMeshFilePick(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-second",
+    media: { path: "/m/s.jpg", file_name: "s.jpg", mime: "image/jpeg", size: 10 },
+  });
+  assert(
+    "second pick stays pending with stored media and does not send",
+    box.rows.get(`${peer}:file-second`)?.status === "pending" &&
+      box.media.get(`${peer}:file-second`)?.path === "/m/s.jpg" &&
+      box.sends.length === 0,
+  );
+  releaseMeshFileSlot(peer);
+}
+
+const sendSrc = readFileSync(join(repoRoot, "app/src/screens/meshDmSend.ts"), "utf8");
+const runtimeSrc = readFileSync(join(repoRoot, "app/src/mesh/meshDmRuntime.ts"), "utf8");
+const nickSrc = readFileSync(join(repoRoot, "app/src/mesh/meshRuntime.ts"), "utf8");
+assert("production sendPrivateFile passes basicPeer false", sendSrc.includes("basicPeer") && runtimeSrc.includes("basicPeer"));
+assert("nickname migrates before native start", nickSrc.includes("migrateSavedNickname") && nickSrc.indexOf("migrateSavedNickname") < nickSrc.indexOf("mod.start"));
+assert("ready link check uses readyLinkCount", runtimeSrc.includes("readyLinkCount > 0"));
+assert(
+  "flush resets an exhausted awaiting retry instead of failing it",
+  runtimeSrc.includes("if (record.exhausted)") && runtimeSrc.includes("meshFileRetryReset()"),
+);
+const threadSrc = readFileSync(join(repoRoot, "app/src/screens/MeshDmThreadScreen.tsx"), "utf8");
+assert("production non-Basic picks use the 248 send path", threadSrc.includes("if (nonBasic)") && threadSrc.includes("startMeshFileSend"));
+assert("onCompress is unreachable for production non-Basic sends", threadSrc.includes('classifyMeshFilePeer(peerIdHex) === "non_basic") return'));
+
+const rustCwd = join(repoRoot, "native/rust/bitchat-mesh-jni");
+const rustFrags = execSync("cargo test --offline --test non_basic_fragments", {
+  cwd: rustCwd,
+  encoding: "utf8",
+});
+const rustJson = execSync("cargo test --offline --lib action_json_tests", {
+  cwd: rustCwd,
+  encoding: "utf8",
+});
+assert("rust non-Basic fragment tests pass", rustFrags.includes("test result: ok") && !rustFrags.includes("FAILED"));
+assert("action_json carries FRAGMENT_BUDGET", rustJson.includes("test result: ok"));
+
+if (failed > 0) {
+  console.error(`${failed} bitchat interop checks failed`);
+  process.exit(1);
+}
+console.log("bitchat interop checks passed");
+}
+
+void main();

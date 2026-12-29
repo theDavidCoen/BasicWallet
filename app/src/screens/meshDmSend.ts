@@ -133,6 +133,7 @@ export async function sendMeshDmFile(opts: {
   notifyMeshDm();
   markMeshFileSendStarted(peer, messageId);
   try {
+    const basicPeer = false;
     const result = await mod.sendPrivateFile(
       peer,
       messageId,
@@ -140,13 +141,23 @@ export async function sendMeshDmFile(opts: {
       fileName,
       mime,
       opts.plaintextConsent,
+      basicPeer,
     );
     if (result.transferId) noteMeshFileTransfer(result.transferId, peer, messageId);
     return { ok: true, transferId: result.transferId, messageId };
   } catch (e) {
+    const code = meshFileFailCode(e);
+    const raw =
+      e && typeof e === "object" && "code" in e ? String((e as { code?: unknown }).code ?? "") : "";
+    if (raw === "FRAGMENT_BUDGET" || raw === "FILE_CAP") {
+      await updateMeshDmMessage(`${peer}:${messageId}`, { status: "failed", fail_reason: raw });
+      logMeshFileFail(raw === "FILE_CAP" ? "cap" : "fragment_budget");
+      notifyMeshDm();
+      return { ok: false, message: raw };
+    }
     const exhausted = noteMeshFileSendFailed(peer, messageId);
     await updateMeshDmMessage(`${peer}:${messageId}`, { status: exhausted ? "failed" : "pending" });
-    logMeshFileFail(meshFileFailCode(e));
+    logMeshFileFail(code);
     notifyMeshDm();
     return { ok: false, message: e instanceof Error ? e.message : "File send failed." };
   }

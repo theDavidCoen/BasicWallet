@@ -1,10 +1,15 @@
 /** Human-readable mesh DM previews. Pay-in-Chat JSON never leaks into the inbox. */
 
+import { meshFavoriteDisplayToken } from "./meshFavoriteControl";
+
 export type MeshDmPreviewLabels = {
   payRequest: string;
   payDecline: string;
   payment: string;
   file: string;
+  favoriteAdded?: string;
+  favoriteRemoved?: string;
+  favoriteName?: string;
 };
 
 const DEFAULT_LABELS: MeshDmPreviewLabels = {
@@ -32,6 +37,13 @@ export function meshDmPreviewText(
   kind?: string | null,
 ): string {
   const raw = body ?? "";
+  const favorite = meshFavoriteDisplayToken(raw, kind);
+  if (favorite === "favorite:1") {
+    return (labels.favoriteAdded ?? "%{name} added you to favorites").replace("%{name}", labels.favoriteName ?? "");
+  }
+  if (favorite === "favorite:0") {
+    return (labels.favoriteRemoved ?? "%{name} removed you from favorites").replace("%{name}", labels.favoriteName ?? "");
+  }
   if (kind === "file") return raw.trim() || labels.file;
   const type = envelopeType(raw);
   if (type === "pay_request") return labels.payRequest;

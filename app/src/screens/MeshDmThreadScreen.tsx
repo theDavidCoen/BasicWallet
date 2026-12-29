@@ -64,6 +64,8 @@ import {
   type MeshDmDisplay,
 } from "../mesh/meshDmStore";
 import {
+  meshDmFilePorts,
+  takeMeshImageCompressedNotice,
   meshDmLastSaveError,
   meshDmSessionUp,
   retryFailedMeshDmFile,
@@ -95,6 +97,17 @@ import { Alert } from "../ui/basicAlert";
 import { useWallet } from "../wallet/WalletProvider";
 import { subscribeMeshPlaintextConsent, takeMeshPlaintextConsent } from "./meshDmConsent";
 import { newMeshMessageId, sendMeshDmFile, sendMeshDmText } from "./meshDmSend";
+import {
+  meshFileGraceBlocks,
+  queueMeshFilePick,
+  releaseMeshFileSlot,
+  startMeshFileSend,
+  startQueuedHead,
+  tryTakeMeshFileSlot,
+} from "../mesh/meshFileOutbound";
+import { meshFileFailReasonTerminal } from "../mesh/meshFileReceiptBind";
+import { meshFavoriteDisplayToken } from "../mesh/meshFavoriteControl";
+import { classifyMeshFilePeer } from "../mesh/meshFilePeerClass";
 import { evaluateMeshBasicProof, evaluateMeshPayGate } from "./meshPayEligibility";
 import { meshOverCapTempMayDelete, meshPayDestinationFromJson, meshPayUsesLightningRail } from "./meshPayChecks";
 import { settleMeshArkadePay, settleMeshLightningPay } from "./meshPaySettle";
@@ -380,6 +393,9 @@ export function MeshDmThreadScreen() {
   }
 
   async function sendPicked(uri: string, name: string, mime: string) {
+    const ports = meshDmFilePorts();
+    const tookSlot = tryTakeMeshFileSlot(peerIdHex);
+    let queued = false;
     try {
       await discardOverCapTemp("new_pick");
       const size = await pickerFileSize(uri);
@@ -390,7 +406,37 @@ export function MeshDmThreadScreen() {
       }
       const messageId = newMeshMessageId();
       const sendMime = resolveMeshSendMime(mime, name);
+      if (!meshSendMimeAllowed(sendMime)) {
+        logMeshFileFail("mime");
+        Alert.alert(t("chat.meshSendFailed"));
+        return;
+      }
       const copied = await copyPickerIntoMeshMedia(uri, peerIdHex, messageId, name);
+      const media = {
+        path: copied.path,
+        file_name: copied.fileName,
+        mime: sendMime,
+        size: copied.size,
+      };
+      const busy = !tookSlot || (await meshFileGraceBlocks(ports, peerIdHex));
+      if (busy) {
+        if (tookSlot) releaseMeshFileSlot(peerIdHex);
+        await queueMeshFilePick(ports, { peerIdHex, wireId: messageId, media });
+        queued = true;
+        return;
+      }
+      const nonBasic = classifyMeshFilePeer(peerIdHex) === "non_basic";
+      if (nonBasic) {
+        const outcome = await startMeshFileSend(ports, { peerIdHex, wireId: messageId, media });
+        if (takeMeshImageCompressedNotice()) Alert.alert(t("chat.meshImageCompressedNotice"));
+        if (outcome === "failed") {
+          const row = (await listMeshDmMessages(peerIdHex)).find((item) => item.wire_id === messageId);
+          if (row?.fail_reason === "FILE_CAP") Alert.alert(t("chat.meshDmFileCap"));
+          else if (row?.fail_reason === "MISSING_MEDIA") Alert.alert(t("chat.meshFileMissingMedia"));
+          else Alert.alert(t("chat.meshFileFragmentBudget"));
+        }
+        return;
+      }
       const cap = await activeWireCap();
       if (copied.size > cap) {
         if (sanitizeChatMime(sendMime).startsWith("image/")) {
@@ -418,12 +464,6 @@ export function MeshDmThreadScreen() {
         Alert.alert(t("chat.meshDmFileCap"));
         return;
       }
-      if (!meshSendMimeAllowed(sendMime)) {
-        await deleteMeshMediaFile(copied.path);
-        logMeshFileFail("mime");
-        Alert.alert(t("chat.meshSendFailed"));
-        return;
-      }
       const consent = await hasPlain22Consent(peerIdHex);
       const sent = await sendMeshDmFile({
         peerIdHex,
@@ -444,6 +484,15 @@ export function MeshDmThreadScreen() {
       logMeshFileFail(meshFileFailCode(error));
       Alert.alert(t("chat.meshSendFailed"));
     } finally {
+      if (tookSlot && !queued) {
+        const awaiting = await ports.readSetting(`fileAwaiting:${peerIdHex.trim().toLowerCase()}`);
+        if (!awaiting) {
+          releaseMeshFileSlot(peerIdHex);
+          if (!(await meshFileGraceBlocks(ports, peerIdHex))) {
+            await startQueuedHead(ports, peerIdHex);
+          }
+        }
+      }
       await reload();
     }
   }
@@ -518,8 +567,11 @@ export function MeshDmThreadScreen() {
       style: "destructive",
       onPress: () => {
         void (async () => {
+          const { deleteMeshFileThreadState, meshFileThreadSentUnbound } = await import("../mesh/meshFileOutbound");
+          const sentUnbound = await meshFileThreadSentUnbound(meshDmFilePorts(), peerIdHex);
           const paths = await deleteMeshDmThread(peerIdHex);
           for (const path of paths) await deleteMeshMediaFile(path);
+          await deleteMeshFileThreadState(meshDmFilePorts(), peerIdHex, sentUnbound);
           navigation.goBack();
         })();
       },
@@ -533,6 +585,8 @@ export function MeshDmThreadScreen() {
       Alert.alert(t("chat.meshDmLocked"));
       return;
     }
+    if (classifyMeshFilePeer(peerIdHex) === "non_basic") return;
+    if (!tryTakeMeshFileSlot(peerIdHex)) return;
     const cap = await activeWireCap();
     compressReadingRef.current = path;
     try {
@@ -565,12 +619,14 @@ export function MeshDmThreadScreen() {
         size: copied.size,
         plaintextConsent: consent,
       });
+      releaseMeshFileSlot(peerIdHex);
       compressReadingRef.current = null;
       await discardOverCapTemp("compress_success");
       await reload();
     } catch {
       Alert.alert(t("chat.meshDmNotImage"));
     } finally {
+      releaseMeshFileSlot(peerIdHex);
       if (compressReadingRef.current === path) compressReadingRef.current = null;
       const pending = pendingOverCapDeleteRef.current;
       if (pending === path) {
@@ -725,6 +781,13 @@ export function MeshDmThreadScreen() {
           void (async () => {
             const paths = await deleteMeshDmMessage(peerIdHex, item.wire_id);
             for (const path of paths) await deleteMeshMediaFile(path);
+            const { deleteMeshFileMessageState } = await import("../mesh/meshFileOutbound");
+            await deleteMeshFileMessageState(
+              meshDmFilePorts(),
+              peerIdHex,
+              item.wire_id,
+              item.direction === "out" && item.kind === "file" && !item.delivered && item.status !== "pending",
+            );
             await reload();
           })();
         },
@@ -735,6 +798,17 @@ export function MeshDmThreadScreen() {
   function renderBody(item: MeshDmDisplay) {
     const outgoing = item.direction === "out";
     const timeLabel = formatTime(item.timestamp_ms);
+    const favoriteToken = meshFavoriteDisplayToken(item.displayBody ?? item.body, item.kind);
+    if (favoriteToken) {
+      const name = peer?.nickname?.trim() || peerIdHex;
+      return (
+        <Text style={styles.receipt}>
+          {favoriteToken === "favorite:1"
+            ? t("chat.meshFavoriteAdded", { name })
+            : t("chat.meshFavoriteRemoved", { name })}
+        </Text>
+      );
+    }
     if (item.kind === "file") {
       return (
         <View style={[styles.bubbleWrap, outgoing ? styles.outWrap : styles.inWrap]}>
@@ -749,7 +823,17 @@ export function MeshDmThreadScreen() {
           />
           {outgoing ? (
             <Text style={styles.receipt}>
-              {item.status === "failed" ? t("chat.meshFileRetry") : receiptLabel(item)}
+              {item.status === "failed"
+                ? item.fail_reason === "FRAGMENT_BUDGET"
+                  ? t("chat.meshFileFragmentBudget")
+                  : item.fail_reason === "FILE_CAP"
+                    ? t("chat.meshDmFileCap")
+                    : item.fail_reason === "MISSING_MEDIA"
+                      ? t("chat.meshFileMissingMedia")
+                      : t("chat.meshFileRetry")
+                : item.status === "pending" && !item.delivered
+                  ? t("chat.meshFileQueued")
+                  : receiptLabel(item)}
             </Text>
           ) : null}
         </View>
@@ -1115,6 +1199,7 @@ function FileRow({
       onLongPress={onLongPress}
       onPress={() => {
         if (item.direction === "out" && item.status === "failed") {
+          if (meshFileFailReasonTerminal(item.fail_reason)) return;
           void retryFailedMeshDmFile(peerIdHex, item.wire_id);
           return;
         }

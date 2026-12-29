@@ -5,6 +5,8 @@ const SHORT_CODE = /^[A-Za-z0-9_]+$/;
 const CODE_ALIAS: Record<string, string> = {
   PATH_JAIL: "jail",
   FILE_CAP: "cap",
+  FRAGMENT_BUDGET: "fragment_budget",
+  MISSING_MEDIA: "missing_media",
   MIME: "mime",
   INTERNAL: "native",
   NO_PIN: "no_pin",

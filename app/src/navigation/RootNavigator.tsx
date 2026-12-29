@@ -129,6 +129,11 @@ export function RootNavigator() {
       navigationRef.navigate("MeshDmThread", { peerIdHex });
     });
     void consumePendingMeshDmOpen();
+    void import("../mesh/meshNative").then(({ meshNativeModule }) => {
+      void meshNativeModule()?.consumeMeshPublicChat?.().then((open) => {
+        if (open) navigationRef.navigate("MeshBluetoothChat");
+      });
+    });
     return () => setMeshDmOpenHandler(null);
   }, [ready, navMounted, navigationRef]);
 

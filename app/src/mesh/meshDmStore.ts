@@ -28,6 +28,7 @@ export type MeshDmMessage = {
   pay_to_json: string | null;
   rail: string | null;
   split_part_count?: number;
+  fail_reason?: string | null;
 };
 
 export type MeshDmDisplay = MeshDmMessage & {
@@ -102,8 +103,8 @@ export async function insertMeshDmMessage(row: MeshDmMessage): Promise<boolean> 
   db.runSync(
     `INSERT INTO mesh_dm_message
       (id, peer_id_hex, wire_id, base_id, part_index, kind, direction, body, status, timestamp_ms,
-       request_id, payment_id, amount_sats, asset, pay_to_json, rail, split_part_count)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       request_id, payment_id, amount_sats, asset, pay_to_json, rail, split_part_count, fail_reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       row.id,
       row.peer_id_hex,
@@ -122,6 +123,7 @@ export async function insertMeshDmMessage(row: MeshDmMessage): Promise<boolean> 
       row.pay_to_json,
       row.rail,
       row.split_part_count && row.split_part_count > 0 ? row.split_part_count : 1,
+      row.fail_reason ?? null,
     ],
   );
   await enforceMeshDmCap();
@@ -143,6 +145,7 @@ export async function updateMeshDmMessage(
       | "pay_to_json"
       | "rail"
       | "split_part_count"
+      | "fail_reason"
     >
   >,
 ): Promise<void> {
@@ -151,7 +154,7 @@ export async function updateMeshDmMessage(
   if (!row) return;
   db.runSync(
     `UPDATE mesh_dm_message SET kind = ?, body = ?, status = ?, request_id = ?, payment_id = ?,
-      amount_sats = ?, asset = ?, pay_to_json = ?, rail = ?, split_part_count = ? WHERE id = ?`,
+      amount_sats = ?, asset = ?, pay_to_json = ?, rail = ?, split_part_count = ?, fail_reason = ? WHERE id = ?`,
     [
       patch.kind ?? row.kind,
       patch.body === undefined ? row.body : patch.body,
@@ -167,8 +170,22 @@ export async function updateMeshDmMessage(
         : row.split_part_count && row.split_part_count > 0
           ? row.split_part_count
           : 1,
+      patch.fail_reason === undefined ? row.fail_reason ?? null : patch.fail_reason,
       id,
     ],
+  );
+}
+
+export async function writeMeshPeerFavoritedUs(
+  peerIdHex: string,
+  favorited: boolean,
+  npubHex: string | null,
+): Promise<void> {
+  const db = await openMeshDatabase();
+  db.runSync(
+    `INSERT OR REPLACE INTO mesh_peer_favorited_us (peer_id_hex, favorited, npub_hex, updated_ms)
+     VALUES (?, ?, ?, ?)`,
+    [peerIdHex.trim().toLowerCase(), favorited ? 1 : 0, npubHex, Date.now()],
   );
 }
 
@@ -225,6 +242,15 @@ export async function listMeshDmReceipts(peerIdHex: string): Promise<
     "SELECT peer_id_hex, message_id, kind, at_ms FROM mesh_dm_receipt WHERE peer_id_hex = ?",
     [peerIdHex.trim().toLowerCase()],
   );
+}
+
+export async function hasMeshDmDelivered(peerIdHex: string, messageId: string): Promise<boolean> {
+  const db = await openMeshDatabase();
+  const row = db.getFirstSync<{ message_id: string }>(
+    "SELECT message_id FROM mesh_dm_receipt WHERE peer_id_hex = ? AND message_id = ? AND kind = 'delivered' LIMIT 1",
+    [peerIdHex.trim().toLowerCase(), messageId],
+  );
+  return !!row;
 }
 
 export async function insertMeshDmReceipt(
@@ -509,7 +535,11 @@ async function enforceMeshDmCap(): Promise<void> {
       "SELECT peer_id_hex FROM mesh_dm_message ORDER BY timestamp_ms ASC LIMIT 1",
     );
     if (!oldest) break;
+    const { meshDmFilePorts } = await import("./meshDmRuntime");
+    const { deleteMeshFileThreadState, meshFileThreadSentUnbound } = await import("./meshFileOutbound");
+    const sentUnbound = await meshFileThreadSentUnbound(meshDmFilePorts(), oldest.peer_id_hex);
     const paths = await deleteMeshDmThread(oldest.peer_id_hex);
+    await deleteMeshFileThreadState(meshDmFilePorts(), oldest.peer_id_hex, sentUnbound);
     for (const path of paths) {
       try {
         await deleteMeshMediaFile(path);

@@ -38,6 +38,24 @@ import {
   meshFileRetryReset,
   type MeshFileRetryRecord,
 } from "./meshFileRetry";
+import { applyInboundMeshDm, applyMeshDmReceipt, type MeshInboundStore } from "./meshDmInbound";
+import { meshFileFailReasonTerminal } from "./meshFileReceiptBind";
+import {
+  meshFileSlotHeld,
+  onMeshFileBoundDelivery,
+  onMeshFileTerminalUnbound,
+  rebuildMeshFilePeer,
+  retryFailedMeshFileQueued,
+  startQueuedHead,
+  tryTakeMeshFileSlot,
+} from "./meshFileOutbound";
+import { meshFileOutboundPorts } from "./meshFileOutboundRuntime";
+import {
+  hasMeshDmDelivered,
+  writeMeshPeerFavoritedUs,
+} from "./meshDmStore";
+import { readMeshSetting } from "./meshStore";
+import { getMeshRuntimeSnapshot } from "./meshRuntime";
 
 type DmListener = () => void;
 
@@ -47,6 +65,13 @@ const dmRetry = new Map<string, { attempts: number; nextAt: number }>();
 const fileTransfers = new Map<string, { peerIdHex: string; messageId: string }>();
 const fileRetry = new Map<string, MeshFileRetryRecord>();
 let fileRetryBusy = false;
+let compressedNoticePending = false;
+
+export function takeMeshImageCompressedNotice(): boolean {
+  const pending = compressedNoticePending;
+  compressedNoticePending = false;
+  return pending;
+}
 let flushTail: Promise<void> = Promise.resolve();
 export const MESH_DM_RETRY_MAX = 6;
 
@@ -111,16 +136,41 @@ function acceptMeshFileTransferFailure(transferId: string): {
   return { ...known, exhausted: result.record.exhausted };
 }
 
+export function meshDmFilePorts() {
+  return outboundPorts();
+}
+
+function outboundPorts() {
+  return meshFileOutboundPorts({
+    retryRecord: fileRetryRecord,
+    setRetryRecord: (rowId, record) => {
+      fileRetry.set(rowId, record);
+    },
+    clearRetry: (rowId) => {
+      fileRetry.delete(rowId);
+    },
+    markSendStarted: markMeshFileSendStarted,
+    noteTransfer: noteMeshFileTransfer,
+    notifyUi: notify,
+    peerReady: (peer) => sessionUp.get(peer) !== false,
+    readyLink: () => getMeshRuntimeSnapshot().readyLinkCount > 0,
+    onTerminalNotice: (reason) => {
+      logMeshFileFail(reason === "FILE_CAP" ? "cap" : reason === "FRAGMENT_BUDGET" ? "fragment_budget" : "missing_media");
+    },
+    onCompressedNotice: () => {
+      compressedNoticePending = true;
+    },
+  });
+}
+
 export async function retryFailedMeshDmFile(peerIdHex: string, messageId: string): Promise<void> {
   const peer = peerIdHex.trim().toLowerCase();
   if (!meshPeerIdOk(peer) || !meshMessageIdOk(messageId)) return;
-  const rowId = `${peer}:${messageId}`;
-  fileRetry.set(rowId, meshFileRetryReset());
-  applyMeshFileProgress(peer, messageId, { type: "start", now: Date.now() });
-  await updateMeshDmMessage(rowId, { status: "pending" });
+  const rows = await listMeshDmMessages(peer);
+  const row = rows.find((item) => item.wire_id === messageId);
+  if (meshFileFailReasonTerminal(row?.fail_reason)) return;
+  await retryFailedMeshFileQueued(outboundPorts(), peer, messageId);
   notify();
-  const live = sessionUp.get(peer) === false ? [] : [peer];
-  if (live.length > 0) void flushPendingMeshDm(live);
 }
 let started = false;
 let focusedPeerId: string | null = null;
@@ -236,57 +286,60 @@ async function discardInboundCache(path: string | undefined): Promise<void> {
   }
 }
 
+function inboundStore(): MeshInboundStore {
+  return {
+    peerBlocked,
+    hasMessage: hasMeshDmMessage,
+    insertMessage: async (row) =>
+      insertMeshDmMessage({
+        ...row,
+        request_id: null,
+        payment_id: null,
+        amount_sats: null,
+        asset: null,
+        pay_to_json: null,
+        rail: null,
+      }),
+    classifyText: async (peerIdHex, messageId, text) => {
+      const { classifyInboundMeshDmText } = await import("../screens/meshDmIngest");
+      await classifyInboundMeshDmText(peerIdHex, messageId, text);
+    },
+    bumpUnread: bumpMeshDmUnread,
+    clearUnread: clearMeshDmUnread,
+    sendDelivered: sendDeliveredIfAllowed,
+    sendReadIfFocused: sendMeshReadIfAllowed,
+    notifyUser: maybeNotify,
+    writeFavoritedUs: writeMeshPeerFavoritedUs,
+    focusedUnlocked: (peerIdHex) => focusedPeerId === peerIdHex && meshLockLatch.isUnlocked(),
+    notifyUi: notify,
+    setSaveError: (value) => {
+      lastSaveError = value;
+    },
+    listOutboundWireIds: async (peerIdHex) => {
+      const rows = await listMeshDmMessages(peerIdHex);
+      return rows.filter((row) => row.direction === "out").map((row) => row.wire_id);
+    },
+    readAwaitingWireId: async (peerIdHex) => readMeshSetting(`fileAwaiting:${peerIdHex}`),
+    insertReceipt: insertMeshDmReceipt,
+    onBoundDelivery: async (peerIdHex, wireId) => {
+      dmRetry.delete(`${peerIdHex}:${wireId}`);
+      fileRetry.delete(`${peerIdHex}:${wireId}`);
+      applyMeshFileProgress(peerIdHex, wireId, { type: "done" });
+      if (await hasMeshDmDelivered(peerIdHex, wireId)) {
+        await onMeshFileBoundDelivery(outboundPorts(), peerIdHex, wireId);
+      }
+    },
+    now: () => Date.now(),
+  };
+}
+
 async function handleInboundDm(ev: {
   peerIdHex?: string;
   messageId?: string;
   text?: string;
   timestampMs?: number;
 }): Promise<void> {
-  const peerIdHex = (ev.peerIdHex ?? "").trim().toLowerCase();
-  const messageId = ev.messageId ?? "";
-  if (!meshPeerIdOk(peerIdHex) || !meshMessageIdOk(messageId) || typeof ev.text !== "string") return;
-  if (await peerBlocked(peerIdHex)) return;
-  try {
-    const inserted = await insertMeshDmMessage({
-      id: `${peerIdHex}:${messageId}`,
-      peer_id_hex: peerIdHex,
-      wire_id: messageId,
-      base_id: meshDmBaseId(messageId),
-      part_index: meshDmPartIndex(messageId),
-      kind: "text",
-      direction: "in",
-      body: ev.text,
-      status: "received",
-      timestamp_ms: ev.timestampMs ?? Date.now(),
-      request_id: null,
-      payment_id: null,
-      amount_sats: null,
-      asset: null,
-      pay_to_json: null,
-      rail: null,
-    });
-    if (!inserted) {
-      await sendDeliveredIfAllowed(peerIdHex, messageId);
-      if (focusedPeerId === peerIdHex && meshLockLatch.isUnlocked()) {
-        await sendMeshReadIfAllowed(peerIdHex, messageId);
-      }
-      return;
-    }
-    const { classifyInboundMeshDmText } = await import("../screens/meshDmIngest");
-    await classifyInboundMeshDmText(peerIdHex, messageId, ev.text);
-    await bumpMeshDmUnread(peerIdHex);
-    await sendDeliveredIfAllowed(peerIdHex, messageId);
-    if (focusedPeerId === peerIdHex && meshLockLatch.isUnlocked()) {
-      await sendMeshReadIfAllowed(peerIdHex, messageId);
-      await clearMeshDmUnread(peerIdHex);
-    } else {
-      await maybeNotify(peerIdHex);
-    }
-    lastSaveError = null;
-  } catch {
-    lastSaveError = "save";
-  }
-  notify();
+  await applyInboundMeshDm(ev, inboundStore());
 }
 
 async function handleInboundFile(ev: {
@@ -482,18 +535,33 @@ async function flushPendingMeshDmNow(livePeerIds: readonly string[]): Promise<vo
       }
       if (expired.log) logMeshFileFail("transfer");
       await updateMeshDmMessage(rowId, { status: expired.record.exhausted ? "failed" : "pending" });
-      if (expired.record.exhausted) logMeshFileFail("retry_exhausted");
+      if (expired.record.exhausted) {
+        logMeshFileFail("retry_exhausted");
+        const splitAt = rowId.indexOf(":");
+        if (splitAt > 0) {
+          await onMeshFileTerminalUnbound(outboundPorts(), rowId.slice(0, splitAt), rowId.slice(splitAt + 1));
+        }
+      }
     }
   }
   if (mod?.sendPrivateFile && !fileRetryBusy && !anyFileTransferInFlight()) {
+    const filePeers = new Set(
+      pending.filter((row) => row.kind === "file").map((row) => row.peer_id_hex),
+    );
+    for (const peer of filePeers) {
+      await rebuildMeshFilePeer(outboundPorts(), peer);
+    }
     for (const row of pending) {
       if (row.kind !== "file") continue;
       if (row.status !== "pending" && row.status !== "sending" && row.status !== "sent") continue;
+      if (meshFileFailReasonTerminal(row.fail_reason)) continue;
       if (!peerReadyForFileRetry(row.peer_id_hex, live)) continue;
-      const record = fileRetryRecord(row.id);
+      const awaiting = await readMeshSetting(`fileAwaiting:${row.peer_id_hex}`);
+      if (awaiting !== row.wire_id) continue;
+      let record = fileRetryRecord(row.id);
       if (record.exhausted) {
-        await updateMeshDmMessage(row.id, { status: "failed" });
-        continue;
+        record = meshFileRetryReset();
+        fileRetry.set(row.id, record);
       }
       if (record.attempts === 0 && row.status !== "pending" && record.nextAt === 0) {
         fileRetry.set(row.id, {
@@ -507,14 +575,18 @@ async function flushPendingMeshDmNow(livePeerIds: readonly string[]): Promise<vo
       const media = await readMeshMedia(row.peer_id_hex, row.wire_id);
       if (!media) {
         logMeshFileFail("missing_media");
+        await updateMeshDmMessage(row.id, { status: "failed", fail_reason: "MISSING_MEDIA" });
+        await onMeshFileTerminalUnbound(outboundPorts(), row.peer_id_hex, row.wire_id);
         continue;
       }
+      if (!meshFileSlotHeld(row.peer_id_hex) && !tryTakeMeshFileSlot(row.peer_id_hex)) continue;
       fileRetryBusy = true;
       fileRetry.set(row.id, meshFileRetryBegin(record, now));
       applyMeshFileProgress(row.peer_id_hex, row.wire_id, { type: "start", now });
       try {
         await updateMeshDmMessage(row.id, { status: "sending" });
         const consent = await hasPlain22Consent(row.peer_id_hex);
+        const basicPeer = false;
         const result = await mod.sendPrivateFile(
           row.peer_id_hex,
           row.wire_id,
@@ -522,16 +594,33 @@ async function flushPendingMeshDmNow(livePeerIds: readonly string[]): Promise<vo
           media.file_name,
           media.mime,
           consent,
+          basicPeer,
         );
         if (result.transferId) noteMeshFileTransfer(result.transferId, row.peer_id_hex, row.wire_id);
-      } catch {
-        const exhausted = noteMeshFileSendFailed(row.peer_id_hex, row.wire_id);
-        await updateMeshDmMessage(row.id, { status: exhausted ? "failed" : "pending" });
-        logMeshFileFail(exhausted ? "retry_exhausted" : "retry");
+      } catch (error) {
+        const code =
+          error && typeof error === "object" && "code" in error
+            ? String((error as { code?: unknown }).code ?? "")
+            : "";
+        if (code === "FRAGMENT_BUDGET" || code === "FILE_CAP") {
+          fileRetry.set(row.id, { ...meshFileRetryReset(), attempts: 6, exhausted: true, inFlight: false });
+          await updateMeshDmMessage(row.id, { status: "failed", fail_reason: code });
+          logMeshFileFail(code === "FILE_CAP" ? "cap" : "fragment_budget");
+          await onMeshFileTerminalUnbound(outboundPorts(), row.peer_id_hex, row.wire_id);
+        } else {
+          const exhausted = noteMeshFileSendFailed(row.peer_id_hex, row.wire_id);
+          await updateMeshDmMessage(row.id, { status: exhausted ? "failed" : "pending" });
+          logMeshFileFail(exhausted ? "retry_exhausted" : "retry");
+          if (exhausted) await onMeshFileTerminalUnbound(outboundPorts(), row.peer_id_hex, row.wire_id);
+        }
       } finally {
         fileRetryBusy = false;
       }
       break;
+    }
+    for (const peer of filePeers) {
+      const awaiting = await readMeshSetting(`fileAwaiting:${peer}`);
+      if (!awaiting) await startQueuedHead(outboundPorts(), peer);
     }
   }
   notify();
@@ -545,6 +634,7 @@ export async function markMeshDmPendingOnPause(): Promise<void> {
 export function startMeshDmRuntime(): void {
   if (started) return;
   started = true;
+  void markOutboundMeshDmPending().catch(() => undefined);
   const emitter = meshEventEmitter();
   if (!emitter) return;
   emitter.addListener("BasicBitchatMesh_onMeshDmOpen", () => {
@@ -601,14 +691,7 @@ export function startMeshDmRuntime(): void {
     const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
     const messageId = ev.messageId ?? "";
     if (!meshPeerIdOk(peer) || !meshMessageIdOk(messageId) || !ev.kind) return;
-    void insertMeshDmReceipt(peer, messageId, ev.kind, Date.now()).then(() => {
-      if (ev.kind === "delivered" || ev.kind === "read") {
-        dmRetry.delete(`${peer}:${messageId}`);
-        fileRetry.delete(`${peer}:${messageId}`);
-        applyMeshFileProgress(peer, messageId, { type: "done" });
-      }
-      notify();
-    });
+    void applyMeshDmReceipt({ peerIdHex: peer, messageId, kind: ev.kind }, inboundStore());
   });
   emitter.addListener("BasicBitchatMesh_onSession", (ev: { peerIdHex?: string; up?: boolean; type?: string }) => {
     const peer = (ev.peerIdHex ?? "").trim().toLowerCase();
@@ -661,16 +744,34 @@ export function startMeshDmRuntime(): void {
     peerIdHex?: string;
     status?: string;
     messageId?: string;
+    reason?: string;
   }) => {
     if (ev.status === "failed") {
       const transferId = ev.transferId?.trim() ?? "";
+      const known = transferId ? fileTransfers.get(transferId) : undefined;
+      const reason = ev.reason ?? "";
+      if (known && (reason === "FRAGMENT_BUDGET" || reason === "FILE_CAP")) {
+        const rowId = `${known.peerIdHex}:${known.messageId}`;
+        fileRetry.set(rowId, { ...meshFileRetryReset(), attempts: 6, exhausted: true, inFlight: false });
+        logMeshFileFail(reason === "FILE_CAP" ? "cap" : "fragment_budget");
+        void updateMeshDmMessage(rowId, { status: "failed", fail_reason: reason })
+          .catch(() => undefined)
+          .then(() => onMeshFileTerminalUnbound(outboundPorts(), known.peerIdHex, known.messageId))
+          .then(() => notify());
+        return;
+      }
       const failed = transferId ? acceptMeshFileTransferFailure(transferId) : null;
       if (!failed) return;
       void updateMeshDmMessage(`${failed.peerIdHex}:${failed.messageId}`, {
         status: failed.exhausted ? "failed" : "pending",
       })
         .catch(() => undefined)
-        .then(() => notify());
+        .then(async () => {
+          if (failed.exhausted) {
+            await onMeshFileTerminalUnbound(outboundPorts(), failed.peerIdHex, failed.messageId);
+          }
+          notify();
+        });
       return;
     }
     void (async () => {
