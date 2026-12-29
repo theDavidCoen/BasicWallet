@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { isPickerLatchFreezeException } from "./pickerLatchFreeze";
+import { isCredentialedRedirectFreezeException } from "./credentialedRedirectFreeze";
 import {
   classifyOutboxPayload,
   filterBlockedThreadMessages,
@@ -1514,6 +1515,7 @@ function main(): void {
     if (!frozen) return false;
     if (isBasicAlertImportOnlyChange(repoRoot, f, base)) return false;
     if (isPickerLatchFreezeException(repoRoot, f, base)) return false;
+    if (isCredentialedRedirectFreezeException(repoRoot, f)) return false;
     return true;
   });
   assert("forbidden paths other than allowed exceptions are unchanged", forbiddenHit.length === 0, forbiddenHit.join(", "));

@@ -14,6 +14,7 @@ import {
 } from "./config";
 import { readPushNotificationPrefs } from "./prefs";
 import { getAndroidFcmToken, lastKnownFcmToken } from "./token";
+import { credentialedFetch } from "../net/credentialedFetch";
 
 export type RegisterResult =
   | { ok: true }
@@ -40,7 +41,7 @@ async function api(
     };
   }
   try {
-    const res = await fetch(`${NOTIFIER_BASE_URL}/v1/register`, {
+    const res = await credentialedFetch(`${NOTIFIER_BASE_URL}/v1/register`, {
       method,
       headers: {
         "Content-Type": "application/json",

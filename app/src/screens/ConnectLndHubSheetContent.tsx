@@ -164,11 +164,7 @@ export function ConnectLndHubSheetContent({ open, onConnected }: Props) {
         rejectHint="Not an LNDHub URL"
         parse={(raw) => {
           if (!looksLikeLndHubUri(raw)) return null;
-          try {
-            return parseLndHubUri(raw) ? raw.trim() : null;
-          } catch {
-            return null;
-          }
+          return raw.trim();
         }}
         onScan={(value) => {
           void connectWithRaw(value);

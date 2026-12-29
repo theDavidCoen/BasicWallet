@@ -1,0 +1,17 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": "..",
+    "paths": {
+      "@/*": ["./src/*"],
+      "react-native": ["./scripts/headless-stubs/react-native.ts"],
+      "@react-native-async-storage/async-storage": ["./scripts/headless-stubs/async-storage.ts"],
+      "expo-secure-store": ["./scripts/headless-stubs/secure-store.ts"],
+      "expo-crypto": ["./scripts/headless-stubs/crypto.ts"],
+      "expo-notifications": ["./scripts/headless-stubs/notifications.ts"],
+      "expo-sqlite": ["./scripts/headless-stubs/sqlite.ts"],
+      "expo-device": ["./scripts/headless-stubs/device.ts"],
+      "expo/fetch": ["./scripts/headless-expo-fetch-shim.mjs"]
+    }
+  }
+}

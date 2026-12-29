@@ -13,11 +13,14 @@
     "check:activity-refresh": "npx tsx scripts/check-activity-refresh.ts",
     "check:chat-pay-settle": "npx tsx scripts/check-chat-pay-settle.ts",
     "check:false-inbound-rollback": "npx tsx scripts/check-false-inbound-rollback.ts",
-    "check:arkade-ln-invoice": "npx tsx scripts/check-arkade-ln-invoice.ts",
+    "check:arkade-ln-invoice": "node --import ./scripts/headless-preload.mjs --import tsx scripts/check-arkade-ln-invoice.ts",
     "check:bip21-receive": "npx tsx scripts/check-bip21-receive.ts",
     "check:ln-claim-wallet": "npx tsx scripts/check-ln-claim-wallet.ts",
-    "check:lnurl-timeout": "npx tsx scripts/check-lnurl-timeout.ts",
-    "check:wallet-guards": "npm run check:catch-up-credit && npm run check:post-send-balance && npm run check:activity-refresh && npm run check:chat-pay-settle && npm run check:false-inbound-rollback && npm run check:arkade-ln-invoice && npm run check:bip21-receive && npm run check:ln-claim-wallet && npm run check:lnurl-timeout",
+    "check:lnurl-timeout": "node --import ./scripts/headless-preload.mjs --import tsx scripts/check-lnurl-timeout.ts",
+    "check:node-redirect": "node --import ./scripts/headless-preload.mjs --import tsx scripts/check-node-redirect.ts",
+    "check:node-url-https": "node --import ./scripts/headless-preload.mjs --import tsx scripts/check-node-url-https.ts",
+    "check:log-redaction": "node --import ./scripts/headless-preload.mjs --import tsx scripts/check-log-redaction.ts",
+    "check:wallet-guards": "npm run check:catch-up-credit && npm run check:post-send-balance && npm run check:activity-refresh && npm run check:chat-pay-settle && npm run check:false-inbound-rollback && npm run check:arkade-ln-invoice && npm run check:bip21-receive && npm run check:ln-claim-wallet && npm run check:lnurl-timeout && npm run check:node-redirect && npm run check:node-url-https && npm run check:log-redaction",
     "check:bitchat1": "npx tsx scripts/check-bitchat1.ts",
     "check:mesh": "npx tsx scripts/check-mesh.ts",
     "check:bitchat-interop": "npx tsx scripts/check-bitchat-interop.ts",
@@ -73,6 +76,7 @@
   "devDependencies": {
     "@types/react": "~19.2.2",
     "babel-preset-expo": "~57.0.0",
+    "tsx": "4.23.16",
     "typescript": "~5.9.2"
   }
 }

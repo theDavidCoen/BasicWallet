@@ -54,6 +54,7 @@
   "prefsLine": "\n%{count} preferência(s) Fiat/Maxi",
   "wrongPassphrase": "Senha incorreta ou pacote corrompido",
   "serverUrlRequired": "Digite a URL do servidor home / Nextcloud.",
+  "httpsRequired": "A URL do servidor home deve começar com https://.",
   "credentialsRequiredTitle": "Credenciais obrigatórias",
   "credentialsRequiredBody": "Digite usuário + senha do aplicativo, ou um token Bearer.",
   "nsecRequiredUnwrap": "nsec é obrigatório para abrir o pacote.",

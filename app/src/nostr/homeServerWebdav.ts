@@ -11,6 +11,7 @@ import {
   loadHomeServerCreds,
   type HomeServerCreds,
 } from "./homeServerCreds";
+import { credentialedFetch } from "../net/credentialedFetch";
 
 export const HOME_BACKUP_FILENAME = "basic-wallet-backup.v1.json";
 export const HOME_BACKUP_DIR = "BasicWallet";
@@ -32,6 +33,18 @@ export function resolveHomeBackupFileUrl(
 ): string {
   const u = trimSlash(baseUrl);
   if (!u) throw new Error("Home server URL is empty");
+  if (!/^https:\/\//i.test(u)) {
+    throw new Error("Home server URL must be https");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(u);
+  } catch {
+    throw new Error("Home server URL must be https");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Home server URL must be https and must not include credentials");
+  }
   if (/\.json$/i.test(u)) return u;
   if (/\/remote\.php\/dav\//i.test(u)) {
     return `${u}/${HOME_BACKUP_FILENAME}`;
@@ -41,6 +54,60 @@ export function resolveHomeBackupFileUrl(
     return `${u}/remote.php/dav/files/${user}/${HOME_BACKUP_DIR}/${HOME_BACKUP_FILENAME}`;
   }
   return `${u}/${HOME_BACKUP_FILENAME}`;
+}
+
+const HOME_URL_PLACEHOLDER = "home-server";
+
+/**
+ * Parse a saved home URL for display. Accept only a successful https URL with
+ * empty userinfo and a host. The raw saved string is never returned.
+ */
+function parsedHttpsHomeUrl(raw: string): URL | null {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password) return null;
+  if (!parsed.host) return null;
+  return parsed;
+}
+
+function pathnameHasUserinfoChars(pathname: string): boolean {
+  if (pathname.includes("@") || pathname.includes(":")) return true;
+  if (/%40/i.test(pathname) || /%3A/i.test(pathname)) return true;
+  try {
+    const decoded = decodeURIComponent(pathname);
+    return decoded.includes("@") || decoded.includes(":");
+  } catch {
+    return true;
+  }
+}
+
+/** Host label for logs and UI. Unaccepted values become the fixed label home-server. */
+export function homeUrlLogLabel(raw: string): string {
+  const parsed = parsedHttpsHomeUrl(raw);
+  if (!parsed) return HOME_URL_PLACEHOLDER;
+  return parsed.host;
+}
+
+/**
+ * Saved home URL for display. Built only from parsed https URL fields: host,
+ * and pathname when it contains no @ or :. Query and fragment are omitted.
+ * Every other value becomes the fixed label home-server. Does not rewrite storage.
+ */
+export function homeUrlWithoutUserinfo(raw: string): string {
+  const parsed = parsedHttpsHomeUrl(raw);
+  if (!parsed) return HOME_URL_PLACEHOLDER;
+  const origin = `https://${parsed.host}`;
+  if (!parsed.pathname || parsed.pathname === "/" || pathnameHasUserinfoChars(parsed.pathname)) {
+    return origin;
+  }
+  return `${origin}${parsed.pathname}`;
 }
 
 function parentCollectionUrl(fileUrl: string): string | null {
@@ -67,11 +134,11 @@ async function ensureCollection(
   headers: Record<string, string>,
 ): Promise<void> {
   // MKCOL is idempotent enough: 201 created, 405/409 already exists.
-  const res = await fetch(collectionUrl, {
+  const res = await credentialedFetch(collectionUrl, {
     method: "MKCOL",
     headers: { ...headers, Accept: "*/*" },
   });
-  if (res.ok || res.status === 405 || res.status === 409 || res.status === 301) {
+  if (res.ok || res.status === 405 || res.status === 409) {
     return;
   }
   // Some servers reject MKCOL without auth differently — ignore if PUT may still work.
@@ -87,7 +154,7 @@ async function tryBreakNextcloudUserLock(
 ): Promise<void> {
   // Nextcloud files_lock: owner unlock via UNLOCK + X-User-Lock (no Sabre token).
   try {
-    const res = await fetch(fileUrl, {
+    const res = await credentialedFetch(fileUrl, {
       method: "UNLOCK",
       headers: {
         ...headers,
@@ -95,7 +162,7 @@ async function tryBreakNextcloudUserLock(
         Accept: "*/*",
       },
     });
-    console.warn("[basic] home WebDAV unlock", res.status, fileUrl);
+    console.warn("[basic] home WebDAV unlock", res.status, homeUrlLogLabel(fileUrl));
   } catch (e) {
     console.warn("[basic] home WebDAV unlock failed", e);
   }
@@ -147,18 +214,18 @@ export async function uploadHomeBackupCipher(
     }
   }
 
-  console.warn("[basic] home backup PUT", fileUrl);
+  console.warn("[basic] home backup PUT", homeUrlLogLabel(fileUrl));
   const body = JSON.stringify(blob);
-  let res = await fetch(fileUrl, {
+  let res = await credentialedFetch(fileUrl, {
     method: "PUT",
     headers,
     body,
   });
   if (!res.ok && res.status === 423) {
     const lockedBody = await res.text().catch(() => "");
-    console.warn("[basic] home backup locked, unlocking", fileUrl, lockedBody.slice(0, 120));
+    console.warn("[basic] home backup locked, unlocking", homeUrlLogLabel(fileUrl), lockedBody.slice(0, 120));
     await tryBreakNextcloudUserLock(fileUrl, headers);
-    res = await fetch(fileUrl, {
+    res = await credentialedFetch(fileUrl, {
       method: "PUT",
       headers,
       body,
@@ -177,7 +244,7 @@ export async function downloadHomeBackupCipher(
 ): Promise<CipherBlob> {
   const creds = credsOverride ?? (await loadHomeServerCreds());
   const fileUrl = resolveHomeBackupFileUrl(homeUrl, creds.username);
-  const res = await fetch(fileUrl, {
+  const res = await credentialedFetch(fileUrl, {
     method: "GET",
     headers: {
       ...authHeaders(creds),
