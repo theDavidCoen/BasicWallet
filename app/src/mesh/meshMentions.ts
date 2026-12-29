@@ -103,25 +103,30 @@ export function findMeshMentions(
   };
 
   const needles = tolerantNeedles(localNickname, peerNicknames);
+  const decidedAt = new Set<number>();
   for (let at = 0; at < text.length; at++) {
     if (text[at] !== "@") continue;
     const before = at === 0 ? undefined : text[at - 1];
     if (!isMentionBoundary(before)) continue;
+    let longest: { name: string; end: number } | null = null;
     for (const name of needles) {
       const needle = `@${name}`;
       const matched = new RegExp(`^${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "iu").exec(text.slice(at));
       if (!matched) continue;
-      const end = at + matched[0].length;
-      if (isMentionWordChar(charAtCodeUnit(text, end))) continue;
-      mark(at, end, text.slice(at, end), nicknameEquals(name, localNickname));
+      longest = { name, end: at + matched[0].length };
       break;
     }
+    if (!longest) continue;
+    decidedAt.add(at);
+    if (isMentionWordChar(charAtCodeUnit(text, longest.end))) continue;
+    mark(at, longest.end, text.slice(at, longest.end), nicknameEquals(longest.name, localNickname));
   }
 
   GRAMMAR.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = GRAMMAR.exec(text)) != null) {
     const start = match.index;
+    if (decidedAt.has(start)) continue;
     const before = start === 0 ? undefined : text[start - 1];
     if (!isMentionBoundary(before)) continue;
     const end = start + match[0].length;

@@ -402,6 +402,26 @@ assert(
   })(),
 );
 assert(
+  "failed longer space nickname does not notify a shorter local nick",
+  !meshTextMentionsLocal("@David XiaomiX", "David", ["David Xiaomi"]),
+);
+assert(
+  "failed longer space nickname does not highlight the shorter token",
+  findMeshMentions("@David XiaomiX", "David", ["David Xiaomi"]).every((span) => span.token !== "@David"),
+);
+assert(
+  "failed longer hyphen nickname does not notify a shorter local nick",
+  !meshTextMentionsLocal("@mesh-nameX", "mesh", ["mesh-name"]),
+);
+assert(
+  "shorter nickname still matches when no longer prefix matches",
+  meshTextMentionsLocal("@David hello", "David", ["David Xiaomi"]),
+);
+assert(
+  "longer peer nickname does not notify the shorter local nick",
+  !meshTextMentionsLocal("@David Xiaomi", "David", ["David Xiaomi"]),
+);
+assert(
   "duplicate nicks notify if any matches local",
   meshTextMentionsLocal("@sam and @sam", "sam", ["sam"]),
 );
