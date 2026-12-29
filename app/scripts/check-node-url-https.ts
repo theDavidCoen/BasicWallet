@@ -220,6 +220,40 @@ async function main() {
       homeUrlLogLabel(safeHome) === "nextcloud.example",
       homeUrlLogLabel(safeHome),
     );
+
+    const usableHomeSamples: { raw: string; host: string; path?: string; originOnly?: boolean }[] = [
+      {
+        raw: "https://nextcloud.example/remote.php/dav/files/alice/My%20Folder/basic-wallet-backup.v1.json",
+        host: "nextcloud.example",
+        path: "/remote.php/dav/files/alice/My%20Folder/basic-wallet-backup.v1.json",
+      },
+      { raw: "https://münchen.example/dav", host: "xn--mnchen-3ya.example", path: "/dav" },
+      { raw: "https://nextcloud.example./dav", host: "nextcloud.example.", path: "/dav" },
+      { raw: "https://next_cloud.example/dav", host: "next_cloud.example", path: "/dav" },
+      { raw: "https://nextcloud.example/My Folder/file.json", host: "nextcloud.example", path: "/My%20Folder/file.json" },
+      { raw: "https://nextcloud.example\\@evil.example/dav", host: "nextcloud.example", originOnly: true },
+    ];
+    for (const sample of usableHomeSamples) {
+      const shown = homeUrlWithoutUserinfo(sample.raw);
+      const logged = homeUrlLogLabel(sample.raw);
+      assert(
+        `homeUrlWithoutUserinfo shows usable https URL: ${sample.raw}`,
+        shown !== "home-server" &&
+          shown.includes(sample.host) &&
+          !shown.includes("nextcloudapppw") &&
+          !shown.includes("?") &&
+          !shown.includes("#") &&
+          (sample.originOnly
+            ? shown === `https://${sample.host}` && !shown.includes("@")
+            : !!sample.path && shown.includes(sample.path)),
+        shown,
+      );
+      assert(
+        `homeUrlLogLabel shows usable https host: ${sample.raw}`,
+        logged === sample.host && logged !== "home-server" && !logged.includes("nextcloudapppw"),
+        logged,
+      );
+    }
   }
 
   try {

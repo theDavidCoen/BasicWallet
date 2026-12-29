@@ -57,36 +57,14 @@ export function resolveHomeBackupFileUrl(
 }
 
 const HOME_URL_PLACEHOLDER = "home-server";
-const HOME_HOSTNAME_RE =
-  /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$/;
-const HOME_IPV4_RE =
-  /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
-const HOME_IPV6_RE = /^\[[0-9A-Fa-f:.]+\]$/;
-const HOME_HOST_CHARS_RE = /^[A-Za-z0-9.\-:\[\]]+$/;
-
-function homeUrlPortAllowed(port: string): boolean {
-  if (!port) return true;
-  if (!/^\d{1,5}$/.test(port)) return false;
-  const n = Number(port);
-  return n >= 1 && n <= 65535;
-}
-
-function homeUrlHostAllowed(hostname: string, port: string): boolean {
-  if (!hostname || !HOME_HOST_CHARS_RE.test(hostname)) return false;
-  if (!homeUrlPortAllowed(port)) return false;
-  return HOME_HOSTNAME_RE.test(hostname) || HOME_IPV4_RE.test(hostname) || HOME_IPV6_RE.test(hostname);
-}
 
 /**
- * Accept a saved home URL only when it is https, has no userinfo, and the host
- * is a strict ASCII hostname, IPv4 address, or bracketed IPv6 address.
- * Rejected inputs never contribute a substring to the return value.
+ * Parse a saved home URL for display. Accept only a successful https URL with
+ * empty userinfo and a host. The raw saved string is never returned.
  */
-function acceptedHomeDisplayUrl(raw: string): URL | null {
+function parsedHttpsHomeUrl(raw: string): URL | null {
   const trimmed = String(raw ?? "").trim();
   if (!trimmed) return null;
-  if (/[^\x20-\x7E]/.test(trimmed)) return null;
-  if (trimmed.includes("%") || trimmed.includes("@") || /\s/.test(trimmed)) return null;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -95,31 +73,41 @@ function acceptedHomeDisplayUrl(raw: string): URL | null {
   }
   if (parsed.protocol !== "https:") return null;
   if (parsed.username || parsed.password) return null;
-  if (!homeUrlHostAllowed(parsed.hostname, parsed.port)) return null;
+  if (!parsed.host) return null;
   return parsed;
+}
+
+function pathnameHasUserinfoChars(pathname: string): boolean {
+  if (pathname.includes("@") || pathname.includes(":")) return true;
+  if (/%40/i.test(pathname) || /%3A/i.test(pathname)) return true;
+  try {
+    const decoded = decodeURIComponent(pathname);
+    return decoded.includes("@") || decoded.includes(":");
+  } catch {
+    return true;
+  }
 }
 
 /** Host label for logs and UI. Unaccepted values become the fixed label home-server. */
 export function homeUrlLogLabel(raw: string): string {
-  const parsed = acceptedHomeDisplayUrl(raw);
-  if (!parsed?.host) return HOME_URL_PLACEHOLDER;
+  const parsed = parsedHttpsHomeUrl(raw);
+  if (!parsed) return HOME_URL_PLACEHOLDER;
   return parsed.host;
 }
 
 /**
- * Saved home URL for display. Accepted https URLs keep host and path with no userinfo.
+ * Saved home URL for display. Built only from parsed https URL fields: host,
+ * and pathname when it contains no @ or :. Query and fragment are omitted.
  * Every other value becomes the fixed label home-server. Does not rewrite storage.
  */
 export function homeUrlWithoutUserinfo(raw: string): string {
-  const parsed = acceptedHomeDisplayUrl(raw);
+  const parsed = parsedHttpsHomeUrl(raw);
   if (!parsed) return HOME_URL_PLACEHOLDER;
-  parsed.username = "";
-  parsed.password = "";
-  const out = parsed.toString();
-  if (out.includes("@") || out.includes("%") || /[^\x20-\x7E]/.test(out)) {
-    return HOME_URL_PLACEHOLDER;
+  const origin = `https://${parsed.host}`;
+  if (!parsed.pathname || parsed.pathname === "/" || pathnameHasUserinfoChars(parsed.pathname)) {
+    return origin;
   }
-  return out;
+  return `${origin}${parsed.pathname}`;
 }
 
 function parentCollectionUrl(fileUrl: string): string | null {
