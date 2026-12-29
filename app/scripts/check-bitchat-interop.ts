@@ -44,7 +44,12 @@ import {
   type MeshFileOutboundPorts,
   type MeshFileRow,
 } from "../src/mesh/meshFileOutbound";
-import { createMeshFileRetryRecord, type MeshFileRetryRecord } from "../src/mesh/meshFileRetry";
+import {
+  createMeshFileRetryRecord,
+  meshFileRetryBegin,
+  meshFileRetryCanStart,
+  type MeshFileRetryRecord,
+} from "../src/mesh/meshFileRetry";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 let failed = 0;
@@ -207,7 +212,12 @@ function memoryOutbound() {
     readyLink: () => ready,
     onTerminalNotice: () => undefined,
     onCompressedNotice: () => undefined,
-    markSendStarted: () => undefined,
+    markSendStarted: (peerIdHex, wireId) => {
+      const id = `${peerIdHex}:${wireId}`;
+      const current = retry.get(id) ?? createMeshFileRetryRecord();
+      if (current.inFlight) return;
+      retry.set(id, meshFileRetryBegin(current, now));
+    },
     noteTransfer: () => undefined,
     retryRecord: (id) => retry.get(id) ?? createMeshFileRetryRecord(),
     setRetryRecord: (id, record) => {
@@ -348,6 +358,18 @@ assert(
 assert(
   "unicode fold keeps a hyphen nickname mention",
   meshTextMentionsLocal("İİ @mesh-name", "mesh-name"),
+);
+assert(
+  "later space nickname mention matches after an invalid at-sign",
+  meshTextMentionsLocal("a@David Xiaomi then @David Xiaomi", "David Xiaomi"),
+);
+assert(
+  "later hyphen nickname mention matches after an invalid at-sign",
+  meshTextMentionsLocal("x@mesh-name @mesh-name", "mesh-name"),
+);
+assert(
+  "highlight covers every valid space nickname mention",
+  findMeshMentions("@David Xiaomi and @David Xiaomi", "David Xiaomi").filter((span) => span.local).length === 2,
 );
 assert(
   "unicode fold highlight covers the space nickname",
@@ -1078,7 +1100,9 @@ assert("favorite text is not a mention requirement", findMeshMentions("[FAVORITE
 
 {
   const box = memoryOutbound();
+  let sendAttempts = 0;
   box.ports.sendPrivateFile = async () => {
+    sendAttempts += 1;
     throw new Error("send");
   };
   box.rows.set(`${peer}:file-q`, {
@@ -1102,6 +1126,60 @@ assert("favorite text is not a mention requirement", findMeshMentions("[FAVORITE
   assert(
     "queued send throw leaves the awaiting row recoverable",
     box.rows.get(`${peer}:file-q`)?.status === "pending",
+  );
+  const thrown = box.retry.get(`${peer}:file-q`);
+  const anyInFlight = [...box.retry.values()].some((record) => record.inFlight);
+  assert(
+    "queued send throw clears the production retry in-flight bit",
+    thrown != null &&
+      thrown.inFlight === false &&
+      !anyInFlight &&
+      meshFileRetryCanStart(thrown, box.ports.now(), true).ok,
+  );
+  assert(
+    "queued send throw does not send the awaiting row a second time",
+    sendAttempts === 1,
+  );
+  box.ports.sendPrivateFile = async (input) => {
+    sendAttempts += 1;
+    box.sends.push({ wireId: input.messageId, basicPeer: input.basicPeer });
+    return { transferId: `t-${input.messageId}` };
+  };
+  if (thrown && meshFileRetryCanStart(thrown, box.ports.now(), true).ok && !anyInFlight) {
+    box.retry.set(`${peer}:file-q`, meshFileRetryBegin(thrown, box.ports.now()));
+    await box.ports.sendPrivateFile({
+      peerIdHex: peer,
+      messageId: "file-q",
+      path: "/m/q.jpg",
+      fileName: "q.jpg",
+      mime: "image/jpeg",
+      plaintextConsent: false,
+      basicPeer: false,
+    });
+  }
+  const resumed = box.retry.get(`${peer}:file-q`);
+  assert(
+    "flush can resume the thrown awaiting row once",
+    sendAttempts === 2 && resumed?.inFlight === true,
+  );
+  assert(
+    "resumed send stays in flight so flush cannot start it again",
+    resumed != null && meshFileRetryCanStart(resumed, box.ports.now(), true).ok === false,
+  );
+}
+
+{
+  const box = memoryOutbound();
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: "file-live",
+    media: { path: "/m/live.jpg", file_name: "live.jpg", mime: "image/jpeg", size: 10 },
+  });
+  const live = box.retry.get(`${peer}:file-live`);
+  assert(
+    "successful send stays in flight so a second send cannot start",
+    live?.inFlight === true && meshFileRetryCanStart(live, box.ports.now(), true).ok === false,
   );
 }
 
@@ -1197,6 +1275,13 @@ assert(
 assert(
   "new pick queues while a persisted awaiting row exists",
   threadSrc.includes("Boolean(awaiting)") && threadSrc.includes("fileAwaiting:"),
+);
+const outboundSrc = readFileSync(join(repoRoot, "app/src/mesh/meshFileOutbound.ts"), "utf8");
+assert(
+  "send throw after awaiting persist clears the production retry in-flight bit",
+  outboundSrc.includes("releaseSendInFlight") &&
+    outboundSrc.includes("inFlight: false") &&
+    runtimeSrc.includes("anyFileTransferInFlight"),
 );
 
 const rustCwd = join(repoRoot, "native/rust/bitchat-mesh-jni");

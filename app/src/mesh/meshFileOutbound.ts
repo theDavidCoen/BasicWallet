@@ -13,6 +13,18 @@ import {
   type MeshFileRetryRecord,
 } from "./meshFileRetry";
 
+function releaseSendInFlight(ports: MeshFileOutboundPorts, peer: string, wireId: string): void {
+  const id = rowId(peer, wireId);
+  const record = ports.retryRecord(id);
+  if (!record.inFlight) return;
+  ports.setRetryRecord(id, {
+    ...record,
+    inFlight: false,
+    transferId: null,
+    nextAt: 0,
+  });
+}
+
 export type MeshFileMedia = {
   path: string;
   file_name: string;
@@ -425,7 +437,8 @@ export async function startMeshFileSend(
       await sendPersistedAwaiting(ports, peer, input.wireId, prepared.media, basicPeer);
     } catch {
       // Send threw after fileAwaiting was persisted. Keep the slot and the bind
-      // target. Mark the row pending so flush can resume this same awaiting row.
+      // target. Clear inFlight so the next flush can resume this same row once.
+      releaseSendInFlight(ports, peer, input.wireId);
       await ports.updateRow(rowId(peer, input.wireId), { status: "pending" });
     }
     return "sent";
@@ -434,6 +447,7 @@ export async function startMeshFileSend(
     if (awaiting === input.wireId) {
       awaitingPersisted = true;
       holdMeshFileSlot(peer);
+      releaseSendInFlight(ports, peer, input.wireId);
       await ports.updateRow(rowId(peer, input.wireId), { status: "pending" });
       return "sent";
     }

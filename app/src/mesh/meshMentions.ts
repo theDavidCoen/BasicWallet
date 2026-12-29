@@ -91,22 +91,20 @@ export function findMeshMentions(
     spans.push({ start, end, token, local });
   };
 
-  for (const name of tolerantNeedles(localNickname, peerNicknames)) {
-    const needle = `@${name}`;
-    const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
-    let from = 0;
-    while (from < text.length) {
-      pattern.lastIndex = from;
-      const found = pattern.exec(text);
-      if (!found || found.index < from) break;
-      const at = found.index;
-      const matched = found[0];
-      const before = at === 0 ? undefined : text[at - 1];
-      const after = text[at + matched.length];
-      if (isMentionBoundary(before) && (after == null || !/[\p{L}0-9_]/u.test(after) || /[\s.\-]/.test(name))) {
-        mark(at, at + matched.length, text.slice(at, at + matched.length), nicknameEquals(name, localNickname));
-      }
-      from = at + 1;
+  const needles = tolerantNeedles(localNickname, peerNicknames);
+  for (let at = 0; at < text.length; at++) {
+    if (text[at] !== "@") continue;
+    const before = at === 0 ? undefined : text[at - 1];
+    if (!isMentionBoundary(before)) continue;
+    for (const name of needles) {
+      const needle = `@${name}`;
+      const matched = new RegExp(`^${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "iu").exec(text.slice(at));
+      if (!matched) continue;
+      const end = at + matched[0].length;
+      const after = text[end];
+      if (after != null && /[\p{L}0-9_]/u.test(after) && !/[\s.\-]/.test(name)) continue;
+      mark(at, end, text.slice(at, end), nicknameEquals(name, localNickname));
+      break;
     }
   }
 
