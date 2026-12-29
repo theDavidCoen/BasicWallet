@@ -11,6 +11,7 @@ import {
   loadHomeServerCreds,
   type HomeServerCreds,
 } from "./homeServerCreds";
+import { credentialedFetch } from "../net/credentialedFetch";
 
 export const HOME_BACKUP_FILENAME = "basic-wallet-backup.v1.json";
 export const HOME_BACKUP_DIR = "BasicWallet";
@@ -67,11 +68,11 @@ async function ensureCollection(
   headers: Record<string, string>,
 ): Promise<void> {
   // MKCOL is idempotent enough: 201 created, 405/409 already exists.
-  const res = await fetch(collectionUrl, {
+  const res = await credentialedFetch(collectionUrl, {
     method: "MKCOL",
     headers: { ...headers, Accept: "*/*" },
   });
-  if (res.ok || res.status === 405 || res.status === 409 || res.status === 301) {
+  if (res.ok || res.status === 405 || res.status === 409) {
     return;
   }
   // Some servers reject MKCOL without auth differently — ignore if PUT may still work.
@@ -87,7 +88,7 @@ async function tryBreakNextcloudUserLock(
 ): Promise<void> {
   // Nextcloud files_lock: owner unlock via UNLOCK + X-User-Lock (no Sabre token).
   try {
-    const res = await fetch(fileUrl, {
+    const res = await credentialedFetch(fileUrl, {
       method: "UNLOCK",
       headers: {
         ...headers,
@@ -149,7 +150,7 @@ export async function uploadHomeBackupCipher(
 
   console.warn("[basic] home backup PUT", fileUrl);
   const body = JSON.stringify(blob);
-  let res = await fetch(fileUrl, {
+  let res = await credentialedFetch(fileUrl, {
     method: "PUT",
     headers,
     body,
@@ -158,7 +159,7 @@ export async function uploadHomeBackupCipher(
     const lockedBody = await res.text().catch(() => "");
     console.warn("[basic] home backup locked, unlocking", fileUrl, lockedBody.slice(0, 120));
     await tryBreakNextcloudUserLock(fileUrl, headers);
-    res = await fetch(fileUrl, {
+    res = await credentialedFetch(fileUrl, {
       method: "PUT",
       headers,
       body,
@@ -177,7 +178,7 @@ export async function downloadHomeBackupCipher(
 ): Promise<CipherBlob> {
   const creds = credsOverride ?? (await loadHomeServerCreds());
   const fileUrl = resolveHomeBackupFileUrl(homeUrl, creds.username);
-  const res = await fetch(fileUrl, {
+  const res = await credentialedFetch(fileUrl, {
     method: "GET",
     headers: {
       ...authHeaders(creds),
