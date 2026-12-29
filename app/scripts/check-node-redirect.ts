@@ -359,13 +359,13 @@ async function main() {
     putCount = 0;
   }
 
-  const lndRest = await importOrCrash("../src/lightning/lndRest.ts", () => import("../src/lightning/lndRest.ts"));
-  const lndhub = await importOrCrash("../src/lightning/lndhub.ts", () => import("../src/lightning/lndhub.ts"));
+  const lndRest = await importOrCrash("../src/lightning/lndRest.ts", () => import("../src/lightning/lndRest"));
+  const lndhub = await importOrCrash("../src/lightning/lndhub.ts", () => import("../src/lightning/lndhub"));
   const btcpay = await importOrCrash("../src/lightning/btcpayConfig.ts", () =>
-    import("../src/lightning/btcpayConfig.ts"),
+    import("../src/lightning/btcpayConfig"),
   );
   const webdav = await importOrCrash("../src/nostr/homeServerWebdav.ts", () =>
-    import("../src/nostr/homeServerWebdav.ts"),
+    import("../src/nostr/homeServerWebdav"),
   );
 
   process.env.EXPO_PUBLIC_BASIC_NOTIFIER_KEY = NOTIFIER_KEY;
@@ -381,7 +381,7 @@ async function main() {
     JSON.stringify({ enabled: true, updatedAt: 1 }),
   );
 
-  const keys = await importOrCrash("../src/nostr/keys.ts", () => import("../src/nostr/keys.ts"));
+  const keys = await importOrCrash("../src/nostr/keys.ts", () => import("../src/nostr/keys"));
   const identity = (keys as { generateNostrKeys: () => { nsec: string } }).generateNostrKeys();
   const SecureStore = await importOrCrash("expo-secure-store", () => import("expo-secure-store"));
   await (SecureStore as { setItemAsync: (k: string, v: string) => Promise<void> }).setItemAsync(
@@ -390,7 +390,7 @@ async function main() {
   );
 
   const register = await importOrCrash("../src/notifications/register.ts", () =>
-    import("../src/notifications/register.ts"),
+    import("../src/notifications/register"),
   );
 
   const restCfg = (base: string) => ({
@@ -404,7 +404,7 @@ async function main() {
     apiKey: APIKEY,
     hostLabel: "x",
   });
-  const blob = { saltHex: "aa", ivHex: "bb", ciphertextHex: "cc" };
+  const backupBlob = { saltHex: "aa", ivHex: "bb", ciphertextHex: "cc" };
   const webdavCreds = { username: "u", password: "p", token: null };
 
   type Call = { name: string; run: () => Promise<unknown>; lookup?: boolean };
@@ -469,11 +469,11 @@ async function main() {
             webdav as {
               uploadHomeBackupCipher: (
                 url: string,
-                blob: typeof blob,
+                blob: typeof backupBlob,
                 creds: typeof webdavCreds,
               ) => Promise<unknown>;
             }
-          ).uploadHomeBackupCipher(httpsBase, blob, webdavCreds),
+          ).uploadHomeBackupCipher(httpsBase, backupBlob, webdavCreds),
       },
       {
         name: "downloadHomeBackupCipher",
@@ -550,18 +550,18 @@ async function main() {
     await runCase(`WebDAV UNLOCK ${status} HTTPS→HTTP`, () =>
       (
         webdav as {
-          uploadHomeBackupCipher: (url: string, blob: typeof blob, creds: typeof webdavCreds) => Promise<unknown>;
+          uploadHomeBackupCipher: (url: string, blob: typeof backupBlob, creds: typeof webdavCreds) => Promise<unknown>;
         }
-      ).uploadHomeBackupCipher(httpsBase, blob, webdavCreds),
+      ).uploadHomeBackupCipher(httpsBase, backupBlob, webdavCreds),
     );
 
     specialMode = "webdavSecondPut";
     await runCase(`WebDAV second PUT ${status} HTTPS→HTTP`, () =>
       (
         webdav as {
-          uploadHomeBackupCipher: (url: string, blob: typeof blob, creds: typeof webdavCreds) => Promise<unknown>;
+          uploadHomeBackupCipher: (url: string, blob: typeof backupBlob, creds: typeof webdavCreds) => Promise<unknown>;
         }
-      ).uploadHomeBackupCipher(httpsBase, blob, webdavCreds),
+      ).uploadHomeBackupCipher(httpsBase, backupBlob, webdavCreds),
     );
   }
 
@@ -588,17 +588,17 @@ async function main() {
       await runCase(`WebDAV UNLOCK ${status} ${mode}`, () =>
         (
           webdav as {
-            uploadHomeBackupCipher: (url: string, b: typeof blob, creds: typeof webdavCreds) => Promise<unknown>;
+            uploadHomeBackupCipher: (url: string, b: typeof backupBlob, creds: typeof webdavCreds) => Promise<unknown>;
           }
-        ).uploadHomeBackupCipher(httpsBase, blob, webdavCreds),
+        ).uploadHomeBackupCipher(httpsBase, backupBlob, webdavCreds),
       );
       specialMode = "webdavSecondPut";
       await runCase(`WebDAV second PUT ${status} ${mode}`, () =>
         (
           webdav as {
-            uploadHomeBackupCipher: (url: string, b: typeof blob, creds: typeof webdavCreds) => Promise<unknown>;
+            uploadHomeBackupCipher: (url: string, b: typeof backupBlob, creds: typeof webdavCreds) => Promise<unknown>;
           }
-        ).uploadHomeBackupCipher(httpsBase, blob, webdavCreds),
+        ).uploadHomeBackupCipher(httpsBase, backupBlob, webdavCreds),
       );
     }
   }
@@ -690,7 +690,7 @@ async function main() {
 
   if (helperPresent()) {
     try {
-      const core = await import("../src/net/credentialedFetchCore.ts");
+      const core = await import("../src/net/credentialedFetchCore");
       const credentialedFetchWith = (
         core as {
           credentialedFetchWith: (

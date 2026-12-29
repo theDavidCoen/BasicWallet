@@ -69,7 +69,7 @@ async function main() {
   } }).default;
 
   const appLogMod = await importOrCrash("../src/diagnostics/appLog.ts", () =>
-    import("../src/diagnostics/appLog.ts"),
+    import("../src/diagnostics/appLog"),
   );
 
   const {
@@ -203,7 +203,8 @@ async function main() {
   }
 
   try {
-    const logRedact = await import("../src/diagnostics/logRedact.ts");
+    const logRedactPath = "../src/diagnostics/logRedact";
+    const logRedact = await import(logRedactPath);
     const scrub = (logRedact as { scrubSensitiveKeysDeep: (v: unknown) => unknown }).scrubSensitiveKeysDeep;
     const scrubbed = scrub({
       macaroonHex: MAC,

@@ -48,12 +48,12 @@ async function expectThrow(name: string, fn: () => unknown | Promise<unknown>) {
 async function main() {
   console.log("check:node-url-https\n");
 
-  const lndhub = await importOrCrash("../src/lightning/lndhub.ts", () => import("../src/lightning/lndhub.ts"));
+  const lndhub = await importOrCrash("../src/lightning/lndhub.ts", () => import("../src/lightning/lndhub"));
   const btcpay = await importOrCrash("../src/lightning/btcpayConfig.ts", () =>
-    import("../src/lightning/btcpayConfig.ts"),
+    import("../src/lightning/btcpayConfig"),
   );
   const webdav = await importOrCrash("../src/nostr/homeServerWebdav.ts", () =>
-    import("../src/nostr/homeServerWebdav.ts"),
+    import("../src/nostr/homeServerWebdav"),
   );
 
   const parseLndHubUri = (lndhub as { parseLndHubUri: (raw: string) => unknown }).parseLndHubUri;
@@ -165,13 +165,13 @@ async function main() {
   }
 
   try {
-    const creds = await import("../src/lightning/lndCredentials.ts");
+    const creds = await import("../src/lightning/lndCredentials") as unknown as Record<string, unknown>;
     const needs = (creds as { lndRestNeedsHttpsUpdate?: (rec: { restUrl: string }) => boolean })
       .lndRestNeedsHttpsUpdate;
-    const load = (creds as {
+    const load = creds as unknown as {
       loadLndRestCredentials: (walletId: string) => Promise<{ restUrl: string; macaroonHex: string } | null>;
       saveLndRestCredentials: (rec: Record<string, unknown>) => Promise<void>;
-    });
+    };
     if (typeof needs !== "function") {
       console.log("NOTE read-time helpers absent on this revision");
     } else {
@@ -186,7 +186,7 @@ async function main() {
       assert("loader still returns saved http:// record", rec?.restUrl === "http://node.example:8080");
       assert("lndRestNeedsHttpsUpdate is true for saved http://", needs(rec!) === true);
 
-      const lndRest = await import("../src/lightning/lndRest.ts");
+      const lndRest = await import("../src/lightning/lndRest");
       let sinkHits = 0;
       const prev = sink.listeners("request");
       sink.removeAllListeners("request");
@@ -196,9 +196,12 @@ async function main() {
         res.end(JSON.stringify({ alias: "sink" }));
       });
       try {
-        await (lndRest as { lndGetInfo: (cfg: { restUrl: string; macaroonHex: string }) => Promise<unknown> }).lndGetInfo({
+        await (lndRest as unknown as {
+          lndGetInfo: (cfg: { restUrl: string; macaroonHex: string; source: string }) => Promise<unknown>;
+        }).lndGetInfo({
           restUrl: `http://127.0.0.1:${sinkPort}`,
           macaroonHex: MAC,
+          source: "lnd-rest-string",
         });
       } catch {
         /* helper refuses before send */
@@ -207,7 +210,7 @@ async function main() {
       sink.removeAllListeners("request");
       for (const listener of prev) sink.on("request", listener as never);
 
-      const hubCreds = await import("../src/lightning/lndhubCredentials.ts");
+      const hubCreds = await import("../src/lightning/lndhubCredentials");
       const hubNeeds = (hubCreds as { lndHubNeedsHttpsUpdate?: (rec: { baseUrl: string }) => boolean })
         .lndHubNeedsHttpsUpdate;
       if (typeof hubNeeds === "function") {
