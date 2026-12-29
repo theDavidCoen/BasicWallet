@@ -158,7 +158,19 @@ async function graceActive(ports: MeshFileOutboundPorts, peer: string): Promise<
   return Number.isFinite(until) && until > ports.now();
 }
 
-async function startGrace(ports: MeshFileOutboundPorts, peer: string): Promise<void> {
+async function releaseSlotForFile(
+  ports: MeshFileOutboundPorts,
+  peer: string,
+  wireId: string,
+): Promise<void> {
+  const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
+  if (awaiting && awaiting !== wireId) return;
+  slots.delete(peer);
+}
+
+async function startGrace(ports: MeshFileOutboundPorts, peer: string, wireId: string): Promise<void> {
+  const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
+  if (awaiting && awaiting !== wireId) return;
   const until = ports.now() + MESH_FILE_GRACE_MS;
   await ports.writeSetting(meshFileGraceKey(peer), String(until));
   await ports.deleteSetting(meshFileAwaitingKey(peer));
@@ -218,8 +230,8 @@ async function markTerminal(
   const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
   if (awaiting === wireId) await ports.deleteSetting(meshFileAwaitingKey(peer));
   ports.onTerminalNotice(reason);
-  if (opts.grace) await startGrace(ports, peer);
-  else slots.delete(peer);
+  if (opts.grace) await startGrace(ports, peer, wireId);
+  else await releaseSlotForFile(ports, peer, wireId);
   ports.notifyUi();
 }
 
@@ -338,37 +350,6 @@ async function meshFileSendSettledTerminal(
   return row?.status === "failed" || meshFileFailReasonTerminal(row?.fail_reason);
 }
 
-export async function failMeshFileSettleTimeout(
-  ports: MeshFileOutboundPorts,
-  peerIdHex: string,
-  wireId: string,
-): Promise<void> {
-  const peer = peerOf(peerIdHex);
-  const id = rowId(peer, wireId);
-  // The stuck settle write may still hold the per-row queue, so mark failed
-  // without waiting on that queue, then release the slot.
-  await ports.updateRow(id, { status: "failed" });
-  releaseSendInFlight(ports, peer, wireId);
-  const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
-  if (!awaiting || awaiting === wireId) {
-    await startGrace(ports, peer);
-  } else {
-    slots.delete(peer);
-  }
-  ports.notifyUi();
-}
-
-export async function awaitMeshFileSettleOrFail(
-  ports: MeshFileOutboundPorts,
-  peerIdHex: string,
-  wireId: string,
-): Promise<boolean> {
-  const peer = peerOf(peerIdHex);
-  if (await awaitMeshFileTerminalSettle(peer, wireId)) return true;
-  await failMeshFileSettleTimeout(ports, peer, wireId);
-  return false;
-}
-
 async function persistAwaiting(
   ports: MeshFileOutboundPorts,
   peer: string,
@@ -439,8 +420,17 @@ export function tryTakeMeshFileSlot(peerIdHex: string): boolean {
   return true;
 }
 
-export function releaseMeshFileSlot(peerIdHex: string): void {
-  slots.delete(peerOf(peerIdHex));
+export async function releaseMeshFileSlot(
+  peerIdHex: string,
+  ports?: MeshFileOutboundPorts,
+  wireId?: string,
+): Promise<void> {
+  const peer = peerOf(peerIdHex);
+  if (ports) {
+    const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
+    if (awaiting && awaiting !== wireId) return;
+  }
+  slots.delete(peer);
 }
 
 export function holdMeshFileSlot(peerIdHex: string): void {
@@ -501,7 +491,7 @@ export async function startMeshFileSend(
       const queue = await readQueue(ports, peer);
       if (!queue.includes(input.wireId)) queue.push(input.wireId);
       await writeQueue(ports, peer, queue);
-      slots.delete(peer);
+      await releaseSlotForFile(ports, peer, input.wireId);
       return "deferred";
     }
     const basicPeer = await ports.classifyBasic(peer);
@@ -513,7 +503,7 @@ export async function startMeshFileSend(
           if (!queue.includes(input.wireId)) queue.push(input.wireId);
           await writeQueue(ports, peer, queue);
         }
-        slots.delete(peer);
+        await releaseSlotForFile(ports, peer, input.wireId);
         return "deferred";
       }
       await markTerminal(ports, peer, input.wireId, prepared.reason, {
@@ -529,18 +519,18 @@ export async function startMeshFileSend(
     try {
       await sendPersistedAwaiting(ports, peer, input.wireId, prepared.media, basicPeer);
     } catch {
-      if (!(await awaitMeshFileSettleOrFail(ports, peer, input.wireId))) return "failed";
+      await awaitMeshFileTerminalSettle(peer, input.wireId);
       if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
       // Send threw after fileAwaiting was persisted. Keep the slot and the bind
       // target. Clear inFlight so the next flush can resume this same row once.
       releaseSendInFlight(ports, peer, input.wireId);
       await writeMeshFileRowPendingUnlessTerminal(ports, peer, input.wireId);
     }
-    if (!(await awaitMeshFileSettleOrFail(ports, peer, input.wireId))) return "failed";
+    await awaitMeshFileTerminalSettle(peer, input.wireId);
     if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
     return "sent";
   } catch {
-    if (!(await awaitMeshFileSettleOrFail(ports, peer, input.wireId))) return "failed";
+    await awaitMeshFileTerminalSettle(peer, input.wireId);
     if (await meshFileSendSettledTerminal(ports, peer, input.wireId)) return "failed";
     const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
     if (awaiting === input.wireId) {
@@ -556,7 +546,7 @@ export async function startMeshFileSend(
   } finally {
     if (!awaitingPersisted) {
       const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
-      if (awaiting !== input.wireId) slots.delete(peer);
+      if (!awaiting || awaiting === input.wireId) slots.delete(peer);
     }
   }
 }
@@ -578,7 +568,7 @@ export async function startQueuedHead(ports: MeshFileOutboundPorts, peerIdHex: s
       peer,
       queue.filter((id) => id !== head),
     );
-    slots.delete(peer);
+    await releaseSlotForFile(ports, peer, head);
     await startQueuedHead(ports, peer);
     return;
   }
@@ -595,7 +585,7 @@ export async function startQueuedHead(ports: MeshFileOutboundPorts, peerIdHex: s
   });
   if (outcome === "deferred") {
     const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
-    if (awaiting !== head) slots.delete(peer);
+    if (!awaiting || awaiting === head) slots.delete(peer);
   }
 }
 
@@ -608,7 +598,7 @@ export async function onMeshFileBoundDelivery(
   ports.clearRetry(rowId(peer, wireId));
   const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
   if (awaiting === wireId) {
-    await startGrace(ports, peer);
+    await startGrace(ports, peer, wireId);
   }
   ports.notifyUi();
 }
@@ -622,7 +612,7 @@ export async function onMeshFileTerminalUnbound(
   const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
   if (awaiting && awaiting !== wireId) return;
   await updateMeshFileRowSerialized(ports, rowId(peer, wireId), { status: "failed" });
-  await startGrace(ports, peer);
+  await startGrace(ports, peer, wireId);
   ports.notifyUi();
 }
 
@@ -632,7 +622,7 @@ export async function retryFailedMeshFileQueued(
   wireId: string,
 ): Promise<"queued" | "refused" | "missing"> {
   const peer = peerOf(peerIdHex);
-  if (!(await awaitMeshFileSettleOrFail(ports, peer, wireId))) return "refused";
+  await awaitMeshFileTerminalSettle(peer, wireId);
   const row = await ports.getRow(peer, wireId);
   if (!row) return "refused";
   if (row.status === "failed" && meshFileFailReasonTerminal(row.fail_reason)) return "refused";
@@ -705,7 +695,7 @@ export async function rebuildMeshFilePeer(ports: MeshFileOutboundPorts, peerIdHe
   const files = await ports.listOutboundFiles(peer);
   for (const row of files) {
     if (row.status !== "sending") continue;
-    if (!(await awaitMeshFileSettleOrFail(ports, peer, row.wire_id))) continue;
+    await awaitMeshFileTerminalSettle(peer, row.wire_id);
     await writeMeshFileRowPendingUnlessTerminal(ports, peer, row.wire_id);
   }
   const awaitingAfter = await ports.readSetting(meshFileAwaitingKey(peer));
@@ -728,8 +718,8 @@ export async function deleteMeshFileMessageState(
   );
   if (awaiting === wireId) {
     await ports.deleteSetting(meshFileAwaitingKey(peer));
-    slots.delete(peer);
-    if (sentWithoutReceipt) await startGrace(ports, peer);
+    await releaseSlotForFile(ports, peer, wireId);
+    if (sentWithoutReceipt) await startGrace(ports, peer, wireId);
   }
 }
 
@@ -755,10 +745,11 @@ export async function deleteMeshFileThreadState(
   sentWithoutReceipt: boolean,
 ): Promise<void> {
   const peer = peerOf(peerIdHex);
+  const awaiting = await ports.readSetting(meshFileAwaitingKey(peer));
   await ports.deleteSetting(meshFileAwaitingKey(peer));
   await ports.deleteSetting(meshFileQueuedKey(peer));
   slots.delete(peer);
-  if (sentWithoutReceipt) await startGrace(ports, peer);
+  if (sentWithoutReceipt) await startGrace(ports, peer, awaiting ?? "");
 }
 
 export async function meshFileGraceBlocks(ports: MeshFileOutboundPorts, peerIdHex: string): Promise<boolean> {

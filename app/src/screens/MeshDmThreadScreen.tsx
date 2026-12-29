@@ -98,7 +98,6 @@ import { useWallet } from "../wallet/WalletProvider";
 import { subscribeMeshPlaintextConsent, takeMeshPlaintextConsent } from "./meshDmConsent";
 import { newMeshMessageId, sendMeshDmFile, sendMeshDmText } from "./meshDmSend";
 import {
-  awaitMeshFileSettleOrFail,
   meshFileGraceBlocks,
   queueMeshFilePick,
   releaseMeshFileSlot,
@@ -106,7 +105,10 @@ import {
   startQueuedHead,
   tryTakeMeshFileSlot,
 } from "../mesh/meshFileOutbound";
-import { writeMeshFileRowPendingUnlessTerminal } from "../mesh/meshFileRowWrite";
+import {
+  awaitMeshFileTerminalSettle,
+  writeMeshFileRowPendingUnlessTerminal,
+} from "../mesh/meshFileRowWrite";
 import { meshFileFailReasonTerminal } from "../mesh/meshFileReceiptBind";
 import { meshFavoriteDisplayToken } from "../mesh/meshFavoriteControl";
 import { classifyMeshFilePeer } from "../mesh/meshFilePeerClass";
@@ -326,9 +328,8 @@ export function MeshDmThreadScreen() {
               }
               if (note.messageId) {
                 const ports = meshDmFilePorts();
-                if (await awaitMeshFileSettleOrFail(ports, peerIdHex, note.messageId)) {
-                  await writeMeshFileRowPendingUnlessTerminal(ports, peerIdHex, note.messageId);
-                }
+                await awaitMeshFileTerminalSettle(peerIdHex, note.messageId);
+                await writeMeshFileRowPendingUnlessTerminal(ports, peerIdHex, note.messageId);
               }
               await reload();
             })();
@@ -426,7 +427,7 @@ export function MeshDmThreadScreen() {
       const awaiting = await ports.readSetting(`fileAwaiting:${peerIdHex.trim().toLowerCase()}`);
       const busy = !tookSlot || Boolean(awaiting) || (await meshFileGraceBlocks(ports, peerIdHex));
       if (busy) {
-        if (tookSlot && !awaiting) releaseMeshFileSlot(peerIdHex);
+        if (tookSlot && !awaiting) await releaseMeshFileSlot(peerIdHex, ports);
         await queueMeshFilePick(ports, { peerIdHex, wireId: messageId, media });
         queued = true;
         return;
@@ -493,7 +494,7 @@ export function MeshDmThreadScreen() {
       if (tookSlot && !queued) {
         const awaiting = await ports.readSetting(`fileAwaiting:${peerIdHex.trim().toLowerCase()}`);
         if (!awaiting) {
-          releaseMeshFileSlot(peerIdHex);
+          await releaseMeshFileSlot(peerIdHex, ports);
           if (!(await meshFileGraceBlocks(ports, peerIdHex))) {
             await startQueuedHead(ports, peerIdHex);
           }
@@ -595,6 +596,7 @@ export function MeshDmThreadScreen() {
     if (!tryTakeMeshFileSlot(peerIdHex)) return;
     const cap = await activeWireCap();
     compressReadingRef.current = path;
+    let compressMessageId: string | undefined;
     try {
       const sourceUri = path.startsWith("file://") ? path : `file://${path}`;
       const before = await pickerFileSize(sourceUri);
@@ -608,6 +610,7 @@ export function MeshDmThreadScreen() {
         return;
       }
       const messageId = newMeshMessageId();
+      compressMessageId = messageId;
       const copied = await copyPickerIntoMeshMedia(
         compressed.path.startsWith("file://") ? compressed.path : `file://${compressed.path}`,
         peerIdHex,
@@ -625,14 +628,14 @@ export function MeshDmThreadScreen() {
         size: copied.size,
         plaintextConsent: consent,
       });
-      releaseMeshFileSlot(peerIdHex);
+      await releaseMeshFileSlot(peerIdHex, meshDmFilePorts(), messageId);
       compressReadingRef.current = null;
       await discardOverCapTemp("compress_success");
       await reload();
     } catch {
       Alert.alert(t("chat.meshDmNotImage"));
     } finally {
-      releaseMeshFileSlot(peerIdHex);
+      await releaseMeshFileSlot(peerIdHex, meshDmFilePorts(), compressMessageId);
       if (compressReadingRef.current === path) compressReadingRef.current = null;
       const pending = pendingOverCapDeleteRef.current;
       if (pending === path) {

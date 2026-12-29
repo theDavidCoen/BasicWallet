@@ -1,13 +1,13 @@
 /** Flush send for a persisted mesh file. Node-safe. */
 
 import {
-  awaitMeshFileSettleOrFail,
   onMeshFileTerminalUnbound,
   type MeshFileOutboundPorts,
 } from "./meshFileOutbound";
 import { logMeshFileFail } from "./meshFileLog";
 import { meshFileRetryReset } from "./meshFileRetry";
 import {
+  awaitMeshFileTerminalSettle,
   updateMeshFileRowSerialized,
   writeMeshFileRowPendingUnlessTerminal,
 } from "./meshFileRowWrite";
@@ -24,7 +24,7 @@ export async function handleMeshFlushFileSendFailure(
 ): Promise<void> {
   const peer = input.peerIdHex.trim().toLowerCase();
   const id = `${peer}:${input.wireId}`;
-  if (!(await awaitMeshFileSettleOrFail(ports, peer, input.wireId))) return;
+  await awaitMeshFileTerminalSettle(peer, input.wireId);
   const row = await ports.getRow(peer, input.wireId);
   if (row?.status === "failed" || row?.status === "delivered" || meshFileFailReasonTerminal(row?.fail_reason)) {
     return;

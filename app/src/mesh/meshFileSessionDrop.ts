@@ -2,11 +2,11 @@
 
 import { meshFileRetryOnFailure, type MeshFileRetryRecord } from "./meshFileRetry";
 import {
-  awaitMeshFileSettleOrFail,
   onMeshFileTerminalUnbound,
   type MeshFileOutboundPorts,
 } from "./meshFileOutbound";
 import {
+  awaitMeshFileTerminalSettle,
   trackMeshFileTerminalSettle,
   updateMeshFileRowSerialized,
   writeMeshFileRowPendingUnlessTerminal,
@@ -57,7 +57,8 @@ export async function settleMeshFileSessionDrop(
     const work = (async () => {
       if (failed.exhausted) {
         await updateMeshFileRowSerialized(ports, failed.rowId, { status: "failed" });
-      } else if (await awaitMeshFileSettleOrFail(ports, failed.peerIdHex, failed.messageId)) {
+      } else {
+        await awaitMeshFileTerminalSettle(failed.peerIdHex, failed.messageId);
         await writeMeshFileRowPendingUnlessTerminal(ports, failed.peerIdHex, failed.messageId);
       }
       if (failed.exhausted) {

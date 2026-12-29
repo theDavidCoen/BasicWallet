@@ -56,7 +56,6 @@ import {
   setMeshPublicChatOpenHandler,
 } from "./meshPublicChatOpen";
 import {
-  awaitMeshFileSettleOrFail,
   holdMeshFileSlot,
   meshFileSlotHeld,
   onMeshFileBoundDelivery,
@@ -67,6 +66,7 @@ import {
   tryTakeMeshFileSlot,
 } from "./meshFileOutbound";
 import {
+  awaitMeshFileTerminalSettle,
   updateMeshFileRowSerialized,
   writeMeshFileRowPendingUnlessTerminal,
   writeMeshFileRowStatusUnlessTerminal,
@@ -564,9 +564,8 @@ async function flushPendingMeshDmNow(livePeerIds: readonly string[]): Promise<vo
       const splitPeer = splitAt > 0 ? rowId.slice(0, splitAt) : "";
       const splitWire = splitAt > 0 ? rowId.slice(splitAt + 1) : "";
       if (splitPeer && splitWire) {
-        if (!(await awaitMeshFileSettleOrFail(outboundPorts(), splitPeer, splitWire))) {
-          /* timeout already marked the row failed and released the slot */
-        } else if (expired.record.exhausted) {
+        await awaitMeshFileTerminalSettle(splitPeer, splitWire);
+        if (expired.record.exhausted) {
           await updateMeshFileRowSerialized(outboundPorts(), rowId, { status: "failed" });
         } else {
           await writeMeshFileRowPendingUnlessTerminal(outboundPorts(), splitPeer, splitWire);

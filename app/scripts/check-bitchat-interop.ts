@@ -55,10 +55,8 @@ import {
   noteMeshFileTransferId,
   settleMeshFileTransferEvent,
 } from "../src/mesh/meshFileTransferApply";
-import {
-  handleMeshFlushFileSendFailure,
-  sendMeshFlushPrivateFile,
-} from "../src/mesh/meshFileFlushSend";
+import { sendMeshFlushPrivateFile } from "../src/mesh/meshFileFlushSend";
+import * as meshFileFlushSend from "../src/mesh/meshFileFlushSend";
 import { bindMeshFileRuntimeEvents } from "../src/mesh/meshFileRuntimeBind";
 import {
   consumePendingMeshPublicChat,
@@ -701,7 +699,7 @@ assert("favorite text is not a mention requirement", findMeshMentions("[FAVORITE
     alreadyQueued: true,
   });
   assert("compress throw is non-terminal", outcome === "deferred" && box.sends.length === 0);
-  releaseMeshFileSlot(peer);
+  await releaseMeshFileSlot(peer);
 }
 
 {
@@ -1117,7 +1115,7 @@ assert("favorite text is not a mention requirement", findMeshMentions("[FAVORITE
       box.media.get(`${peer}:file-second`)?.path === "/m/s.jpg" &&
       box.sends.length === 0,
   );
-  releaseMeshFileSlot(peer);
+  await releaseMeshFileSlot(peer);
 }
 
 {
@@ -1672,15 +1670,35 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
       plaintextConsent: false,
     },
   );
+  const handleFlushFailure = (
+    meshFileFlushSend as {
+      handleMeshFlushFileSendFailure?: (
+        ports: typeof box.ports,
+        input: {
+          peerIdHex: string;
+          wireId: string;
+          error: unknown;
+          noteSendFailed: () => boolean;
+        },
+      ) => Promise<void>;
+    }
+  ).handleMeshFlushFileSendFailure;
   const flushP = sendP.then(
     () => undefined,
-    (error) =>
-      handleMeshFlushFileSendFailure(box.ports, {
+    async (error) => {
+      if (typeof handleFlushFailure !== "function") {
+        // Old heads have no flush helper. Reproduce the runtime catch write so
+        // this assertion fails instead of throwing.
+        await box.ports.updateRow(id, { status: "pending" });
+        return;
+      }
+      await handleFlushFailure(box.ports, {
         peerIdHex: peer,
         wireId,
         error,
         noteSendFailed: () => false,
-      }),
+      });
+    },
   );
   await failedHeld.promise;
   await new Promise((resolve) => setImmediate(resolve));
@@ -1698,13 +1716,14 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 {
   const box = memoryOutbound();
-  const wireId = "file-settle-timeout";
-  const id = `${peer}:${wireId}`;
+  const wireA = "file-slot-a";
+  const wireB = "file-slot-b";
+  const idA = `${peer}:${wireA}`;
   const failedHeld = deferred();
   const releaseFailed = deferred();
   const originalUpdate = box.ports.updateRow;
   box.ports.updateRow = async (rowId, patch) => {
-    if (rowId === id && patch.status === "failed" && patch.fail_reason === "FRAGMENT_BUDGET") {
+    if (rowId === idA && patch.status === "failed" && patch.fail_reason === "FRAGMENT_BUDGET") {
       failedHeld.resolve();
       await releaseFailed.promise;
     }
@@ -1712,44 +1731,84 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   };
   box.ports.sendPrivateFile = async (input) => {
     box.sends.push({ wireId: input.messageId, basicPeer: input.basicPeer });
-    const transfers = new Map<string, { peerIdHex: string; messageId: string }>();
-    void settleMeshFileTransferEvent(
-      {
-        transferId: `t-${input.messageId}`,
-        peerIdHex: input.peerIdHex,
-        messageId: input.messageId,
-        status: "failed",
-        reason: "FRAGMENT_BUDGET",
-      },
-      transfers,
-      box.retry,
-      (rowId) => box.retry.get(rowId) ?? createMeshFileRetryRecord(),
-      box.ports,
-      box.ports.now(),
-      0,
-    );
-    await failedHeld.promise;
+    if (input.messageId === wireA) {
+      const transfers = new Map<string, { peerIdHex: string; messageId: string }>();
+      void settleMeshFileTransferEvent(
+        {
+          transferId: `t-${input.messageId}`,
+          peerIdHex: input.peerIdHex,
+          messageId: input.messageId,
+          status: "failed",
+          reason: "FRAGMENT_BUDGET",
+        },
+        transfers,
+        box.retry,
+        (rowId) => box.retry.get(rowId) ?? createMeshFileRetryRecord(),
+        box.ports,
+        box.ports.now(),
+        0,
+      );
+      await failedHeld.promise;
+    }
     return { transferId: `t-${input.messageId}` };
   };
   tryTakeMeshFileSlot(peer);
-  const outcomeP = startMeshFileSend(box.ports, {
+  const sendA = startMeshFileSend(box.ports, {
     peerIdHex: peer,
-    wireId,
-    media: { path: "/m/settle-timeout.jpg", file_name: "settle-timeout.jpg", mime: "image/jpeg", size: 10 },
+    wireId: wireA,
+    media: { path: "/m/slot-a.jpg", file_name: "slot-a.jpg", mime: "image/jpeg", size: 10 },
   });
   await failedHeld.promise;
-  const finished = await Promise.race([
-    outcomeP.then((outcome) => outcome),
-    new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 4500)),
+  const finishedA = await Promise.race([
+    sendA.then((outcome) => outcome),
+    new Promise<"waiting">((resolve) => setTimeout(() => resolve("waiting"), 3500)),
   ]);
+  if (finishedA !== "waiting") {
+    tryTakeMeshFileSlot(peer);
+    const sendB = startMeshFileSend(box.ports, {
+      peerIdHex: peer,
+      wireId: wireB,
+      media: { path: "/m/slot-b.jpg", file_name: "slot-b.jpg", mime: "image/jpeg", size: 10 },
+    });
+    await sendB;
+    const retryA = retryFailedMeshFileQueued(box.ports, peer, wireA);
+    await Promise.race([
+      retryA,
+      new Promise((resolve) => setTimeout(resolve, 3500)),
+    ]);
+    assert(
+      "settle of one file does not release another file slot",
+      meshFileSlotHeld(peer) &&
+        box.settings.get(`fileAwaiting:${peer}`) === wireB &&
+        box.rows.get(`${peer}:${wireB}`)?.status === "sending",
+    );
+    releaseFailed.resolve();
+    await retryA;
+  } else {
+    assert(
+      "settle of one file does not release another file slot",
+      meshFileSlotHeld(peer) && box.settings.get(`fileAwaiting:${peer}`) === wireA,
+    );
+    releaseFailed.resolve();
+    await sendA;
+  }
+}
+
+{
+  const box = memoryOutbound();
+  const wireHeld = "file-slot-held";
+  tryTakeMeshFileSlot(peer);
+  await startMeshFileSend(box.ports, {
+    peerIdHex: peer,
+    wireId: wireHeld,
+    media: { path: "/m/slot-held.jpg", file_name: "slot-held.jpg", mime: "image/jpeg", size: 10 },
+  });
+  await releaseMeshFileSlot(peer, box.ports, "file-other");
+  await onMeshFileTerminalUnbound(box.ports, peer, "file-other");
   assert(
-    "never-resolving terminal settle times out and releases the slot",
-    finished === "failed" &&
-      box.rows.get(id)?.status === "failed" &&
-      !meshFileSlotHeld(peer),
+    "slot release for a different file keeps the awaiting slot",
+    meshFileSlotHeld(peer) && box.settings.get(`fileAwaiting:${peer}`) === wireHeld,
   );
-  releaseFailed.resolve();
-  await outcomeP;
 }
 
 {

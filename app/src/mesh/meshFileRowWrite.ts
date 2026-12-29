@@ -1,10 +1,7 @@
 /** Per-row write serialization and in-flight terminal settle tracking. Node-safe. */
 
 import { meshFileFailReasonTerminal } from "./meshFileReceiptBind";
-import { logMeshFileFail } from "./meshFileLog";
 import type { MeshFileOutboundPorts } from "./meshFileOutbound";
-
-export const MESH_FILE_SETTLE_WAIT_MS = 3000;
 
 const rowWrites = new Map<string, Promise<void>>();
 const terminalSettles = new Map<string, Promise<void>>();
@@ -42,22 +39,9 @@ export function trackMeshFileTerminalSettle(rowKey: string, work: Promise<unknow
   });
 }
 
-export async function awaitMeshFileTerminalSettle(peerIdHex: string, messageId: string): Promise<boolean> {
+export async function awaitMeshFileTerminalSettle(peerIdHex: string, messageId: string): Promise<void> {
   const pending = terminalSettles.get(meshFileRowWriteKey(peerIdHex, messageId));
-  if (!pending) return true;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = await Promise.race([
-    pending.then(() => false),
-    new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(true), MESH_FILE_SETTLE_WAIT_MS);
-    }),
-  ]);
-  if (timer) clearTimeout(timer);
-  if (timedOut) {
-    logMeshFileFail("settle_timeout");
-    return false;
-  }
-  return true;
+  if (pending) await pending;
 }
 
 export async function updateMeshFileRowSerialized(
