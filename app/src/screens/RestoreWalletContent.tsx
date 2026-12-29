@@ -34,6 +34,7 @@ import {
 } from "../nostr/backupPackage";
 import { fetchEncryptedBackupFromRelays } from "../nostr/backupBroadcast";
 import { downloadHomeBackupCipher } from "../nostr/homeServerWebdav";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetch";
 import { homeCredsHaveAuth } from "../nostr/homeServerCreds";
 import { importAndStoreNsec, loadNostrKeyPairForCrypto } from "../nostr/identityStore";
 import { syncContactsDirectoryNow } from "../contacts/contactsNostrSync";
@@ -266,6 +267,10 @@ export function RestoreWalletContent({
   async function onRestoreServer() {
     if (!serverUrl.trim()) {
       Alert.alert(t("restore.requiredTitle"), t("restore.serverUrlRequired"));
+      return;
+    }
+    if (credentialUrlNeedsHttpsUpdate(serverUrl.trim())) {
+      Alert.alert(t("restore.requiredTitle"), t("restore.httpsRequired"));
       return;
     }
     const creds = {

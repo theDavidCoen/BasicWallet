@@ -7,6 +7,7 @@
  */
 
 import { nextPollIntervalMs } from "./botLatencyHelpers";
+import { credentialedFetch } from "../net/credentialedFetch";
 
 const API_BASE = "https://api.cursor.com";
 
@@ -77,7 +78,7 @@ async function parseError(res: Response): Promise<CursorApiError> {
 export async function validateCursorApiKey(apiKey: string): Promise<CursorMe> {
   const key = apiKey.trim();
   if (!key) throw new Error("Paste a Cursor API key.");
-  const res = await fetch(`${API_BASE}/v1/me`, {
+  const res = await credentialedFetch(`${API_BASE}/v1/me`, {
     method: "GET",
     headers: authHeaders(key),
   });
@@ -104,7 +105,7 @@ export async function createNoRepoAgent(
     prompt: { text: promptText },
     name: opts?.name?.slice(0, 100) || "Basic Ask Cursor",
   };
-  const res = await fetch(`${API_BASE}/v1/agents`, {
+  const res = await credentialedFetch(`${API_BASE}/v1/agents`, {
     method: "POST",
     headers: authHeaders(apiKey),
     body: JSON.stringify(body),
@@ -128,7 +129,7 @@ export async function createAgentFollowUpRun(
   agentId: string,
   promptText: string,
 ): Promise<CursorRun> {
-  const res = await fetch(`${API_BASE}/v1/agents/${encodeURIComponent(agentId)}/runs`, {
+  const res = await credentialedFetch(`${API_BASE}/v1/agents/${encodeURIComponent(agentId)}/runs`, {
     method: "POST",
     headers: authHeaders(apiKey),
     body: JSON.stringify({ prompt: { text: promptText } }),
@@ -152,7 +153,7 @@ export async function getAgentRun(
   agentId: string,
   runId: string,
 ): Promise<CursorRun> {
-  const res = await fetch(
+  const res = await credentialedFetch(
     `${API_BASE}/v1/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(runId)}`,
     { method: "GET", headers: authHeaders(apiKey) },
   );
@@ -172,7 +173,7 @@ export async function cancelAgentRun(
   agentId: string,
   runId: string,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await credentialedFetch(
     `${API_BASE}/v1/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(runId)}/cancel`,
     { method: "POST", headers: authHeaders(apiKey) },
   );

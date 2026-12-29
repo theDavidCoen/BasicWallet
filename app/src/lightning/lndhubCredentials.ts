@@ -4,6 +4,7 @@
  */
 
 import * as SecureStore from "expo-secure-store";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetch";
 import type { LndHubConfig } from "./lndhub";
 
 const SECURE_OPTIONS: SecureStore.SecureStoreOptions = {
@@ -71,6 +72,10 @@ export async function loadLndHubCredentials(walletId: string): Promise<StoredLnd
   const hit = map[walletId];
   if (!hit?.baseUrl || !hit?.apiKey) return null;
   return hit;
+}
+
+export function lndHubNeedsHttpsUpdate(rec: { baseUrl: string }): boolean {
+  return credentialUrlNeedsHttpsUpdate(rec.baseUrl);
 }
 
 /** Wipe all LNDHub slots (factory reset). */

@@ -36,6 +36,7 @@ import {
 } from "../nostr/backupSync";
 import { ensureNostrIdentity, loadNostrKeyPairForCrypto } from "../nostr/identityStore";
 import { uploadHomeBackupCipher } from "../nostr/homeServerWebdav";
+import { credentialUrlNeedsHttpsUpdate } from "../net/credentialedFetch";
 import { requireUserPresence } from "../security/userPresence";
 import { useI18n } from "../i18n";
 import { colors } from "../theme/colors";
@@ -189,6 +190,9 @@ export function BackupRecapScreen() {
         }
       } else {
         if (!params.homeUrl?.trim()) throw new Error("Missing home server URL");
+        if (credentialUrlNeedsHttpsUpdate(params.homeUrl)) {
+          throw new Error("Home server URL must be https");
+        }
         const creds = {
           token: params.homeToken?.trim() || null,
           username: params.homeUser?.trim() || null,

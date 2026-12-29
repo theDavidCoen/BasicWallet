@@ -6,6 +6,8 @@
   "statusOkLn": "Connesso · Lightning",
   "statusErrLn": "Irraggiungibile · Lightning",
   "statusMissingLn": "Non configurato · Lightning",
+  "statusNeedsUpdate": "Da aggiornare · Lightning",
+  "needsUpdateBody": "Questa connessione salvata usa http://. Basic invia le credenziali del nodo solo su https://. Inserisci un URL HTTPS. Il record salvato è stato tenuto e non viene usato.",
   "host": "Host · %{host}",
   "provider": "Provider · %{provider}",
   "keyAdmin": "Chiave · admin (invio + ricezione)",

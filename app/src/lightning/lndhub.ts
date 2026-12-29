@@ -8,6 +8,8 @@
  * Endpoints follow BlueWallet LndHub (addinvoice, payinvoice, gettxs, …).
  */
 
+import { credentialedFetch } from "../net/credentialedFetch";
+
 export type LightningPaymentInput = {
   /** Stable id (payment hash / invoice id). */
   id: string;
@@ -56,8 +58,8 @@ export type DecodedBolt11 = {
 
 function normalizeBaseUrl(raw: string): string {
   let u = raw.trim();
-  if (!/^https?:\/\//i.test(u)) {
-    throw new Error("LNDHub URL must be http(s)");
+  if (!/^https:\/\//i.test(u)) {
+    throw new Error("LNDHub URL must be https");
   }
   // Fix accidental lndhub://admin:key@https://… parsed with missing slash after scheme
   u = u.replace(/^(https?:)\/(?!\/)/i, "$1//");
@@ -154,7 +156,7 @@ async function lndhubFetch<T>(
     headers.Authorization = cfg.apiKey;
   }
 
-  const res = await fetch(url, { ...init, headers });
+  const res = await credentialedFetch(url, { ...init, headers });
   if (!res.ok) {
     let detail = "";
     try {
@@ -402,7 +404,7 @@ async function lnbitsPayBolt11(
     body.amount = amountSats;
   }
 
-  const res = await fetch(url, {
+  const res = await credentialedFetch(url, {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -434,7 +436,7 @@ async function lnbitsPayBolt11(
   if (!result.preimage && result.paymentHash) {
     try {
       const checkUrl = `${root}/api/v1/payments/${encodeURIComponent(result.paymentHash)}`;
-      const checkRes = await fetch(checkUrl, {
+      const checkRes = await credentialedFetch(checkUrl, {
         headers: { Accept: "application/json", "X-Api-Key": cfg.apiKey },
       });
       if (checkRes.ok) {
@@ -677,7 +679,7 @@ export async function lnbitsLookupPreimage(
   try {
     const root = lnbitsApiRootFromLndHub(cfg.baseUrl);
     const url = `${root}/api/v1/payments/${encodeURIComponent(hash)}`;
-    const res = await fetch(url, {
+    const res = await credentialedFetch(url, {
       headers: {
         Accept: "application/json",
         "X-Api-Key": cfg.apiKey,
