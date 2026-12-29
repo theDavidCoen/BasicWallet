@@ -385,6 +385,22 @@ assert(
   }).join(",") === "oknick",
 );
 assert("a@nick is not a mention", !meshTextMentionsLocal("a@nick", "nick"));
+assert("a@b is not a mention", !meshTextMentionsLocal("a@b", "b"));
+assert("email local part is not a mention", !meshTextMentionsLocal("mail@nick.example", "nick"));
+assert("hyphen nickname with a trailing letter is not a mention", !meshTextMentionsLocal("@mesh-nameX", "mesh-name"));
+assert("space nickname with a trailing letter is not a mention", !meshTextMentionsLocal("@David XiaomiX", "David Xiaomi"));
+assert("dot nickname with a trailing letter is not a mention", !meshTextMentionsLocal("@a.bX", "a.b"));
+assert("simple nickname followed by a period still matches", meshTextMentionsLocal("@nick.", "nick"));
+assert("space nickname followed by a comma still matches", meshTextMentionsLocal("@David Xiaomi,", "David Xiaomi"));
+assert("space nickname at end of string still matches", meshTextMentionsLocal("hello @David Xiaomi", "David Xiaomi"));
+assert(
+  "highlight offsets stay on the original string after a surrogate pair",
+  (() => {
+    const text = "😀 @David Xiaomi";
+    const span = findMeshMentions(text, "David Xiaomi").find((item) => item.local);
+    return span != null && text.slice(span.start, span.end) === "@David Xiaomi";
+  })(),
+);
 assert(
   "duplicate nicks notify if any matches local",
   meshTextMentionsLocal("@sam and @sam", "sam", ["sam"]),

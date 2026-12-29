@@ -14,6 +14,17 @@ function isMentionBoundary(ch: string | undefined): boolean {
   return !/[\p{L}0-9_]/u.test(ch);
 }
 
+function isMentionWordChar(ch: string | undefined): boolean {
+  if (ch == null) return false;
+  return /[\p{L}\p{M}0-9_]/u.test(ch);
+}
+
+function charAtCodeUnit(text: string, index: number): string | undefined {
+  if (index < 0 || index >= text.length) return undefined;
+  const point = text.codePointAt(index);
+  return point == null ? undefined : String.fromCodePoint(point);
+}
+
 function nicknameEquals(a: string, b: string): boolean {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
@@ -101,8 +112,7 @@ export function findMeshMentions(
       const matched = new RegExp(`^${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "iu").exec(text.slice(at));
       if (!matched) continue;
       const end = at + matched[0].length;
-      const after = text[end];
-      if (after != null && /[\p{L}0-9_]/u.test(after) && !/[\s.\-]/.test(name)) continue;
+      if (isMentionWordChar(charAtCodeUnit(text, end))) continue;
       mark(at, end, text.slice(at, end), nicknameEquals(name, localNickname));
       break;
     }
@@ -114,9 +124,11 @@ export function findMeshMentions(
     const start = match.index;
     const before = start === 0 ? undefined : text[start - 1];
     if (!isMentionBoundary(before)) continue;
+    const end = start + match[0].length;
+    if (isMentionWordChar(charAtCodeUnit(text, end))) continue;
     const raw = match[1] ?? "";
     const bare = raw.replace(/#[a-fA-F0-9]{4}$/, "");
-    mark(start, start + match[0].length, match[0], nicknameEquals(bare, localNickname));
+    mark(start, end, match[0], nicknameEquals(bare, localNickname));
   }
 
   spans.sort((a, b) => a.start - b.start);
